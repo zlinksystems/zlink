@@ -21,9 +21,9 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 
 import java.util.concurrent.CompletableFuture;
@@ -110,8 +110,7 @@ final class ZLinkActorCreateBeforeOwnerLeaseAdmissionTest {
     }
 
     private static final class InitialOwnerLeaseGate implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final CompletableFuture<Void> claimReached = new CompletableFuture<>();
         private final CompletableFuture<Void> releaseClaim = new CompletableFuture<>();
 

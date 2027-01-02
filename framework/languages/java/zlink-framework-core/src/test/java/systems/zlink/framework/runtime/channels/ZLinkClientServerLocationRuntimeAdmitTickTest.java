@@ -19,7 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServe
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
@@ -102,7 +102,7 @@ final class ZLinkClientServerLocationRuntimeAdmitTickTest {
         Duration ttl = Duration.ofSeconds(15);
         AtomicLong clock = new AtomicLong(1_000L);
         TestStore store = new TestStore();
-        ZLinkInMemoryLocationStore ownerStore = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository ownerStore = new ZLinkInMemoryLocationRepository();
         var claim =
                 ownerStore
                         .claimOwnerLease("owner", Duration.ofMinutes(2))
@@ -278,7 +278,7 @@ final class ZLinkClientServerLocationRuntimeAdmitTickTest {
 
     @Test
     void duplicateAdmitTickReturnsExistingSettlementWithoutSubmittingSecondRun() {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         ZLinkProviderLocationRepository repo = new ZLinkProviderLocationRepository(store);
         ZLinkLocationOptions options = new ZLinkLocationOptions();
         options.setPollingInterval(Duration.ofSeconds(60));

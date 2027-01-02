@@ -27,7 +27,7 @@ final class ZLinkSessionRelocationSealTimeoutWiringTest {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.configureLocations().setSessionRelocationSealTimeout(Duration.ofMillis(17));
         options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository());
         options.addRouteMesh("game").listen("tcp://127.0.0.1:0").objects().client();
         options.addStreamNode("gateway")
                 .bind("tcp://127.0.0.1:0")
@@ -65,7 +65,7 @@ final class ZLinkSessionRelocationSealTimeoutWiringTest {
     void bindingGenerationsAreUniqueAcrossSessionsOfOneSessionOwnerNode() throws Exception {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository());
         var server = options.addRouteMesh("game").listen("tcp://127.0.0.1:0").objects().server();
         server.addEntrySpot(TestEntry.class);
         server.addActorFactory(

@@ -19,6 +19,7 @@ import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -38,7 +39,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -65,7 +65,7 @@ final class ZLinkActorCreatedCallbackOutageTest {
             throws Exception {
         var held = new HeldCallback();
         HELD.set(held);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         try (var runtime = startRuntime(store)) {
             var actors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
@@ -208,7 +208,7 @@ final class ZLinkActorCreatedCallbackOutageTest {
         var destroyEntered = new CompletableFuture<Void>();
         var releaseDestroy = new CompletableFuture<Void>();
         HELD.set(held);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         try (var runtime = startRuntime(store, holdDestroy(destroyEntered, releaseDestroy))) {
             var actors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
@@ -342,7 +342,7 @@ final class ZLinkActorCreatedCallbackOutageTest {
         }
     }
 
-    private static ZLinkFrameworkRuntime startRuntime(ZLinkInMemoryProviderLocationStore store)
+    private static ZLinkFrameworkRuntime startRuntime(ZLinkInMemoryLocationStore store)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
@@ -358,7 +358,7 @@ final class ZLinkActorCreatedCallbackOutageTest {
     }
 
     private static ZLinkFrameworkRuntime startRuntime(
-            ZLinkInMemoryProviderLocationStore store, ZLinkBackendAdapterProvider backend)
+            ZLinkInMemoryLocationStore store, ZLinkBackendAdapterProvider backend)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);

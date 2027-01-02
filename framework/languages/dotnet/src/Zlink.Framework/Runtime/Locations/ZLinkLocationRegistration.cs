@@ -170,7 +170,7 @@ internal sealed class ZLinkLocationRegistration
                 Volatile.Write(
                     ref _repository,
                     new ZLinkProviderLocationRepository(
-                        new ZLinkInMemoryProviderLocationStore(),
+                        new ZLinkInMemoryLocationStore(),
                         _timeProvider?.Invoke(),
                         ZLinkLocationTimeRules.ReleaseWait(Options)
                     )

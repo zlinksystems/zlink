@@ -33,7 +33,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 
 import java.lang.reflect.InvocationTargetException;
@@ -214,7 +214,7 @@ final class ZLinkActorRemoteDestroyContractTest {
 
     /** The owner node of one Actor and a node that calls destroy. */
     private static final class Hosts implements AutoCloseable {
-        final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         final ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         final CompletableFuture<Void> deleteReached = new CompletableFuture<>();
         final AtomicInteger sends = new AtomicInteger();

@@ -58,7 +58,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorSendHandler;
@@ -204,7 +204,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void localRequestAndOneWayInvalidatedAfterUserSpotRelocation() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, SPOT);
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
@@ -242,7 +242,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void userSpotMemberActorCacheInvalidatedOnRelocation() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, ACTOR);
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
@@ -282,7 +282,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void userSpotGapBetweenCommitAndCacheInvalidationRunsExactlyOnce() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, SPOT);
         var releaseSettlement = new CompletableFuture<Void>();
         var targetCommit =
@@ -365,7 +365,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     private static void verifyForwardedRequests(boolean rejectBeforeDispatch, RequestResult result)
             throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, SPOT);
         var releaseSettlement = new CompletableFuture<Void>();
         var targetCommit =
@@ -487,7 +487,7 @@ final class ZLinkLocalSpotMessageFollowTest {
     @Test
     void userSpotMessageFollowDurationZeroKeepsStagingRelayBeforeCommitThenDropsFollow()
             throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, SPOT);
         var releaseSettlement = new CompletableFuture<Void>();
         var targetCommit =
@@ -597,7 +597,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void userSpotOneWayOrderBeforeDuringAndAfterRelocation() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
         sourceRecorder.holdPreGate = new CompletableFuture<>();
@@ -699,7 +699,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void localInstanceSpotInvalidatedAndGapOneWayFollowsExactlyOnce() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, INSTANCE_SPOT);
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
@@ -777,7 +777,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void instanceSpotMessageFollowDurationZeroBehavior() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, INSTANCE_SPOT);
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
@@ -851,7 +851,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void remoteRequestWithCachedRouteFollowsRelocatedUserSpot() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = host(options(SOURCE, store, Duration.ofSeconds(30)), new Recorder());
                 var other =
                         host(
@@ -906,7 +906,7 @@ final class ZLinkLocalSpotMessageFollowTest {
         boolean actor =
                 destination != Destination.LOCAL_SPOT && destination != Destination.REMOTE_SPOT;
         boolean perActor = destination == Destination.PER_ACTOR;
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
         try (var source =
@@ -1056,7 +1056,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void queueRelocationRejectionOnSourceExecutesOnceOnTarget() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, SPOT);
         var releaseSettlement = new CompletableFuture<Void>();
         var targetCommit =
@@ -1130,7 +1130,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void instanceSpotInstallsCommittedForwardBeforeCacheInvalidation() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var sourceStore = new ObservedStore(backing, INSTANCE_SPOT);
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();

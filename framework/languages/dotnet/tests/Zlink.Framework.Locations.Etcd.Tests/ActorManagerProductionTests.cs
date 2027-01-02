@@ -23,7 +23,7 @@ public sealed partial class ActorManagerProductionTests
     {
         const int actorCount = 64;
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var (store, _) = ReservationConflictLocationStore.Create(inner, 65, completion: true);
         await using var provider = BuildServer(store, "tcp://127.0.0.1:0");
@@ -70,7 +70,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task CapacityRaceReleasesLosingReservationAndRunsOnlyFinalFactory()
     {
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var capacityRace = new CapacityRaceLocationStore(inner);
         var suffix = Guid.NewGuid().ToString("N");
@@ -162,7 +162,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task ReservationWriteConflictRetriesWithinCreationDeadline()
     {
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var (store, reservationRace) = ReservationConflictLocationStore.Create(
             inner,
@@ -214,7 +214,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task PersistentReservationConflictHonorsCancellationAndDeadline(bool callerCancels)
     {
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var (store, _) = ReservationConflictLocationStore.Create(
             inner,
@@ -277,7 +277,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task SameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingFactory()
     {
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var (store, reservationRace) = ReservationConflictLocationStore.Create(
             inner,
@@ -329,7 +329,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task SameProcessServerExecutesLocalProductionActorTarget()
     {
         TestActorFactory.Reset();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var suffix = Guid.NewGuid().ToString("N");
         await using var provider = BuildServer(store, "tcp://127.0.0.1:0");

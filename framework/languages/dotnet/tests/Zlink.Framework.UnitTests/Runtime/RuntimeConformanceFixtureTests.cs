@@ -832,7 +832,7 @@ public sealed class RuntimeConformanceFixtureTests
 
     private sealed class PlacementScanStore : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _store = new();
+        private readonly ZLinkInMemoryLocationStore _store = new();
         private int _descriptorScans;
         internal int DescriptorScans => Volatile.Read(ref _descriptorScans);
 
@@ -1068,7 +1068,7 @@ public sealed class RuntimeConformanceFixtureTests
             .OwnerKey(string.Empty)
             .Value;
 
-        private readonly ZLinkInMemoryProviderLocationStore _store = new(time);
+        private readonly ZLinkInMemoryLocationStore _store = new(time);
         private readonly TaskCompletionSource<CancellationToken> _firstClaimEntered = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1163,7 +1163,7 @@ public sealed class RuntimeConformanceFixtureTests
         const string actorType = "placement-actor";
         const string spotType = "placement-spot";
         await using var provider = BuildPlacementHost(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             mesh,
             actorType,
             spotType
@@ -1357,7 +1357,7 @@ public sealed class RuntimeConformanceFixtureTests
         const string actorType = "placement-actor";
         const string spotType = "placement-spot";
         await using var provider = BuildPlacementHost(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             mesh,
             actorType,
             spotType
@@ -1450,7 +1450,7 @@ public sealed class RuntimeConformanceFixtureTests
         {
             options.UseTestTimeProvider(time);
             if (ownerClaimTimeout is null)
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore(time));
+                options.AddLocationStore(new ZLinkInMemoryLocationStore(time));
             else
                 options.AddLocationStore(ownerClaimTimeout);
             var locations = options.ConfigureLocations();

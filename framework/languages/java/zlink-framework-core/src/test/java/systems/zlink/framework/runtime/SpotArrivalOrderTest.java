@@ -19,7 +19,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.lang.reflect.InvocationTargetException;
@@ -192,7 +192,7 @@ final class SpotArrivalOrderTest {
         Hosts(boolean instance, Duration targetTimeout) throws Exception {
             this.instance = instance;
             started = new LinkedBlockingQueue<>();
-            var delegate = new ZLinkInMemoryLocationStore();
+            var delegate = new ZLinkInMemoryLocationRepository();
             var targetOptions = options(instance ? new HeldStore(delegate, this) : delegate);
             targetOptions
                     .addRouteMesh(MESH)
@@ -339,7 +339,7 @@ final class SpotArrivalOrderTest {
         }
     }
 
-    private record HeldStore(ZLinkInMemoryLocationStore delegate, Hosts hosts)
+    private record HeldStore(ZLinkInMemoryLocationRepository delegate, Hosts hosts)
             implements ZLinkLocationStore {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(

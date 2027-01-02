@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -34,13 +35,25 @@ import java.util.function.Supplier;
 
 /** Owns the transfer-only backlog and bounded source-retirement state. */
 final class ZLinkActorTransferHandoff implements AutoCloseable {
-    private final ScheduledExecutorService retirementsExecutor =
-            Executors.newSingleThreadScheduledExecutor(
-                    runnable -> {
-                        Thread thread = new Thread(runnable, "zlink-actor-transfer-retirement");
-                        thread.setDaemon(true);
-                        return thread;
-                    });
+    private final ScheduledExecutorService retirementsExecutor;
+
+    ZLinkActorTransferHandoff() {
+        this(defaultRetirementsExecutor());
+    }
+
+    ZLinkActorTransferHandoff(ScheduledExecutorService retirementsExecutor) {
+        this.retirementsExecutor =
+                Objects.requireNonNull(retirementsExecutor, "retirementsExecutor");
+    }
+
+    private static ScheduledExecutorService defaultRetirementsExecutor() {
+        return Executors.newSingleThreadScheduledExecutor(
+                runnable -> {
+                    Thread thread = new Thread(runnable, "zlink-actor-transfer-retirement");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
 
     // This transfer's C2 state is owned by one lane. Scheduler, packet terminal,
     // suppression, and removal callbacks deliberately run after their state turn.
@@ -251,11 +264,10 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
         if (retainedState.replaced() != null) {
             retainedState.replaced().expireMessageFollowNotices();
         }
-        ScheduledFuture<?> future =
-                retirementsExecutor.schedule(
-                        () -> retire(retainedState.retained()),
-                        duration.toMillis(),
-                        TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> future = scheduleRetirement(retainedState.retained(), duration);
+        if (future == null) {
+            return;
+        }
         boolean retained =
                 inStateLane(
                         () -> {
@@ -415,9 +427,10 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
         if (state == null) {
             return;
         }
-        ScheduledFuture<?> future =
-                retirementsExecutor.schedule(
-                        () -> retire(state.retained()), duration.toMillis(), TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> future = scheduleRetirement(state.retained(), duration);
+        if (future == null) {
+            return;
+        }
         boolean retained = inStateLane(() -> finishCommitRelocationRouteOnLane(state, future));
         if (!retained) {
             future.cancel(false);
@@ -456,10 +469,10 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                                 return CompletableFuture.completedFuture(null);
                             }
                             ScheduledFuture<?> future =
-                                    retirementsExecutor.schedule(
-                                            () -> retire(state.retained()),
-                                            duration.toMillis(),
-                                            TimeUnit.MILLISECONDS);
+                                    scheduleRetirement(state.retained(), duration);
+                            if (future == null) {
+                                return CompletableFuture.completedFuture(null);
+                            }
                             return stateLane
                                     .runNowOrQueue(
                                             () -> finishCommitRelocationRouteOnLane(state, future))
@@ -742,6 +755,19 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             if (failure.getCause() instanceof RuntimeException cause) throw cause;
             if (failure.getCause() instanceof Error cause) throw cause;
             throw failure;
+        }
+    }
+
+    private ScheduledFuture<?> scheduleRetirement(Retention retained, Duration duration) {
+        try {
+            return retirementsExecutor.schedule(
+                    () -> retire(retained), duration.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException rejected) {
+            retire(retained);
+            if (retirementsExecutor.isShutdown()) {
+                return null;
+            }
+            throw rejected;
         }
     }
 

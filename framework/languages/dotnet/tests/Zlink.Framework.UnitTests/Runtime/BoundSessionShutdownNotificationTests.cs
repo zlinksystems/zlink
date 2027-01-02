@@ -39,7 +39,7 @@ public sealed class BoundSessionShutdownNotificationTests
     )
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         IHost? gateway = null;
@@ -147,7 +147,7 @@ public sealed class BoundSessionShutdownNotificationTests
         if (expire)
             ActivitySource.AddActivityListener(listener);
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         using var gateway = await StartGatewayAsync(
@@ -209,7 +209,7 @@ public sealed class BoundSessionShutdownNotificationTests
     public async Task Graceful_shutdown_completes_when_remote_actor_does_not_reply_to_closing_disconnect()
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         using var gateway = await StartGatewayAsync(owner, locations);
@@ -301,7 +301,7 @@ public sealed class BoundSessionShutdownNotificationTests
     public async Task Graceful_shutdown_stops_waiting_for_already_submitted_disconnect_reply()
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         using var gateway = await StartGatewayAsync(owner, locations);
@@ -394,7 +394,7 @@ public sealed class BoundSessionShutdownNotificationTests
     public async Task Expired_shutdown_deadline_closes_mesh_router_without_waiting_for_linger()
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var gatewayClock = new ControllableTimeProvider();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
@@ -460,7 +460,7 @@ public sealed class BoundSessionShutdownNotificationTests
     public async Task Stopped_clock_gateway_cleanup_advances_clock_and_preserves_test_failure()
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var gatewayClock = new ControllableTimeProvider();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
@@ -550,7 +550,7 @@ public sealed class BoundSessionShutdownNotificationTests
     private static async Task RunRelayFailureAfterClaimShutdownAsync()
     {
         var probe = new Probe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         using var gateway = await StartGatewayAsync(owner, locations);
@@ -639,7 +639,7 @@ public sealed class BoundSessionShutdownNotificationTests
         }
     }
 
-    private static IHost BuildOwnerHost(Probe probe, ZLinkInMemoryProviderLocationStore locations)
+    private static IHost BuildOwnerHost(Probe probe, ZLinkInMemoryLocationStore locations)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(probe);
@@ -660,7 +660,7 @@ public sealed class BoundSessionShutdownNotificationTests
 
     private static async Task<IHost> StartGatewayAsync(
         IHost owner,
-        ZLinkInMemoryProviderLocationStore locations,
+        ZLinkInMemoryLocationStore locations,
         bool blockSessionDisconnect = false,
         bool autoConnect = false,
         bool gateRelay = false,

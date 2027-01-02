@@ -30,16 +30,10 @@
       "config": null
     },
     {
-      "id": "session",
-      "role": "session",
-      "title": "Session node",
-      "config": "server/config/session.json"
-    },
-    {
-      "id": "location",
-      "role": "location-store",
-      "title": "Location server",
-      "config": "docker-compose.yml"
+      "id": "server",
+      "role": "single",
+      "title": "Game server (single / session / room / api)",
+      "config": null
     }
   ],
   "channels": [],
@@ -47,14 +41,8 @@
   "edges": [
     {
       "from": "client",
-      "to": "session",
-      "label": "STREAM"
-    },
-    {
-      "from": "session",
-      "to": "location",
-      "label": "Location / lease",
-      "semantic": "location-authority"
+      "to": "server",
+      "label": "STREAM (WebSocket)"
     }
   ]
 }

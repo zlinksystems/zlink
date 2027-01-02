@@ -31,7 +31,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
     [Fact]
     public async Task Subscription_handler_defers_relocation_after_await_and_releases_on_exit()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var probe = new SubReadyProbe();
 
         await using var source = await SubReadyHost.StartAsync("source", rawStore, probe);
@@ -90,7 +90,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
     [Fact]
     public async Task Subscription_handler_defer_before_await_holds_relocation_until_exit()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var probe = new SubReadyProbe { DeferBeforeAwait = true };
 
         await using var source = await SubReadyHost.StartAsync("source", rawStore, probe);
@@ -140,7 +140,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
     [Fact]
     public async Task RelocationReady_defer_outside_handler_and_on_invalid_modes_returns_invalid_operation()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var probe = new SubReadyProbe();
 
         await using var host = await SubReadyHost.StartAsync("single", rawStore, probe);
@@ -177,7 +177,7 @@ public sealed class SpotSubscriptionRelocationReadyTests
     [Fact]
     public async Task Subscription_handler_defer_targeting_other_application_signaled_spot_returns_invalid_operation()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var probe = new SubReadyProbe();
 
         await using var host = await SubReadyHost.StartAsync("two-signaled", rawStore, probe);

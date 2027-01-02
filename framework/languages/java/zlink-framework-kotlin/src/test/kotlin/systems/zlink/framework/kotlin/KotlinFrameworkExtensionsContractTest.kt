@@ -33,7 +33,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind
 import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.messaging.ZLinkMessage
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.SpotRef
 import systems.zlink.framework.spots.ZLinkSpotCreateCall
 import systems.zlink.framework.spots.ZLinkSpotCreateResult
@@ -102,7 +102,7 @@ class KotlinFrameworkExtensionsContractTest {
     @Test
     fun `fanout automatic and manual subscriber configuration is rejected`() {
         val options = DefaultZLinkFrameworkOptions()
-        options.addLocationStore(ZLinkInMemoryLocationStore())
+        options.addLocationStore(ZLinkInMemoryLocationRepository())
         val channel = options.addFanoutChannel("events")
         channel.enableSubscriber()
         channel.subscriberConnections().connect("inproc://events")

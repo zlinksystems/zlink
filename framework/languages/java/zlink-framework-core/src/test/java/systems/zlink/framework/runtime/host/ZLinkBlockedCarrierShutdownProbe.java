@@ -9,7 +9,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkSmallSendSpaceBackend;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.testsupport.ZLinkBlockedCarriers;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
@@ -72,7 +72,8 @@ public final class ZLinkBlockedCarrierShutdownProbe {
         var options = new DefaultZLinkFrameworkOptions();
         var pending = features.contains("renewal") ? new PendingLeaseStore() : null;
         if (store) {
-            options.addLocationStore(pending == null ? new ZLinkInMemoryLocationStore() : pending);
+            options.addLocationStore(
+                    pending == null ? new ZLinkInMemoryLocationRepository() : pending);
             options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
             options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
             options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
@@ -208,7 +209,7 @@ public final class ZLinkBlockedCarrierShutdownProbe {
     }
 
     private static final class PendingLeaseStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         final CompletableFuture<Void> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
         volatile boolean hold;

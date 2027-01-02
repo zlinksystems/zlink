@@ -20,5 +20,8 @@ private suspend fun connect(target: ScenarioTarget) {
     withCleanup(cleanup = { connector.kotlin().close().await() }) {
         connector.kotlin().connect().await()
     }
-    target.deployment?.drain()
+    val deployment = target.deployment ?: return
+    val pong = deployment.ping()
+    check(pong == "ping") { "Unexpected ping reply: $pong" }
+    deployment.drain()
 }

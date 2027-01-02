@@ -350,7 +350,7 @@ public sealed class SpotClosingWorkersTests
         bool shutdownWhileHeld
     )
     {
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var sourceProbe = new SpotProbe();
         var targetProbe = new SpotProbe();
         var mesh = $"e16-reloc-mesh-{Guid.NewGuid():N}";

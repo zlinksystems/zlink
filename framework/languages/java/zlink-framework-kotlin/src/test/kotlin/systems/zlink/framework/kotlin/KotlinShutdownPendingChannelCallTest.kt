@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpot
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
 
@@ -88,7 +88,7 @@ class KotlinShutdownPendingChannelCallTest {
     ) =
         withTimeout(20000) {
             val options = DefaultZLinkFrameworkOptions()
-            options.addLocationStore(ZLinkInMemoryLocationStore())
+            options.addLocationStore(ZLinkInMemoryLocationRepository())
             val mesh = options.addRouteMesh("kotlin-pending-call")
             mesh.listen("tcp://127.0.0.1:0")
             mesh.objects().server().addEntrySpot(Entry::class.java)

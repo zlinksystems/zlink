@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
 
 namespace MyGame.Shared;
@@ -26,24 +28,60 @@ public static class NodeControl
         throw new InvalidOperationException("Runtime observation ended before Serving.");
     }
 
-    public static async Task RunAsync(IHost host, NodeSettings settings)
+    public static async Task RunAsync(IHost host, StartupSummary startup)
     {
         using var lifetime = new CancellationTokenSource();
         await host.StartAsync(lifetime.Token);
         var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         await WaitForServingAsync(runtime, lifetime.Token);
-        var mesh = runtime.GetListenerStatus(ZLinkListenerKind.RouteMesh, GameNames.WorldMesh);
-        var stream = settings.StreamEndpoint is null
-            ? null
-            : runtime.GetListenerStatus(ZLinkListenerKind.Stream, GameNames.SessionStream).Endpoint;
+
+        string? mesh = null;
+        string? api = null;
+        string? stream = null;
+        var listenerEntries = new List<string>();
+        foreach (var (kind, name) in startup.Listeners)
+        {
+            var endpoint = runtime.GetListenerStatus(kind, name).Endpoint;
+            listenerEntries.Add($"{name}={endpoint}");
+            switch (kind)
+            {
+                case ZLinkListenerKind.RouteMesh:
+                    mesh = endpoint;
+                    break;
+                case ZLinkListenerKind.ClientServer:
+                    api = endpoint;
+                    break;
+                case ZLinkListenerKind.Stream:
+                    stream = endpoint;
+                    break;
+            }
+        }
+
+        var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyGame");
+        logger.LogInformation(
+            "Started layout={Layout} store={Store} roles={Roles} listeners={Listeners}",
+            startup.Layout,
+            startup.StoreKind,
+            string.Join(",", startup.Roles),
+            string.Join(",", listenerEntries)
+        );
+
         Console.WriteLine(
             NodeProtocol.ReadyPrefix
-                + JsonSerializer.Serialize(new NodeReady(settings.Id, mesh.Endpoint, stream))
+                + JsonSerializer.Serialize(new NodeReady(startup.Layout, mesh, api, stream))
         );
+
         while (await Console.In.ReadLineAsync(lifetime.Token) is { } command)
         {
             switch (command.Trim())
             {
+                case NodeProtocol.Ping:
+                    var reply = await host
+                        .Services.GetRequiredService<IZLinkRouteClient>()
+                        .RequestToChannel(GameNames.ApiChannel, new PingRequest("ping"))
+                        .Async<PingResponse>(lifetime.Token);
+                    Console.WriteLine(NodeProtocol.PongPrefix + reply.Message);
+                    break;
                 case NodeProtocol.Drain:
                     Console.WriteLine(NodeProtocol.RelocationRequested);
                     var result = await runtime.RelocateAsync(

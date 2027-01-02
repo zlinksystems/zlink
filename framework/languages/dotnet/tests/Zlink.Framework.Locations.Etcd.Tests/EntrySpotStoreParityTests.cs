@@ -21,7 +21,7 @@ public sealed class EntrySpotStoreParityTests(EtcdRuntimeTestFixture fixture)
             ? ZLinkPlacementObjectKind.InstanceSpot
             : ZLinkPlacementObjectKind.UserSpot;
         var etcd = await WriteSequenceAsync(new ZLinkProviderLocationRepository(provider), kind);
-        var memory = await WriteSequenceAsync(new ZLinkInMemoryLocationStore(), kind);
+        var memory = await WriteSequenceAsync(new ZLinkInMemoryLocationRepository(), kind);
 
         Assert.Equal(
             (

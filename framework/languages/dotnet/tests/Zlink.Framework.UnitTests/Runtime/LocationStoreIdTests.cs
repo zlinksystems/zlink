@@ -269,7 +269,8 @@ public sealed class LocationStoreIdTests
         Assert.Contains(StoreIdKey.Value, keys);
     }
 
-    private ReplaceableStore NewStore() => new(new ZLinkInMemoryProviderLocationStore(_clock));
+    private ReplaceableStore NewStore() =>
+        new(ZLinkInMemoryLocationStore.CreateEmptyForTesting(_clock));
 
     private static bool Writes(ZLinkStoreWriteRequest request, ZLinkStoreKey key) =>
         request.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == key);
@@ -313,7 +314,7 @@ public sealed class LocationStoreIdTests
         internal Func<ZLinkStoreWriteRequest, Task>? AfterWrite { get; set; }
 
         internal void Replace(TimeProvider clock) =>
-            Inner = new ZLinkInMemoryProviderLocationStore(clock);
+            Inner = ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock);
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,

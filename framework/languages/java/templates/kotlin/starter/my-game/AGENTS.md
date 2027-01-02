@@ -39,8 +39,8 @@ This Kotlin starter (Kotlin 2.3.21 on a Java 25 toolchain) provides one Session 
 
 | Module | Responsibility and extension point |
 | --- | --- |
-| `server/session/src/main/kotlin/MyGame/session/Program.kt` | Register STREAM and the mesh listener; add registrations when introducing application objects |
-| `server/session/src/main/kotlin/MyGame/session/PlayerSession.kt` | Connection callbacks; add authentication and application packet handling |
+| `server/app/src/main/kotlin/MyGame/session/Program.kt` | Register STREAM and the mesh listener; add registrations when introducing application objects |
+| `server/app/src/main/kotlin/MyGame/session/PlayerSession.kt` | Connection callbacks; add authentication and application packet handling |
 | `server/shared/` | Settings and hosting (`Hosting.kt`), the single `Control` marker definition, and the name, role, and scenario constants (`Contracts.kt`) |
 | `e2e/src/main/kotlin/MyGame/e2e/Scenarios.kt` | Observable scenarios; add new scenario IDs to `Scenario` and the descriptor together |
 | `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt` | Start nodes, capture logs, and clean up owned resources; Program reports cleanup failures after scenario failures |
@@ -77,7 +77,7 @@ The feature paths below are relative to the ZLink repository's `framework/langua
 | Spot | `board-tables/my-game/server/table/src/main/kotlin/MyGame/table/Table.kt`: table-owned state and admission; register it in `Program.kt` |
 | Actor | `board-tables/my-game/server/table/src/main/kotlin/MyGame/table/Player.kt`: minimal player Actor and join completion |
 | Entry and first admission | `morpg-channel-town/my-game/server/shared/src/main/kotlin/MyGame/admission/Entry.kt`: `Entry` and the first-packet handler with the deferred Town join |
-| Session binding | `board-tables/my-game/server/session/src/main/kotlin/MyGame/session/Program.kt`: `GameSession` finds or creates the Actor, binds it, and relays the original typed packet |
+| Session binding | `board-tables/my-game/server/app/src/main/kotlin/MyGame/session/Program.kt`: `GameSession` finds or creates the Actor, binds it, and relays the original typed packet |
 | Host relocation | `board-tables/my-game/server/table/src/main/kotlin/MyGame/table/Transfer.kt`: capture/restore of application state, and the update scenario in `e2e/src/main/kotlin/MyGame/e2e/Scenarios.kt` |
 | Dynamic dungeon | `morpg-lobby-instances/my-game/server/lobby/src/main/kotlin/MyGame/lobby/infrastructure/zlink/Spots.kt`: getOrCreate and preparation; pair with `server/instance/src/main/kotlin/MyGame/instance/infrastructure/zlink/Dungeon.kt` and `MyGame/instance/Program.kt` |
 | World/channel selection | `mmo-world-channels/my-game/server/channel/src/main/kotlin/MyGame/channel/infrastructure/zlink/Handlers.kt`: the channel change uses a deferred Spot join; inspect `server/accounts/src/main/kotlin/MyGame/accounts/Program.kt` for world listing |
