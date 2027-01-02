@@ -769,7 +769,9 @@ final class ZLinkRelocatedTimerLifecycleTest {
                                 .host
                                 .notifyClosing(java.time.Instant.now().plusSeconds(5))
                                 .toCompletableFuture();
-                commitRelease.completeExceptionally(new IllegalStateException("commit failed"));
+                // A transient failure would hold this prepared Spot for the next Ready write.
+                commitRelease.completeExceptionally(
+                        new IllegalArgumentException("invalid Ready payload"));
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
                         () -> first.get(3, java.util.concurrent.TimeUnit.SECONDS));

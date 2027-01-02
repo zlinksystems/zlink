@@ -76,6 +76,25 @@ final class ZLinkActorSessionCoordinator {
         return actors == null ? null : actors.destroyClosingDecision(actorId);
     }
 
+    ZLinkActorRuntime.RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actors == null ? null : actors.relocationActorSnapshot(actorId);
+    }
+
+    boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
+        return actors != null
+                && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);
+    }
+
+    systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken currentOwnerToken() {
+        return actors == null ? null : actors.currentOwnerToken();
+    }
+
+    boolean isSourceOwnerLeaseLost(
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
+        return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner);
+    }
+
     CompletionStage<
                     Optional<
                             systems.zlink.framework.runtime.internal.relocation

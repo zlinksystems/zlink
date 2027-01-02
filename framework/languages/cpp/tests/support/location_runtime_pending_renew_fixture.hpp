@@ -52,7 +52,7 @@ class pending_renew_repository_t final : public in_memory_location_repository_t
 {
   public:
     std::future<void> renew_started () { return _renew_started.get_future (); }
-    std::future<void> next_renew_started () { return _next_renew_started.get_future (); }
+    auto next_renew_started () { return _next_renew_started.get_future (); }
 
     int renew_calls () const noexcept { return _renew_calls.load (); }
 
@@ -62,7 +62,7 @@ class pending_renew_repository_t final : public in_memory_location_repository_t
         const auto call = _renew_calls.fetch_add (1);
         if (call != 0) {
             if (call == 1)
-                _next_renew_started.set_value ();
+                _next_renew_started.set_value (std::chrono::steady_clock::now ());
             return zlink::framework::task_t<zlink::framework::owner_lease_renew_result_t> (
               zlink::framework::result_t<zlink::framework::owner_lease_renew_result_t>::success (
                 zlink::framework::owner_lease_renew_result_t{
@@ -81,7 +81,7 @@ class pending_renew_repository_t final : public in_memory_location_repository_t
 
   private:
     std::promise<void> _renew_started;
-    std::promise<void> _next_renew_started;
+    std::promise<std::chrono::steady_clock::time_point> _next_renew_started;
     std::atomic_int _renew_calls = 0;
     zlink::framework::task_completion_source_t<zlink::framework::owner_lease_renew_result_t>
       _renew_completion;

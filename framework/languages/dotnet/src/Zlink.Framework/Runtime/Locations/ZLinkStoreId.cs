@@ -22,3 +22,16 @@ internal readonly record struct ZLinkStoreId(UInt128 Value)
         return bytes;
     }
 }
+
+/// <summary>
+/// Identifies one joined membership of a Store. Rejoining a restored Store that carries the same
+/// <see cref="ZLinkStoreId"/> creates a new membership with a larger sequence number.
+/// </summary>
+internal sealed class ZLinkStoreMembership(ZLinkStoreId storeId)
+{
+    private static long _nextSequence;
+
+    internal long Sequence { get; } = Interlocked.Increment(ref _nextSequence);
+
+    internal ZLinkStoreId StoreId { get; } = storeId;
+}

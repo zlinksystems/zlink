@@ -10,6 +10,7 @@
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -60,6 +61,11 @@ class interrupted_location_store_t final : public fw::location_store_t
         if (_unread > 0) {
             --_unread;
             throw store_failure ();
+        }
+        if (key.value == authority_key ()) {
+            const int count = ++authority_reads;
+            if (fail_authority_read_at > 0 && count == fail_authority_read_at)
+                throw store_failure ();
         }
         co_return co_await inner.read (std::move (key));
     }
@@ -124,6 +130,8 @@ class interrupted_location_store_t final : public fw::location_store_t
     // Answers a reservation with a refusal.
     bool refuses = false;
     int reserve_writes = 0;
+    int authority_reads = 0;
+    int fail_authority_read_at = 0;
     // Holds the writes that `gated` names.
     std::shared_ptr<gate_t> gate;
     bool (*gated) (const fw::store_write_request_t &) = nullptr;
@@ -154,6 +162,8 @@ struct answer_t
 {
     rt::foundation::operation_terminal_t terminal;
     rt::protocol::reply_header_t header;
+    std::optional<fw::framework_error_kind_t> channel_error_kind;
+    std::string channel_error_message;
 
     // Empty when the request succeeded.
     std::optional<fw::framework_error_kind_t> error () const
@@ -162,7 +172,7 @@ struct answer_t
             return fw::framework_error_kind_t::deadline_exceeded;
         if (header.terminal_result
             == static_cast<std::uint32_t> (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK))
-            return std::nullopt;
+            return channel_error_kind;
         return rt::messaging::request_failure_mapper_t{}
           .reply_header_exception (header.terminal_result, header.failure_code, "first message")
           .kind ();
@@ -258,15 +268,31 @@ class first_message_host_t
           false};
         auto reply = std::make_shared<std::promise<answer_t>> ();
         auto result = reply->get_future ().share ();
-        EXPECT_TRUE (
-          _target
-            ->activate_instance_spot_remote (
-              _rid, request, std::nullopt,
-              rt::protocol::application_payload_t{"probe", "application/json", {1}},
-              std::chrono::duration_cast<std::chrono::milliseconds> (wait_budget),
-              [reply] (auto terminal, auto header, auto) { reply->set_value ({terminal, header}); })
-            .result ()
-            .value ());
+        EXPECT_TRUE (_target
+                       ->activate_instance_spot_remote (
+                         _rid, request, std::nullopt,
+                         rt::protocol::application_payload_t{"probe", "application/json", {1}},
+                         std::chrono::duration_cast<std::chrono::milliseconds> (wait_budget),
+                         [reply] (auto terminal, auto header, auto payload) {
+                             std::optional<fw::framework_error_kind_t> channel_error_kind;
+                             std::string channel_error_message;
+                             if (payload
+                                 && header.terminal_result
+                                      == static_cast<std::uint32_t> (
+                                        rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK)) {
+                                 const auto decoded =
+                                   rt::messaging::decode_instance_spot_application (
+                                     *payload, rt::messaging::message_kind_t::response);
+                                 if (!decoded && decoded.error ()) {
+                                     channel_error_kind = decoded.error_kind ();
+                                     channel_error_message = decoded.error ()->what ();
+                                 }
+                             }
+                             reply->set_value ({terminal, header, channel_error_kind,
+                                                std::move (channel_error_message)});
+                         })
+                       .result ()
+                       .value ());
         return result;
     }
 
@@ -997,5 +1023,74 @@ TEST (InstanceSpotFirstMessageRecord, AReservationWithAnotherFormIsUnreadable)
         EXPECT_EQ (0, host->factories);
         EXPECT_EQ (0, host->handled);
     }
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, InitialAuthorityReadReturnsChannelErrorReply)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.opaque->offline = true;
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    const auto answer = reply.get ();
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, answer.header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, answer.header.failure_code);
+    EXPECT_EQ (std::optional{fw::framework_error_kind_t::unavailable}, answer.channel_error_kind);
+    EXPECT_FALSE (answer.channel_error_message.empty ());
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+    EXPECT_EQ (0, host->handled);
+
+    world.opaque->offline = false;
+    EXPECT_EQ (std::nullopt, host->ask ());
+    EXPECT_EQ (1, host->factories);
+    EXPECT_EQ (1, host->handled);
+}
+
+// Location runtime §7.1: an unavailable ended-reservation release ends with a channel error reply.
+TEST (InstanceSpotFirstMessageStoreAnswer, ReleaseEndedReservationFailureReturnsChannelErrorReply)
+{
+    first_message_world_t world{true};
+    const auto old = world.start ("old");
+    const auto next = world.start ("next");
+    ASSERT_EQ (std::nullopt, old->ask ());
+
+    world.opaque->authority_reads = 0;
+    world.opaque->fail_authority_read_at = 2;
+    auto reply = next->submit ();
+    ASSERT_TRUE (
+      next->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    const auto answer = reply.get ();
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, answer.header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, answer.header.failure_code);
+    EXPECT_EQ (std::optional{fw::framework_error_kind_t::unavailable}, answer.channel_error_kind);
+    EXPECT_FALSE (answer.channel_error_message.empty ());
+    EXPECT_EQ (2, world.opaque->authority_reads);
+    EXPECT_EQ (0, next->factories);
+    EXPECT_EQ (0, next->handled);
+}
+
+// Location runtime §7.1: an unavailable refreshed authority read ends with a channel error reply.
+TEST (InstanceSpotFirstMessageStoreAnswer, RefreshedAuthorityReadFailureReturnsChannelErrorReply)
+{
+    first_message_world_t world{true};
+    const auto old = world.start ("old");
+    const auto next = world.start ("next");
+    ASSERT_EQ (std::nullopt, old->ask ());
+
+    world.opaque->authority_reads = 0;
+    world.opaque->fail_authority_read_at = 3;
+    auto reply = next->submit ();
+    ASSERT_TRUE (
+      next->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    const auto answer = reply.get ();
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, answer.header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, answer.header.failure_code);
+    EXPECT_EQ (std::optional{fw::framework_error_kind_t::unavailable}, answer.channel_error_kind);
+    EXPECT_FALSE (answer.channel_error_message.empty ());
+    EXPECT_EQ (3, world.opaque->authority_reads);
+    EXPECT_EQ (0, next->factories);
+    EXPECT_EQ (0, next->handled);
 }
 } // namespace

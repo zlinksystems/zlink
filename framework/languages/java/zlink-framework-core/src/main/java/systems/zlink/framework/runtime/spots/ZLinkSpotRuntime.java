@@ -280,6 +280,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     final ZLinkSpotRelocationReplyRoutes relocationReplyRoutes =
             new ZLinkSpotRelocationReplyRoutes();
     private final ZLinkSpotOutboundScope outboundScope = new ZLinkSpotOutboundScope();
+    private final Set<CompletableFuture<Void>> instanceReadyWaits = ConcurrentHashMap.newKeySet();
+    private volatile boolean instanceReadyStopped;
     private volatile boolean closing;
     volatile boolean draining;
     private volatile boolean relocating;
@@ -2178,9 +2180,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     ZLinkUnconfirmedReservationTracker unconfirmedReservationTracker() {
-        return userSpotLocationRuntime == null
-                ? ZLinkUnconfirmedReservationTracker.NOOP
-                : userSpotLocationRuntime.unconfirmedReservationTracker();
+        return userSpotLocationRuntime != null
+                ? userSpotLocationRuntime.unconfirmedReservationTracker()
+                : spotLocations.unconfirmedReservationTracker();
     }
 
     private CompletionStage<Void> ensureManualObjectPeer(
@@ -2422,6 +2424,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             CompletionStage<Throwable> forced, BooleanSupplier stopReached) {
         relocationStopReached = stopReached;
         forced.thenRun(this::endRelocationInitializations);
+        forced.thenRun(this::stopInstanceReady);
+    }
+
+    /** Spot close waits for activation terminals before the Location runtime stops (§14). */
+    public void stopInstanceReady() {
+        instanceReadyStopped = true;
+        instanceReadyWaits.forEach(wait -> wait.complete(null));
     }
 
     private void endRelocationInitializations() {
@@ -3967,11 +3976,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 .INSTANCE_SPOT,
                                                                         envelope.stableType(),
                                                                         1));
-                                                var tracker =
-                                                        userSpotLocationRuntime == null
-                                                                ? null
-                                                                : userSpotLocationRuntime
-                                                                        .unconfirmedReservationTracker();
+                                                var tracker = unconfirmedReservationTracker();
                                                 var targetOwner =
                                                         new ZLinkLocationOwnerToken(
                                                                 descriptor.ownerId(),
@@ -4153,9 +4158,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkObjectReservation reservation,
             java.util.function.Function<InstanceCreation, CompletionStage<Void>> activate) {
         var submitted = new CompletableFuture<ZLinkInstanceSpotActivation>();
-        if (userSpotLocationRuntime == null)
-            return activate.apply(new InstanceCreation(null, null, null, submitted));
-        var right = userSpotLocationRuntime.startCreation();
+        var right =
+                userSpotLocationRuntime == null
+                        ? spotLocations.startCreation()
+                        : userSpotLocationRuntime.startCreation();
+        if (right == null) return activate.apply(new InstanceCreation(null, null, null, submitted));
         if (reservation != null) right.reservedAs(reservation);
         var creation = new InstanceCreation(right, owner, reservation, submitted);
         return right.untilLost(
@@ -4673,33 +4680,39 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             return CompletableFuture.failedFuture(
                                                     unwrapCompletion(failure));
                                         });
+        CompletionStage<Void> activation;
         try {
-            return createInstanceUnderRight(
-                    reservation.targetOwner(),
-                    reservation,
-                    creation ->
-                            activateReservedInstance(
-                                            meshName,
-                                            factory.spotType(),
-                                            route,
-                                            backendSpot,
-                                            creation,
-                                            enqueueFirst,
-                                            () ->
-                                                    commitInstanceReady(
-                                                            store,
-                                                            creation,
-                                                            reservation,
-                                                            route.targetSpotId(),
-                                                            creating,
-                                                            ready,
-                                                            deadlineUnixMs,
-                                                            readySubmission),
-                                            admitJoined)
-                                    .exceptionallyCompose(abort));
+            activation =
+                    createInstanceUnderRight(
+                            reservation.targetOwner(),
+                            reservation,
+                            creation ->
+                                    activateReservedInstance(
+                                                    meshName,
+                                                    factory.spotType(),
+                                                    route,
+                                                    backendSpot,
+                                                    creation,
+                                                    enqueueFirst,
+                                                    () ->
+                                                            commitInstanceReady(
+                                                                    store,
+                                                                    creation,
+                                                                    reservation,
+                                                                    route.targetSpotId(),
+                                                                    creating,
+                                                                    ready,
+                                                                    deadlineUnixMs,
+                                                                    readySubmission),
+                                                    admitJoined)
+                                            .exceptionallyCompose(abort));
         } catch (ZLinkFrameworkException closed) {
-            return abort.apply(closed);
+            activation = abort.apply(closed);
         }
+        return activation.whenComplete(
+                (ignored, failure) ->
+                        unconfirmedReservationTracker()
+                                .releaseUnconfirmedReservation(reservation.reservationVersion()));
     }
 
     private CompletionStage<Void> activateReservedInstance(
@@ -4791,60 +4804,75 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // Host relocation §14: caller deadline does not cancel submitted Ready; only host shutdown
         // stop deadline requests cancellation, and an indeterminate outcome is re-checked via §10.
         ZLinkStoreCancellation shutdownStop =
-                creation.right() != null
-                        ? creation.right()::isHostShutdownStopReached
-                        : (userSpotLocationRuntime != null
-                                ? userSpotLocationRuntime.shutdownStopCancellation()
-                                : () -> false);
-        return store.commit(reservation, ready, shutdownStop)
-                .<CompletionStage<ZLinkAuthoritySnapshot>>handle(
-                        (result, unanswered) -> {
-                            if (unanswered == null) {
-                                if (result == ZLinkObjectCommitResult.COMMITTED
-                                        || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                    unconfirmedReservationTracker()
-                                            .finishReservation(reservation.reservationVersion());
-                                    return CompletableFuture.completedFuture(
-                                            ZLinkAuthorityStored.created(creating, ready)
-                                                    .snapshot(reservation.authorityKey()));
-                                }
-                                return CompletableFuture.failedFuture(
-                                        new IllegalStateException(
-                                                "Instance Spot Ready commit lost its reservation"));
+                () ->
+                        instanceReadyStopped
+                                || relocationStopReached.getAsBoolean()
+                                || (creation.right() != null
+                                        && creation.right().isHostShutdownStopReached());
+        var lastFailure = new AtomicReference<Throwable>();
+        var stop = new CompletableFuture<Void>();
+        if (creation.right() != null) {
+            creation.right().lostSignal().thenRun(() -> stop.complete(null));
+        }
+        instanceReadyWaits.add(stop);
+        return ZLinkTargetReservation.settle(
+                        store,
+                        reservation,
+                        null,
+                        () ->
+                                !shutdownStop.isCancellationRequested()
+                                        && (creation.right() == null
+                                                || creation.right().isHeld(creation.owner())),
+                        stop,
+                        current ->
+                                CompletableFuture.completedFuture(null)
+                                        .thenCompose(
+                                                ignored ->
+                                                        store.commit(current, ready, shutdownStop))
+                                        .whenComplete(
+                                                (result, failure) -> lastFailure.set(failure)),
+                        result -> {
+                            if (result == ZLinkObjectCommitResult.GENERATION_EXHAUSTED) {
+                                throw new IllegalStateException(
+                                        "Instance Spot Ready commit lost its reservation");
                             }
-                            return store.read(reservation.authorityKey(), () -> false)
-                                    .handle(
-                                            (read, readFailure) -> {
-                                                if (readFailure == null
-                                                        && read
-                                                                instanceof
-                                                                ZLinkAuthoritySnapshot snapshot
-                                                        && snapshot.allocation().state()
-                                                                == ZLinkPlacementAllocationState
-                                                                        .ACTIVE
-                                                        && snapshot.objectGeneration()
-                                                                == creating.objectGeneration()
-                                                        && snapshot.authorityOwnerGeneration()
-                                                                == creating
-                                                                        .authorityOwnerGeneration()) {
-                                                    unconfirmedReservationTracker()
-                                                            .finishReservation(
-                                                                    reservation
-                                                                            .reservationVersion());
-                                                    return snapshot;
-                                                }
-                                                if (creation.right() != null) {
-                                                    creation.right().abandonUnconfirmedReady();
-                                                }
-                                                Throwable cause =
-                                                        unanswered instanceof CompletionException ce
-                                                                        && ce.getCause() != null
-                                                                ? ce.getCause()
-                                                                : unanswered;
-                                                throw new CompletionException(cause);
-                                            });
+                            return result == ZLinkObjectCommitResult.COMMITTED
+                                    || result == ZLinkObjectCommitResult.ALREADY_COMMITTED;
                         })
-                .thenCompose(stage -> stage);
+                .whenComplete((result, failure) -> instanceReadyWaits.remove(stop))
+                .thenApply(
+                        settled -> {
+                            ZLinkAuthoritySnapshot confirmed;
+                            if (settled.outcome() == ZLinkTargetReservation.SettleOutcome.APPLIED) {
+                                confirmed =
+                                        ZLinkAuthorityStored.created(creating, ready)
+                                                .snapshot(reservation.authorityKey());
+                            } else if (settled.outcome()
+                                            == ZLinkTargetReservation.SettleOutcome
+                                                    .RESERVATION_ENDED
+                                    && settled.authority()
+                                            instanceof ZLinkAuthoritySnapshot snapshot
+                                    && snapshot.allocation().state()
+                                            == ZLinkPlacementAllocationState.ACTIVE
+                                    && snapshot.objectGeneration() == creating.objectGeneration()
+                                    && snapshot.authorityOwnerGeneration()
+                                            == creating.authorityOwnerGeneration()
+                                    && snapshot.ownerId().equals(creating.ownerId())
+                                    && snapshot.ownerLeaseGeneration()
+                                            == creating.ownerLeaseGeneration()) {
+                                confirmed = snapshot;
+                            } else {
+                                if (creation.right() != null)
+                                    creation.right().abandonUnconfirmedReady();
+                                if (lastFailure.get() != null)
+                                    throw new CompletionException(lastFailure.get());
+                                throw new IllegalStateException(
+                                        "Instance Spot Ready commit lost its reservation");
+                            }
+                            unconfirmedReservationTracker()
+                                    .finishReservation(reservation.reservationVersion());
+                            return confirmed;
+                        });
     }
 
     private record InstanceTarget(
@@ -7055,11 +7083,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     /** Before this host uses the record of a Spot whose creation ended here (§10). */
     private CompletionStage<Void> settleEndedSpotCreation(String spotId) {
+        var key = systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId);
         return userSpotLocationRuntime == null
-                ? CompletableFuture.completedFuture(null)
-                : userSpotLocationRuntime.settleEndedCreation(
-                        systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
-                                spotId));
+                ? spotLocations.settleEndedCreation(key)
+                : userSpotLocationRuntime.settleEndedCreation(key);
     }
 
     void rememberRecoveredSpot(

@@ -303,6 +303,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             new ZLinkConfigurationException("local Actor Join is unavailable"));
     private Function<String, ZLinkSpot<?>> spotResolver = ignored -> null;
     private SpotTransportAddressResolver remoteAddressResolver;
+    private final Object relocationDiscardLock = new Object();
+    private int relocationDiscardTrackingDepth;
+    private final Map<String, Long> executionDiscardedGenerations = new HashMap<>();
+    private final Set<String> relocationDiscardedActorIds = new java.util.LinkedHashSet<>();
     final ZLinkActorLocationCoordinator locations =
             new ZLinkActorLocationCoordinator(actorRegistry::actorType);
     private ZLinkChannelRuntime routedTransport;
@@ -438,6 +442,82 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                 !closing.accepted()
                                                         .contains(entry.context().actorId()))
                                 .anyMatch(entry -> !entry.settled()));
+    }
+
+    public boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
+        // The execution fence closes before its cleanup callback records the generation.
+        var context = actorRegistry.currentContext(actorId);
+        if (context != null
+                && context.execution != null
+                && context.execution.discarded()
+                && (expectedGeneration == 0L || context.objectGeneration() == expectedGeneration)) {
+            return true;
+        }
+        Long discardedGeneration;
+        synchronized (relocationDiscardLock) {
+            discardedGeneration = executionDiscardedGenerations.get(actorId);
+        }
+        if (discardedGeneration == null) {
+            return false;
+        }
+        return expectedGeneration == 0L
+                || discardedGeneration == 0L
+                || discardedGeneration == expectedGeneration;
+    }
+
+    public int executionDiscardedRecordCount() {
+        synchronized (relocationDiscardLock) {
+            return executionDiscardedGenerations.size() + relocationDiscardedActorIds.size();
+        }
+    }
+
+    public systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+            currentOwnerToken() {
+        return locations.currentOwnerToken();
+    }
+
+    public boolean isSourceOwnerLeaseLost(
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
+        if (sourceOwner != null) {
+            return !locations.holdsOwnerLease(sourceOwner);
+        }
+        var current = locations.currentOwnerToken();
+        return current == null || !locations.holdsOwnerLease(current);
+    }
+
+    public AutoCloseable beginRelocationDiscardTracking() {
+        synchronized (relocationDiscardLock) {
+            if (++relocationDiscardTrackingDepth == 1) {
+                executionDiscardedGenerations.clear();
+                relocationDiscardedActorIds.clear();
+            }
+        }
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> {
+            if (closed.compareAndSet(false, true)) {
+                synchronized (relocationDiscardLock) {
+                    if (relocationDiscardTrackingDepth > 0
+                            && --relocationDiscardTrackingDepth == 0) {
+                        executionDiscardedGenerations.clear();
+                        relocationDiscardedActorIds.clear();
+                    }
+                }
+            }
+        };
+    }
+
+    public List<String> snapshotDiscardedDuringRelocation() {
+        synchronized (relocationDiscardLock) {
+            return List.copyOf(relocationDiscardedActorIds);
+        }
+    }
+
+    public record RelocationActorSnapshot(
+            ZLinkActor actor, long generation, java.util.function.BooleanSupplier destroyed) {}
+
+    public RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actorRegistry.relocationSnapshot(actorId);
     }
 
     /**
@@ -2722,6 +2802,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     private CompletionStage<Void> discardExecution(
             DefaultActorContext context, java.util.function.Consumer<Throwable> markDetached) {
+        ZLinkBackendActorRef discardedRef = context.actorRef();
+        synchronized (relocationDiscardLock) {
+            if (relocationDiscardTrackingDepth > 0) {
+                executionDiscardedGenerations.put(
+                        context.actorId(), discardedRef == null ? 0L : discardedRef.generation());
+                relocationDiscardedActorIds.add(context.actorId());
+            }
+        }
         context.state.endAuthority(AuthorityEnd.MOVED);
         String actorId = context.actorId();
         ZLinkBackendActorRef actorRef = context.actorRef();
@@ -5783,6 +5871,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (added) signalCountChanged();
         }
 
+        private RelocationActorSnapshot relocationSnapshot(String actorId) {
+            return inStateLane(
+                    () -> {
+                        var entry = byId.get(actorId);
+                        if (entry == null) return null;
+                        var state = entry.context().state;
+                        var ref = state.actorRef();
+                        if (ref == null) return null;
+                        return new RelocationActorSnapshot(
+                                entry.actor(), ref.generation(), state::destroyedLocally);
+                    });
+        }
+
         DefaultActorContext currentContext(String actorId) {
             ActorEntry entry = byId.get(actorId);
             return entry == null ? null : entry.context();
@@ -6058,6 +6159,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
 
         void setActor(ZLinkActor actor) {
+            synchronized (relocationDiscardLock) {
+                executionDiscardedGenerations.remove(state.actorRef().actorId());
+            }
             state.setActor(actor);
             systems.zlink.framework.runtime.internal.handlers.ZLinkActorHandlerInstances.bind(
                     actor, handlerInstances);

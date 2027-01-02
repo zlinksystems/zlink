@@ -167,11 +167,14 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         _out_pipe->flush ();
         msg_t msg;
         while (_out_pipe->read (&msg)) {
-            const uint64_t frame_bytes = frame_accounted_bytes (&msg);
-            if (!msg.is_delimiter () && _registry_accounting)
+            const unsigned char msg_flags = msg.flags ();
+            if (!is_internal_unaccounted_frame (msg, msg_flags)
+                && _registry_accounting) {
+                const uint64_t frame_bytes = frame_accounted_bytes (&msg);
                 get_ctx ()->_physical_queue_registry.release_committed_frame (
                   _out_physical_queue, frame_bytes,
-                  counted_pending_message_ref (msg));
+                  (msg_flags & msg_t::more) == 0 ? 1 : 0);
+            }
             const int rc = msg.close ();
             errno_assert (rc == 0);
         }
@@ -428,10 +431,14 @@ void zlink::pipe_t::cleanup_inbound_pipe ()
     if (!_conflate) {
         msg_t msg;
         while (inbound->read (&msg)) {
-            if (!msg.is_delimiter () && _registry_accounting)
+            const unsigned char msg_flags = msg.flags ();
+            if (!is_internal_unaccounted_frame (msg, msg_flags)
+                && _registry_accounting) {
+                const uint64_t frame_bytes = frame_accounted_bytes (&msg);
                 get_ctx ()->_physical_queue_registry.release_committed_frame (
-                  _in_physical_queue, frame_accounted_bytes (&msg),
-                  counted_pending_message_ref (msg));
+                  _in_physical_queue, frame_bytes,
+                  (msg_flags & msg_t::more) == 0 ? 1 : 0);
+            }
             const int rc = msg.close ();
             errno_assert (rc == 0);
         }

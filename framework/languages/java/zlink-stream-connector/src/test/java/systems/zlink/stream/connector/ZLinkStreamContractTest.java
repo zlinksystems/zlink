@@ -212,7 +212,7 @@ final class ZLinkStreamContractTest {
                     exhausted.await(10, TimeUnit.SECONDS),
                     "the disconnect handler never ran with the connector Disconnected");
             assertEquals(ZLinkStreamConnectionState.DISCONNECTED, connector.state());
-            assertTrue(disconnects.get() >= 1);
+            assertEquals(2, disconnects.get());
         } finally {
             ConnectorTestAwait.await(connector.close());
             server.close();

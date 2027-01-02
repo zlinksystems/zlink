@@ -78,18 +78,19 @@ async function waitUntil(predicate, label) {
   throw new Error(`${label} did not complete`);
 }
 
-function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
-  return runtime.tryHandleControl(
-    'mesh',
-    relocationControlIngress({
-      sourceNodeRid,
-      sourceNodeGeneration,
-      parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
-        data: () => Buffer.from(frame),
-        close() {}
-      }))
-    })
-  );
+function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration, boundSessionReservation) {
+  const record = relocationControlIngress({
+    sourceNodeRid,
+    sourceNodeGeneration,
+    parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
+      data: () => Buffer.from(frame),
+      close() {}
+    }))
+  });
+  if (boundSessionReservation !== undefined && record.serviceIngress !== undefined) {
+    record.serviceIngress.boundSessionReservation = boundSessionReservation;
+  }
+  return runtime.tryHandleControl('mesh', record);
 }
 
 async function fixture(
@@ -233,8 +234,6 @@ async function fixture(
     })),
     sendInfrastructureControl: (rid, bytes) => sendAck(rid, bytes),
     waitForSessionBindingEgress: (request) => requester.waitForSessionBindingEgress(request),
-    takeRelocatedTerminalReservation: (operation) =>
-      requester.takeRelocatedTerminalReservation(operation),
     acceptRelocatedActorTerminal: (...args) => requester.acceptRelocatedActorTerminal(...args)
   };
   const receiver = new ZLinkHostServiceRelocationRuntime({
@@ -387,15 +386,21 @@ async function fixture(
 }
 
 async function deliverReplyRelay(f, parts) {
-  const record = decodeRouteMeshIngress(parts, false);
-  await f.requester.ingress({
-    ...record,
+  const record = {
+    ...decodeRouteMeshIngress(parts, false),
     sourceRoutingId: f.targetRid,
     sourceNodeGeneration: f.coordinator.nodeGeneration,
     parts
-  });
+  };
+  await f.requester.ingress(record);
   const previousAckCount = f.acks?.length;
-  const handled = await deliver(f.receiver, f.targetRid, parts);
+  const handled = await deliver(
+    f.receiver,
+    f.targetRid,
+    parts,
+    undefined,
+    record.boundSessionReservation
+  );
   if (previousAckCount !== undefined) {
     await waitUntil(() => f.acks.length > previousAckCount, 'reply relay acknowledgement');
   }

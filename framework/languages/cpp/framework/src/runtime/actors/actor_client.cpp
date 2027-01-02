@@ -559,19 +559,19 @@ class actor_client_impl_t final : public actor_client_t,
                              std::string store_version,
                              std::uint64_t start_recovery_generation,
                              std::uint64_t read_sequence,
+                             std::chrono::steady_clock::time_point read_started_at,
                              const std::shared_ptr<const std::atomic_bool> &cancelled_flag,
                              const route_revalidation_handle_t &handle)
     {
         if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
             return true;
         const auto current_recovery_generation = _reader_gate->store_recovery_generation ();
-        const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
         if (cancelled_flag && cancelled_flag->load (std::memory_order_acquire))
             return false;
         const auto expected_handle =
           handle ? std::optional<route_revalidation_handle_t>{handle} : std::nullopt;
-        return _route_cache.commit (actor_id, std::move (resolved), now,
+        return _route_cache.commit (actor_id, std::move (resolved), read_started_at,
                                     _location_options.route_cache_max_age, owner_lease_expires_at,
                                     std::move (store_version), start_recovery_generation,
                                     current_recovery_generation, read_sequence, expected_handle);
@@ -639,6 +639,7 @@ class actor_client_impl_t final : public actor_client_t,
         }
         const auto &handle = guard.handle;
 
+        const auto read_started_at = std::chrono::steady_clock::now ();
         const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
         auto read =
           co_await await_result (live_location_reader_t::submission_gate_t::read_authority_async (
@@ -718,8 +719,8 @@ class actor_client_impl_t final : public actor_client_t,
               framework_error_kind_t::unavailable, "Location authority owner lease is unavailable");
         }
         if (!store_cached_route (actor_id, resolved, window->expires_at, snapshot->store_version,
-                                 start_recovery_generation, read_sequence, cancelled_flag,
-                                 handle)) {
+                                 start_recovery_generation, read_sequence, read_started_at,
+                                 cancelled_flag, handle)) {
             if (cancelled ())
                 co_return cancelled_result ();
             if (start_recovery_generation != _reader_gate->store_recovery_generation ()) {

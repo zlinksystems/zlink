@@ -153,6 +153,8 @@ export interface ServiceApplicationPayloadInput extends Omit<ServiceApplicationP
 export interface RawServiceIngressRecord {
   /** Source identity recorded once by the first accepting owner (Location runtime §9.3). */
   requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
+  /** Bound-session egress reservation owned by this ingress/mailbox record until taken or dropped. */
+  boundSessionReservation?: import('./service-stateful-runtime').ServiceBoundSessionSubmissionReservation;
   readonly onAdmitted?: () => void;
   readonly command: number;
   readonly wire: ServiceWireValue;
@@ -457,13 +459,45 @@ export class RawServiceMeshRuntime {
     if (expected !== undefined) expected.location = location;
   }
 
+  private retiredWakeScheduled = false;
+
+  private wakeForRetiredEndedAdmissions(): void {
+    if (
+      this.closed ||
+      this.retiredWakeScheduled ||
+      this.receiveAcquisition !== undefined ||
+      !this.topology.hasRetiredEndedAdmissions()
+    ) {
+      return;
+    }
+    this.retiredWakeScheduled = true;
+    queueMicrotask(() => {
+      this.retiredWakeScheduled = false;
+      if (
+        !this.closed &&
+        this.receiveAcquisition === undefined &&
+        this.topology.hasRetiredEndedAdmissions()
+      ) {
+        this.onReceiveReady?.();
+      }
+    });
+  }
+
+  retainsPeerAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): boolean {
+    return this.topology.retainsAdmission(nodeRoutingId, lifecycleGeneration);
+  }
+
   forgetPeerExpectation(nodeRoutingId: string, lifecycleGeneration: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      undefined,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        undefined,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
     if (this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration !== lifecycleGeneration) return;
     this.expectedPeers.delete(nodeRoutingId);
     this.notifyPeerRouteChanged(nodeRoutingId);
@@ -471,12 +505,16 @@ export class RawServiceMeshRuntime {
   }
 
   retireEndedAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      undefined,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        undefined,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
   }
 
   connectPeerEndpoint(endpoint: string): void {
@@ -485,12 +523,16 @@ export class RawServiceMeshRuntime {
   }
 
   disconnectPeer(endpoint: string, nodeRoutingId: string, lifecycleGeneration?: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      endpoint,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        endpoint,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
     const current = this.topology.peer(nodeRoutingId);
     const expected = this.expectedPeers.get(nodeRoutingId);
     if (
@@ -1544,9 +1586,9 @@ export class RawServiceMeshRuntime {
         return this.finishPendingProtocolReceive(this.processLiveness(received, header, nowMs));
       }
       const sourceNodeGeneration = peer.descriptor.lifecycleGeneration;
-      const stateful =
+      const serviceIngressRecord: RawServiceIngressRecord | undefined =
         this.serviceIngress !== undefined && this.serviceIngressAccepts?.(header.command) !== false
-          ? this.serviceIngress({
+          ? {
               command: header.command,
               wire: header.wire,
               sourceRoutingId: received.sourceRid,
@@ -1558,8 +1600,18 @@ export class RawServiceMeshRuntime {
                 : { requestSequence: received.requestSeq }),
               parts: fields,
               applicationJobOwner
-            })
+            }
           : undefined;
+      let stateful: RawServicePumpResult | undefined | Promise<RawServicePumpResult | undefined>;
+      try {
+        stateful =
+          serviceIngressRecord === undefined
+            ? undefined
+            : this.serviceIngress!(serviceIngressRecord);
+      } catch (error) {
+        serviceIngressRecord?.boundSessionReservation?.release();
+        throw error;
+      }
       if (stateful instanceof Promise)
         return this.finishPendingStatefulReceive(
           stateful,
@@ -1567,15 +1619,20 @@ export class RawServiceMeshRuntime {
           fields,
           header,
           applicationJobOwner,
-          sourceNodeGeneration
+          sourceNodeGeneration,
+          serviceIngressRecord
         );
-      if (stateful !== undefined) return stateful;
+      if (stateful !== undefined) {
+        serviceIngressRecord?.boundSessionReservation?.release();
+        return stateful;
+      }
       return this.processApplicationReceived(
         received,
         fields,
         header,
         applicationJobOwner,
-        sourceNodeGeneration
+        sourceNodeGeneration,
+        serviceIngressRecord?.boundSessionReservation
       );
     } catch (error) {
       return this.receiveProtocolFailure(error);
@@ -1594,13 +1651,28 @@ export class RawServiceMeshRuntime {
     fields: readonly Buffer[],
     header: RouteMeshIngressRecord,
     owner: ApplicationIngressRecordOwner,
-    sourceNodeGeneration: bigint
+    sourceNodeGeneration: bigint,
+    serviceIngressRecord?: RawServiceIngressRecord
   ): Promise<RawServicePumpResult> {
     return pending.then(
-      (result) =>
-        result ??
-        this.processApplicationReceived(received, fields, header, owner, sourceNodeGeneration),
-      (error) => this.receiveProtocolFailure(error)
+      (result) => {
+        if (result !== undefined) {
+          serviceIngressRecord?.boundSessionReservation?.release();
+          return result;
+        }
+        return this.processApplicationReceived(
+          received,
+          fields,
+          header,
+          owner,
+          sourceNodeGeneration,
+          serviceIngressRecord?.boundSessionReservation
+        );
+      },
+      (error) => {
+        serviceIngressRecord?.boundSessionReservation?.release();
+        return this.receiveProtocolFailure(error);
+      }
     );
   }
 
@@ -1805,7 +1877,8 @@ export class RawServiceMeshRuntime {
     fields: readonly Buffer[],
     header: RouteMeshIngressRecord,
     applicationJobOwner: ApplicationIngressRecordOwner,
-    sourceNodeGeneration: bigint
+    sourceNodeGeneration: bigint,
+    boundSessionReservation?: import('./service-stateful-runtime').ServiceBoundSessionSubmissionReservation
   ): RawServicePumpResult {
     const { command, wire } = header;
     if (isBareInfrastructureControl(command)) {
@@ -1817,11 +1890,16 @@ export class RawServiceMeshRuntime {
         sourceNodeGeneration,
         sourceRoute: received.sourceRoute,
         reply: received.reply === undefined ? undefined : logicalReply(received.reply),
-        requestSequence: received.requestSeq
+        requestSequence: received.requestSeq,
+        ...(boundSessionReservation === undefined ? {} : { boundSessionReservation })
       };
       const accepted = this.enqueueInfrastructureIngress(ingress);
+      if (!accepted) {
+        boundSessionReservation?.release();
+      }
       return accepted ? 'infrastructure' : 'dropped';
     }
+    boundSessionReservation?.release();
     if (!isApplicationEnvelopeCommand(command)) return 'protocolError';
     const name = wire.command as
       | typeof nodeSendCommand

@@ -209,6 +209,7 @@ export class ZLinkActorRuntimeState {
   createdInTerm?: number;
   private destroyDecision: Promise<boolean> | undefined;
   private closingConfirmed = false;
+  private executionDiscardedValue = false;
   private destroyAttempt = 0;
 
   constructor(
@@ -353,6 +354,14 @@ export class ZLinkActorRuntimeState {
 
   get isClosingConfirmed(): boolean {
     return this.closingConfirmed;
+  }
+
+  get isExecutionDiscarded(): boolean {
+    return this.executionDiscardedValue;
+  }
+
+  markExecutionDiscarded(): void {
+    this.executionDiscardedValue = true;
   }
 
   get destroyAttemptSequence(): number {

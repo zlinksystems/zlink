@@ -471,6 +471,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                                                         .spot.MeshPeerState.ADMITTED);
     }
 
+    default boolean retainsPeerAdmission(RoutingId peerRid, long lifecycleGeneration) {
+        return isCanonicalRelocationTargetAdmitted(peerRid, lifecycleGeneration);
+    }
+
+    default void retireEndedAdmission(RoutingId peerRid, long lifecycleGeneration) {}
+
     default PeerChannels peerChannels(RoutingId peerRid, long lifecycleGeneration) {
         return new PeerChannels(List.of(), List.of());
     }

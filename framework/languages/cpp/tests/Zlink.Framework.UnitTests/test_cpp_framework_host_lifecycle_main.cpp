@@ -123,6 +123,9 @@ int main (int argc, char **argv)
         "relocation_publish_failure_keeps_admission_closed_until_serving_rollback",
         verify_relocation_publish_failure_keeps_admission_closed_until_serving_rollback_confirmed ()))
         return EXIT_FAILURE;
+    if (!run_stage ("relocation_publish_and_rollback_failure_returns_relocation_failed",
+                    verify_relocation_publish_and_rollback_failure_returns_relocation_failed ()))
+        return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation",
                     verify_application_signaled_relocation (true)))
         return EXIT_FAILURE;

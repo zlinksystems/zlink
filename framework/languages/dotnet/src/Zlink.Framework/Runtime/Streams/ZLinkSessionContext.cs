@@ -258,11 +258,6 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         _authenticationAdmission = null;
     }
 
-    internal bool Write(Message payload)
-    {
-        return Transport.Write(payload);
-    }
-
     private ZLinkSessionBindingEntry? FindActor(ushort slot) =>
         Volatile.Read(ref _actorSlots).GetValueOrDefault(slot);
 
@@ -307,7 +302,15 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
                     "The current Session binding has no unreliable route."
                 );
             }
-            return Write(payload);
+            try
+            {
+                using (payload)
+                    return _stream.Write(ZLinkMessage.From(payload.ToArray()));
+            }
+            catch (ZlinkSubmitException failure)
+            {
+                throw ZLinkSubmitFailureMapper.CreateException(failure, "Session write");
+            }
         }
         await SubmitAsync(payload, header: null, unreliableChannel, bindingGeneration)
             .ConfigureAwait(false);

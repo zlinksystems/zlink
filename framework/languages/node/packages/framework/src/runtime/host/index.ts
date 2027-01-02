@@ -226,7 +226,10 @@ import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bo
 import { ZLinkChannelRuntimeOptionsFactory } from './channel-runtime-options-factory';
 import { ZLinkEntryActorRuntimeService } from './entry-actor-runtime';
 import { HostCapacityStatusProjection } from './host-capacity-status';
-import { ZLinkInstanceActivationAuthority } from './instance-activation-authority';
+import {
+  InstanceReadyDrain,
+  ZLinkInstanceActivationAuthority
+} from './instance-activation-authority';
 import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
@@ -321,6 +324,7 @@ export class ZLinkFrameworkRuntimeHost
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
   private relocationOperation?: ActiveRelocationOperation;
   private shutdownRequested = new AbortController();
+  private readonly instanceReadyDrains = new Map<string, InstanceReadyDrain>();
   private outboundDraining = new AbortController();
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
@@ -1149,6 +1153,10 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationOperation = operation;
     operation.promise = (async () => {
       await Promise.resolve();
+      const endDiscardTracking =
+        typeof this.actorManager?.beginRelocationDiscardTracking === 'function'
+          ? this.actorManager.beginRelocationDiscardTracking()
+          : undefined;
       try {
         return await this.runRelocation(
           operation.mode,
@@ -1157,6 +1165,7 @@ export class ZLinkFrameworkRuntimeHost
           this.shutdownRequested.signal
         );
       } finally {
+        endDiscardTracking?.();
         if (this.relocationOperation === operation) {
           this.relocationOperation = undefined;
           this.relocationOperationKey = undefined;
@@ -1521,7 +1530,11 @@ export class ZLinkFrameworkRuntimeHost
         }
         if (rollbackError instanceof ZLinkRetiringRollbackError) {
           return await this.failRelocationRollback(
-            result,
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.RelocationFailed
+            ),
             remainingDeadlineMs(),
             stopStartingSignal
           );
@@ -1756,6 +1769,7 @@ export class ZLinkFrameworkRuntimeHost
       this.locationOwner.currentRuntime?.limitToRenewal();
       for (const store of this.ownedStores.values()) store.expire(reason);
       this.channelRuntime?.expireApplication();
+      for (const drain of this.instanceReadyDrains.values()) drain.expire(reason);
       deadline.abort(reason);
       const shutdownError = new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ShuttingDown,
@@ -2063,6 +2077,7 @@ export class ZLinkFrameworkRuntimeHost
     this.shutdownForced = false;
     this.shutdownOperationStartedAt = undefined;
     this.shutdownRequested = new AbortController();
+    this.instanceReadyDrains.clear();
     this.outboundDraining = new AbortController();
     messageFlowDelivery();
     const previousLease = this.telemetryLease;
@@ -2358,6 +2373,8 @@ export class ZLinkFrameworkRuntimeHost
     }
     const activeDeadline = this.shutdownDeadline ?? shutdownDeadline!;
     this.shutdownRequested.abort(new Error('Shutdown requested.'));
+    for (const drain of this.instanceReadyDrains.values()) drain.expire();
+    await Promise.all([...this.instanceReadyDrains.values()].map((drain) => drain.drain()));
     this.channelRuntime?.markClientServerStopped();
     state.abortController.abort();
 
@@ -2617,7 +2634,12 @@ export class ZLinkFrameworkRuntimeHost
       if (spotManager !== undefined) {
         this.registerInstanceApplicationLifecycle(meshName, activationNode, spotManager);
       }
+      const readyDrain = new InstanceReadyDrain();
+      this.instanceReadyDrains.set(meshName, readyDrain);
       const authority = new ZLinkInstanceActivationAuthority({
+        readyDrain,
+        subscribeLeaseEnded: (onEnded) =>
+          this.locationOwner.currentRuntime?.onOwnerLeaseEnded(onEnded) ?? (() => undefined),
         ownerAdmissionOpen: () => this.ownerAdmissionOpen(),
         shutdownSignal: this.shutdownRequested.signal,
         store: locationStore,
@@ -2698,7 +2720,9 @@ export class ZLinkFrameworkRuntimeHost
     signal: AbortSignal,
     forceReason?: ZLinkDrainForceReason
   ): Promise<void> {
+    const readyDrain = this.instanceReadyDrains.get(meshName);
     if (forceReason !== undefined) {
+      readyDrain?.expire(forceReason);
       this.spotNodeRuntime
         ?.meshNode(meshName)
         ?.cancelPendingOperations?.(
@@ -2716,6 +2740,7 @@ export class ZLinkFrameworkRuntimeHost
       );
     }
     const shutdownDeadline = this.shutdownDeadline;
+    await readyDrain?.drain();
     const closeSpots = () =>
       traceShutdownStep(
         'owner_cleanup.spots',
@@ -3344,6 +3369,11 @@ export class ZLinkFrameworkRuntimeHost
       }
     };
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
+      reportCleanupError: (error) =>
+        this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+          'User Spot creation cleanup',
+          error
+        ),
       store: locationStore,
       leaseTracker,
       shutdownSignal: () => this.executionState?.abortController.signal,
@@ -3460,6 +3490,7 @@ export class ZLinkFrameworkRuntimeHost
         node.registerUserSpotOperationHandler({
           create: (record, appPayload, signal) =>
             runTargetCreationAdmission(this.admission, 'User Spot create', async () => {
+              const creation = local.beginUserSpotCreation(meshName, record.spotId as never);
               const coordinated = await coordinator.handleRemoteCreate(
                 { ...record, meshName },
                 appPayload.payload,
@@ -3476,39 +3507,19 @@ export class ZLinkFrameworkRuntimeHost
                     requestPayload,
                     this.options.registration.messageSerializers
                   );
-                  local.beginUserSpotPublication(meshName, record.spotId as never);
-                  try {
-                    const result = await local.getOrCreateWithAuthority(
-                      meshName,
-                      selected.implementation as never,
-                      record.spotId as never,
-                      request,
-                      {
-                        stableType: record.stableType,
-                        objectGeneration: authority.objectGeneration,
-                        authorityOwnerGeneration: authority.authorityOwnerGeneration
-                      },
-                      createSignal
-                    );
-                    return {
-                      ...result,
-                      publication: {
-                        publish: () => local.publishUserSpot(meshName, record.spotId as never),
-                        abort: () =>
-                          local.abortUserSpotPublication(meshName, record.spotId as never)
-                      }
-                    };
-                  } catch (error) {
-                    await local.abortUserSpotPublication(
-                      meshName,
-                      record.spotId as never,
-                      createSignal
-                    );
-                    throw error;
-                  }
+                  return creation.materialize(
+                    selected.implementation as never,
+                    request,
+                    {
+                      stableType: record.stableType,
+                      objectGeneration: authority.objectGeneration,
+                      authorityOwnerGeneration: authority.authorityOwnerGeneration
+                    },
+                    createSignal
+                  );
                 },
                 async (cleanupSignal) => {
-                  await local.close(meshName, record.spotId as never, cleanupSignal);
+                  await creation.discard(cleanupSignal);
                 },
                 signal
               );
