@@ -5,6 +5,7 @@
 #include <zlink/framework.hpp>
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/stateful/public_host_runtime_authority_shared.hpp"
