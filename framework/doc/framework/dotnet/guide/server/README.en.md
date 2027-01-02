@@ -13,9 +13,9 @@ A `.NET` application framework for building **server systems where real-time
 messaging matters** out of several cooperating processes. It goes straight into
 `ASP.NET Core`, so there is no separate runtime to move to.
 
-When connections, rooms and APIs run in one process, register the in-memory Location Store from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+When connections, rooms and APIs run in one process, register the in-memory Location Store (`ZLinkInMemoryLocationStore`) from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
 
-To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID.
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID. For automatic failover, cluster three Location servers on separate machines and register all three addresses in the application.
 
 When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.
 

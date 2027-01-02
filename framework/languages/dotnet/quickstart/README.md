@@ -162,7 +162,7 @@ order. Stop with the IDE's Stop button.
 
 The quickstart connects directly to an endpoint and needs no Location Store.
 
-When connections, rooms and APIs run in one process, register the in-memory Location Store from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+When connections, rooms and APIs run in one process, register the in-memory Location Store (`ZLinkInMemoryLocationStore`) from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
 
 To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID.
 

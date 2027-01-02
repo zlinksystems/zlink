@@ -31,6 +31,14 @@ int main (int argc, char **argv)
 
 ---
 
+## 한 프로세스에서 여러 대로 확장하기
+
+접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 저장소 `zlink::framework::in_memory_location_store_t`를 등록한다. 종료하면 위치 기록이 사라진다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 된다.
+
+여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정한다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있다. 자동 장애 전환이 필요하면 서로 다른 컴퓨터에 띄운 Location 서버 세 대를 클러스터 하나로 묶고 앱에 세 주소를 모두 등록한다.
+
+RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꾼다.
+
 ## 적합한 시스템
 
 여러 서버 프로세스가 역할을 나눠 협력하고, 상태 변화를 실시간으로 클라이언트에
@@ -277,11 +285,3 @@ room_mesh.objects ()
 <script>
 (function(){function s(f){try{var d=f.contentDocument;var h=d.body?d.body.scrollHeight:0;if(h<40&&d.documentElement)h=d.documentElement.scrollHeight;if(h>40)f.style.height=h+"px";}catch(e){}}document.querySelectorAll("iframe.zlink-diagram").forEach(function(f){f.addEventListener("load",function(){setTimeout(function(){s(f);},250);});});[400,1000,2000].forEach(function(t){setTimeout(function(){document.querySelectorAll("iframe.zlink-diagram").forEach(s);},t);});window.addEventListener("resize",function(){setTimeout(function(){document.querySelectorAll("iframe.zlink-diagram").forEach(s);},150);});})();
 </script>
-
-## 한 프로세스에서 여러 대로 확장하기
-
-접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 Location Store를 등록합니다. 종료하면 위치 기록이 사라집니다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 됩니다.
-
-여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정합니다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있습니다.
-
-RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꿉니다.
