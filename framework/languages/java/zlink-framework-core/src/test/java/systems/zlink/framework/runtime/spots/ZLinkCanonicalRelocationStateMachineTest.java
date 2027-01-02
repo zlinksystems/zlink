@@ -446,7 +446,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void standaloneActorDiscardsTargetStageAfterTransientAbortCasFailures() {
+    void standaloneActorDiscardsTargetStageAfterTransientAbortCasFailures()
+            throws InterruptedException {
         assertStandaloneAbortSettlement(false);
     }
 
@@ -501,11 +502,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void standaloneActorStopsSubmittingAbortCasAfterTargetLeaseLoss() {
+    void standaloneActorStopsSubmittingAbortCasAfterTargetLeaseLoss() throws InterruptedException {
         assertStandaloneAbortSettlement(true);
     }
 
-    private void assertStandaloneAbortSettlement(boolean loseLease) {
+    private void assertStandaloneAbortSettlement(boolean loseLease) throws InterruptedException {
         var delegate = markerlessLocations(new CopyOnWriteArrayList<>());
         var attempts = new AtomicInteger();
         var targetLease = new AtomicReference<ZLinkLocationOwnerToken>();
@@ -524,13 +525,30 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                             }
                         });
         var endpoint = new CountingEndpoint();
-        var scheduled = new CopyOnWriteArrayList<Runnable>();
+        var scheduled = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        List<Runnable> capturedSchedule =
+                new java.util.AbstractList<>() {
+                    @Override
+                    public boolean add(Runnable work) {
+                        return scheduled.add(work);
+                    }
+
+                    @Override
+                    public Runnable get(int index) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public int size() {
+                        return scheduled.size();
+                    }
+                };
         var fixture =
                 fixture(
                         endpoint,
                         false,
                         null,
-                        scheduled,
+                        capturedSchedule,
                         null,
                         java.util.function.UnaryOperator.identity(),
                         locations,
@@ -546,14 +564,19 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var terminal = targetAttempt(fixture.target(), request.fence()).terminal();
         assertEquals(1, endpoint.staged.get());
 
-        int nextRetry = scheduled.size();
+        scheduled.clear();
         fixture.target().sealAcceptedTargetRelocations();
-        for (int retry = 0; retry < 2 && nextRetry < scheduled.size(); retry++) {
-            scheduled.get(nextRetry++).run();
+        if (!loseLease) {
+            for (int retry = 0; retry < 2; retry++) {
+                Runnable retryTask = scheduled.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(retryTask, "abort CAS retry " + (retry + 1) + " must be scheduled");
+                retryTask.run();
+            }
         }
         terminal.handle((ignored, error) -> error)
                 .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .join();
+        assertTrue(scheduled.isEmpty(), "no unexpected abort CAS retry after settlement");
 
         var authority = readActorAuthority(fixture);
         assertEquals(request.sourceOwnerId(), authority.ownerId());
