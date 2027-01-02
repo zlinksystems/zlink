@@ -24,7 +24,19 @@ final class NativeRouterSocket extends NativeSocketBase implements RouterSocket 
     private final Object routedRequests =
       InternalAccess.routerReceiveSupport(this, false);
     private final ContractAccess.RoutedReplyInvoker receivedReplySender =
-      this::submitReceivedReply;
+      new ContractAccess.RoutedReplyInvoker() {
+          @Override
+          public void submit(byte[] routingIdBytes, long replyTokenValue,
+                             List<Message> parts) {
+              submitReceivedReply(routingIdBytes, replyTokenValue, parts);
+          }
+
+          @Override
+          public void submit(byte[] routingIdBytes, long replyTokenValue,
+                             Message part) {
+              submitReceivedReply(routingIdBytes, replyTokenValue, part);
+          }
+      };
 
     NativeRouterSocket(Context ctx) {
         super(ctx, SocketType.ROUTER);
@@ -53,8 +65,15 @@ final class NativeRouterSocket extends NativeSocketBase implements RouterSocket 
     private void submitReceivedReply(byte[] routingIdBytes,
                                      long replyTokenValue,
                                      List<Message> parts) {
-        runtime().submitReply(ContractAccess.routingIdFromTrusted(
-            routingIdBytes), replyTokenValue, parts);
+        runtime().completionOwner().submitReplyBytes(routingIdBytes,
+            replyTokenValue, parts);
+    }
+
+    private void submitReceivedReply(byte[] routingIdBytes,
+                                     long replyTokenValue,
+                                     Message part) {
+        runtime().completionOwner().submitReplyBytes(routingIdBytes,
+            replyTokenValue, part);
     }
     /** Receives into caller-provided storage. */
     public boolean recv(Received result, RecvFlags flags) {
