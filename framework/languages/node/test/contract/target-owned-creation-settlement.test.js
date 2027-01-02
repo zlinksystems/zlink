@@ -1531,7 +1531,7 @@ test('isTargetOutcomeUnconfirmedError recognizes TargetOutcomeUnconfirmedError o
   );
 });
 
-test('late-applied Reserve after deadline and missing read is removed on renewal so next creation succeeds', async () => {
+async function loseReserveBeforeApply() {
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
   let expired = false;
@@ -1601,11 +1601,18 @@ test('late-applied Reserve after deadline and missing read is removed on renewal
       err instanceof ZLinkFrameworkException &&
       err.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
   );
+  return { repo, owner, tracker, savedReq, origReserve };
+}
+
+test('late-applied Reserve after deadline and missing read is removed on renewal so next creation succeeds', async () => {
+  const { repo, owner, tracker, savedReq, origReserve } = await loseReserveBeforeApply();
   // Simulate one Missing read followed by the late write arriving in the Store.
   assert.equal(
     (await repo.readAuthority(encodeAuthorityKey('actor', 'actor-late-deadline'))).kind,
     'missing'
   );
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal(tracker.size, 1);
   const late = await origReserve({ ...savedReq, onReserving: undefined });
   assert.equal(late.kind, 'reserved');
   assert.equal(tracker.size, 1);
@@ -1634,6 +1641,39 @@ test('late-applied Reserve after deadline and missing read is removed on renewal
     ownsLive: () => true
   });
   assert.equal(second.kind, 'reserved');
+});
+
+test('renewal keeps an unanswered Reserve across another reservation, Missing and late apply', async () => {
+  const { repo, owner, tracker, savedReq, origReserve } = await loseReserveBeforeApply();
+  const key = encodeAuthorityKey(savedReq.key.kind, savedReq.key.globalId);
+  const other = await origReserve({
+    ...savedReq,
+    reservationId: '00000000-0000-4000-8000-000000000103',
+    operation: { ...savedReq.operation, operationId: makeOp(103n) }
+  });
+  assert.equal(other.kind, 'reserved');
+  await tracker.settleOnRenewal(repo, () => owner);
+  const current = await repo.readAuthority(key);
+  assert.equal(current.pendingCreation.reservationId, other.reservationId);
+  assert.equal(tracker.size, 1);
+
+  const removed = await repo.abort({
+    key: savedReq.key,
+    reservationId: other.reservationId,
+    expectedStoreVersion: current.storeVersion.value,
+    target: savedReq.target
+  });
+  assert.notEqual(removed.kind, 'stale');
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 1);
+
+  const late = await origReserve(savedReq);
+  assert.equal(late.kind, 'reserved');
+  assert.equal(late.reservationId, savedReq.reservationId);
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 0);
 });
 
 test('User Spot Rejected returns identical SpotRef generation across direct, replay, and Store readback', async () => {

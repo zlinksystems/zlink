@@ -640,13 +640,15 @@ public final class ZLinkActorCreationCoordinator
                                                                         .getSimpleName())));
                             }
                             var reservation = reserved.reservation();
-                            return createReserved(
-                                            request,
-                                            operation,
-                                            creation,
-                                            reservation,
-                                            entrySpotId.orElseThrow(),
-                                            nodeGeneration)
+                            return ZLinkHandlerStages.fromStageSupplier(
+                                            () ->
+                                                    createReserved(
+                                                            request,
+                                                            operation,
+                                                            creation,
+                                                            reservation,
+                                                            entrySpotId.orElseThrow(),
+                                                            nodeGeneration))
                                     .whenComplete(
                                             (ignored, failure) ->
                                                     actors.locations

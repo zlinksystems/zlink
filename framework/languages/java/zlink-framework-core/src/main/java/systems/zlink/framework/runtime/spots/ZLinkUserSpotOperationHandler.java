@@ -273,8 +273,14 @@ final class ZLinkUserSpotOperationHandler
                                                         + result.getClass().getSimpleName()));
                             }
                             var reservation = reserved.reservation();
-                            return createReserved(
-                                            request, operation, creation, reservation, factory)
+                            return ZLinkHandlerStages.fromStageSupplier(
+                                            () ->
+                                                    createReserved(
+                                                            request,
+                                                            operation,
+                                                            creation,
+                                                            reservation,
+                                                            factory))
                                     .whenComplete(
                                             (ignored, failure) ->
                                                     runtime.unconfirmedReservationTracker()

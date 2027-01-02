@@ -296,12 +296,13 @@ export class ZLinkUnconfirmedReservationTracker {
     entry: TrackedReservationEntry
   ): Promise<boolean> {
     const current = await store.readAuthority(entry.authorityKey);
-    if (current.kind !== 'snapshot') {
-      // An unanswered write may still arrive later; keep tracking until deleted or replaced (§7.1).
+    if (
+      current.kind !== 'snapshot' ||
+      current.pendingCreation?.reservationId !== entry.reservationId
+    ) {
+      // A competing reservation can disappear before our unanswered Reserve arrives (§7.1).
+      // Only a continued creation has already confirmed that its Reserve applied.
       return entry.continued || entry.unansweredWrites === 0;
-    }
-    if (current.pendingCreation?.reservationId !== entry.reservationId) {
-      return true;
     }
     const result = await store.abort({
       key: entry.key,
