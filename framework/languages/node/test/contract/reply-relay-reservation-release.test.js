@@ -385,3 +385,71 @@ test('case 3: shutdown with queued replyRelay in mailbox releases reservation ex
 
   await withDeadline(barrier, 'waitForSessionBindingEgress after shutdown');
 });
+
+test('case 4: cancelPendingOperations while acceptRelocatedActorTerminal awaits submitted.settled preserves reply-before-push order', async () => {
+  const f = await setupBoundSessionFixture();
+  const events = [];
+
+  const result = await f.receiveReplyRelayViaRaw();
+  assert.equal(result, 'infrastructure');
+  const delivery = [...f.stateful.sessionDeliveries.values()][0];
+  assert.equal(delivery.pendingTerminalSubmissions.count, 1);
+
+  // Queue a subsequent bound-session push behind the replyRelay reservation before cancellation.
+  const pushDelivered = f.pushDelivered.then(() => {
+    events.push('push');
+  });
+  await f.sendBoundSessionPush();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  assert.equal(f.deliveredPushes.length, 0);
+
+  // Host takes the reservation from the queued mailbox record and starts acceptRelocatedActorTerminal.
+  const claimed = f.raw.mailbox.tryClaim('infrastructure', 1, 1048576);
+  assert.ok(claimed !== undefined);
+  const record = claimed.record ?? claimed.records?.[0];
+  assert.ok(record?.ingress?.boundSessionReservation !== undefined);
+  const reservation = record.ingress.boundSessionReservation;
+  record.ingress.boundSessionReservation = undefined;
+  f.raw.mailbox.release(claimed);
+
+  const boundRequest = f.stateful.boundRequests.get(
+    f.operation.high.toString() + ':' + f.operation.low.toString()
+  );
+  assert.ok(boundRequest?.submitted !== undefined);
+  const ticket = boundRequest.submitted;
+
+  const terminalPromise = Promise.resolve(
+    f.stateful.acceptRelocatedActorTerminal(f.operation, f.pending.id, {
+      parts: [Buffer.from('ok')]
+    })
+  ).finally(() => reservation.release());
+
+  // Wait for finishBoundRequest to complete the operation while submitted.settled is still pending.
+  await f.pending.promise;
+
+  // Forced shutdown calls cancelPendingOperations while the reply is still being submitted.
+  f.stateful.cancelPendingOperations(new Error('forced shutdown'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // The queued push must NOT overtake the in-flight reply.
+  assert.deepEqual(events, []);
+  assert.equal(f.deliveredPushes.length, 0);
+
+  // Now finish submitting the reply on its reserved turn and settle the ticket.
+  const turn = await ticket.turn;
+  turn(() => {
+    events.push('reply');
+  });
+  ticket.settle();
+
+  await withDeadline(terminalPromise, 'acceptRelocatedActorTerminal completion');
+  await withDeadline(pushDelivered, 'queued push delivery after reply');
+  assert.deepEqual(events, ['reply', 'push']);
+  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
+
+  const barrier = f.stateful.waitForSessionBindingEgress(f.sealRequest);
+  assert.ok(barrier !== undefined);
+  await withDeadline(barrier, 'waitForSessionBindingEgress after ordered reply and push');
+  f.stateful.close();
+});

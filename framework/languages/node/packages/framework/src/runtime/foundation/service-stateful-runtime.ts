@@ -2093,10 +2093,16 @@ export class ServiceStatefulRuntime {
   }
 
   private releaseActiveBoundSessionReservations(): void {
-    for (const active of [...this.activeBoundSessionReservations.values()]) {
-      for (const reservation of [...active.reservations]) {
-        reservation.release();
-      }
+    for (const key of [...this.activeBoundSessionReservations.keys()]) {
+      this.releaseActiveBoundSessionReservationsForKey(key);
+    }
+  }
+
+  private releaseActiveBoundSessionReservationsForKey(key: string): void {
+    const active = this.activeBoundSessionReservations.get(key);
+    if (active === undefined) return;
+    for (const reservation of [...active.reservations]) {
+      reservation.release();
     }
   }
 
@@ -3061,9 +3067,12 @@ export class ServiceStatefulRuntime {
 
   cancelPendingOperations(reason: unknown): void {
     this.creationShutdown.abort(reason);
+    const pendingBoundRequests = [...this.boundRequests.entries()];
     this.operations.failAll(reason);
-    this.releaseActiveBoundSessionReservations();
-    for (const request of this.boundRequests.values()) request.submitted?.settle();
+    for (const [key, request] of pendingBoundRequests) {
+      this.releaseActiveBoundSessionReservationsForKey(key);
+      request.submitted?.settle();
+    }
     this.boundRequests.clear();
     this.forwardedBoundRequests.clear();
   }
