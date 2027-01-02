@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
@@ -180,6 +181,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
                 RuntimeTestSupport.startFixedRidFramework(
                         gatedCreationSendNode(store, secondRid),
                         new ZLinkJavaBackendAdapterFactory());
+        ZLinkMeshNodeDescriptor removed = null;
         try {
             awaitPeersReady(first, second, firstRid, secondRid);
             String spotId = "creating-close-" + suffix;
@@ -204,6 +206,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
                                     descriptor.ownerId(), descriptor.leaseGeneration()))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
+            removed = descriptor;
             CreationSendEntrySpot.start.complete(null);
             assertFalse(CreationSendEntrySpot.submitted.isDone());
             second.close();
@@ -211,9 +214,20 @@ final class InstanceSpotCreatingWaitIntegrationTest {
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     CreationSendEntrySpot.sendKind.get(5, TimeUnit.SECONDS));
         } finally {
-            GatedCreationSpot.release.complete(null);
-            first.close();
-            second.close();
+            try {
+                if (removed != null) {
+                    repository
+                            .updateMeshNode(
+                                    removed,
+                                    ZLinkDescriptorWriteIntent.FixedRidNewClaim.FIXED_RID_NEW_CLAIM)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+                }
+            } finally {
+                GatedCreationSpot.release.complete(null);
+                first.close();
+                second.close();
+            }
         }
     }
 

@@ -58,6 +58,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 final class InstanceSpotColdActivationDeadlineTest {
     private static final String MESH = "cold-deadline";
@@ -70,6 +71,132 @@ final class InstanceSpotColdActivationDeadlineTest {
     private static AtomicInteger pingCount;
     private static AtomicInteger echoCount;
     private static CompletableFuture<Void> pingArrived;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void instanceReadyRecovery(boolean removeReservation) throws Exception {
+        pingCount = new AtomicInteger();
+        echoCount = new AtomicInteger();
+        pingArrived = new CompletableFuture<>();
+        var clock = new MutableClock(INITIAL_MS);
+        var provider = new ZLinkInMemoryLocationRepository();
+        var options = options(provider);
+        var delegate = new ZLinkProviderLocationRepository(provider);
+        var writes = new AtomicInteger();
+        var failRead = new AtomicBoolean();
+        var delayedWrite =
+                new CompletableFuture<Supplier<CompletionStage<ZLinkObjectCommitResult>>>();
+        var repository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("commit")
+                                            && writes.incrementAndGet() == 1) {
+                                        clock.setMillis(AFTER_DEADLINE_MS);
+                                        if (removeReservation) {
+                                            var original = (ZLinkObjectReservation) args[0];
+                                            return delegate.abort(original, () -> false)
+                                                    .thenCompose(
+                                                            deleted -> {
+                                                                delayedWrite.complete(
+                                                                        () ->
+                                                                                delegate.commit(
+                                                                                        original,
+                                                                                        (byte[])
+                                                                                                args[
+                                                                                                        1],
+                                                                                        () ->
+                                                                                                false));
+                                                                return CompletableFuture
+                                                                        .failedFuture(
+                                                                                new IllegalStateException(
+                                                                                        "commit unavailable"));
+                                                            });
+                                        }
+                                        failRead.set(true);
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException("commit unavailable"));
+                                    }
+                                    if (method.getName().equals("read")
+                                            && failRead.compareAndSet(true, false)) {
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException("read unavailable"));
+                                    }
+                                    try {
+                                        return method.invoke(delegate, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .spotActivationClock(clock)
+                        .hostLocationStore(repository);
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, java.time.Duration.ofSeconds(5));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var registrations = new AtomicInteger();
+            ZLinkSpotRuntimeTestAccess.beforeInstanceRegistration(
+                    spots, registrations::incrementAndGet);
+            var meshNode = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(MESH);
+            var descriptor =
+                    repository
+                            .listMeshNodes(MESH, new ZLinkPageRequest(10, null))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .get(0);
+
+            String spotId = "ready-one-way-" + UUID.randomUUID();
+            var firstFailure = new CompletableFuture<Throwable>();
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    false,
+                    INITIAL_MS + 5_000L,
+                    new Ping("first"),
+                    firstFailure);
+            if (removeReservation) {
+                var old = delayedWrite.get(5, TimeUnit.SECONDS);
+                firstFailure.get(5, TimeUnit.SECONDS);
+                assertEquals(1, writes.get());
+                assertEquals(
+                        ZLinkObjectCommitResult.STALE,
+                        old.get().toCompletableFuture().get(5, TimeUnit.SECONDS));
+                return;
+            }
+            pingArrived.get(5, TimeUnit.SECONDS);
+            pingArrived = new CompletableFuture<>();
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    false,
+                    AFTER_DEADLINE_MS + 5_000L,
+                    new Ping("second"),
+                    new CompletableFuture<>());
+            pingArrived.get(5, TimeUnit.SECONDS);
+            assertEquals(2, pingCount.get());
+            assertEquals(2, writes.get());
+            assertNotSame(
+                    systems.zlink.framework.runtime.internal.locations
+                            .ZLinkUnconfirmedReservationTracker.NOOP,
+                    spots.unconfirmedReservationTracker());
+            assertEquals(1, registrations.get());
+            assertFalse(failRead.get());
+        }
+    }
 
     @Test
     void readyOwnerAcceptsOneWayColdActivationWithExpiredDeadline() throws Exception {

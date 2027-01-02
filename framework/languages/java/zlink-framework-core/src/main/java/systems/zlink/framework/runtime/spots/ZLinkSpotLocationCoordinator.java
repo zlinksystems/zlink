@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
+import systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.spots.ZLinkSpotKind;
@@ -38,6 +39,18 @@ final class ZLinkSpotLocationCoordinator {
 
     void setLifecycle(ZLinkLocationLifecycle lifecycle) {
         this.lifecycle = lifecycle;
+    }
+
+    ZLinkUnconfirmedReservationTracker unconfirmedReservationTracker() {
+        return lifecycle == null
+                ? ZLinkUnconfirmedReservationTracker.NOOP
+                : lifecycle.unconfirmedReservationTracker();
+    }
+
+    CompletionStage<Void> settleEndedCreation(String authorityKey) {
+        return lifecycle == null
+                ? CompletableFuture.completedFuture(null)
+                : lifecycle.settleEndedCreation(authorityKey);
     }
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
