@@ -824,8 +824,14 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   const epB = 'inproc://healthy-b';
   let routerA;
   let routerB;
+  let dealerMonitor;
   function setup(socket, ctx) {
     dealer = socket;
+    const openMonitor = socket.monitorOpen.bind(socket);
+    socket.monitorOpen = (...args) => {
+      dealerMonitor = openMonitor(...args);
+      return dealerMonitor;
+    };
     routerA = zlink.createRouterSocket(ctx);
     routerB = zlink.createRouterSocket(ctx);
     routerA.options.linger = 0;
@@ -883,6 +889,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
     const probe = Buffer.alloc(64 * 1024);
     const deadline = Date.now() + 5_000;
     let pending;
+    let probesAccepted = 0;
     while (true) {
       assert.ok(Date.now() < deadline, 'A never backpressured the DEALER');
       const { result, admitted } = dealer.send().message(probe).submit();
@@ -891,17 +898,149 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
         break;
       }
       assert.equal(result, zlink.SubmitResult.Ok);
+      probesAccepted += 1;
       await admitted;
     }
+
+    let pendingState = 'pending';
+    let pendingSettledAt = null;
+    let pendingError = null;
+    pending.then(
+      () => {
+        pendingState = 'resolved';
+        pendingSettledAt = Date.now();
+      },
+      (err) => {
+        pendingState = 'rejected';
+        pendingSettledAt = Date.now();
+        pendingError = err instanceof Error ? err.message : String(err);
+      }
+    );
 
     const received = new zlink.Received();
     try {
       routerB.options.peerWeight = 100;
+      const weightAppliedAt = Date.now();
       await waitUntil(() => readyWithB(100));
+      const readyWithB100At = Date.now();
+      const serializeDiag = (value) =>
+        JSON.stringify(value, (_key, entry) => (typeof entry === 'bigint' ? entry.toString() : entry));
+      const describeProbeTimeout = () => {
+        // 1. Non-mutating reads first, before any manual poll or socket recv.
+        const timedOutAt = Date.now();
+        let snapshot;
+        try {
+          snapshot = cliHost.clientServerRuntime.snapshot('orders');
+        } catch (err) {
+          snapshot = { error: err instanceof Error ? err.message : String(err) };
+        }
+        let dealerMonitorStatus = null;
+        if (dealerMonitor !== undefined) {
+          try {
+            const st = dealerMonitor.status();
+            dealerMonitorStatus = {
+              isReady: st.isReady(),
+              stateFlags: st.stateFlags,
+              detailFlags: st.detailFlags,
+              sndPendingMsgs: st.sndPendingMsgs,
+              rcvPendingMsgs: st.rcvPendingMsgs,
+              sndPendingBytes: st.sndPendingBytes,
+              rcvPendingBytes: st.rcvPendingBytes,
+              sndBytesInFlight: st.sndBytesInFlight,
+              rcvBytesInFlight: st.rcvBytesInFlight,
+              flowPausedConnections: st.flowPausedConnections
+            };
+          } catch (err) {
+            dealerMonitorStatus = { error: err instanceof Error ? err.message : String(err) };
+          }
+        }
+        const nonMutating = serializeDiag({
+          elapsedSinceWeightMs: timedOutAt - weightAppliedAt,
+          elapsedSinceReadyMs: timedOutAt - readyWithB100At,
+          probesAccepted,
+          pending: {
+            state: pendingState,
+            settledAfterWeightMs: pendingSettledAt === null ? null : pendingSettledAt - weightAppliedAt,
+            error: pendingError
+          },
+          snapshot,
+          runtimeErrors: runtimeErrors.map((err) => ({
+            name: err?.name,
+            kind: err?.kind,
+            message: err instanceof Error ? err.message : String(err)
+          })),
+          dealerMonitorStatus
+        });
+
+        // 2. Mutating/socket checks only after all non-mutating state is captured.
+        let manualPoll;
+        try {
+          const poller = zlink.createPoller();
+          const pollEvents = zlink.createPollEvents(4);
+          try {
+            const flags = [
+              zlink.PollEventFlag.PollIn,
+              zlink.PollEventFlag.PollOut,
+              zlink.PollEventFlag.PollErr
+            ];
+            poller.add(dealer, flags, 1);
+            poller.add(routerA, flags, 2);
+            poller.add(routerB, flags, 3);
+            const readyCount = poller.wait(pollEvents, 0);
+            const slotNames = { 1: 'dealer', 2: 'routerA', 3: 'routerB' };
+            const ready = [];
+            for (let i = 0; i < readyCount; i += 1) {
+              const slot = pollEvents.slot(i);
+              ready.push({ socket: slotNames[slot] ?? slot, revents: pollEvents.revents(i) });
+            }
+            manualPoll = { readyCount, ready };
+          } finally {
+            pollEvents.close();
+            poller.close();
+          }
+        } catch (err) {
+          manualPoll = { error: err instanceof Error ? err.message : String(err) };
+        }
+
+        let socketRecheck;
+        try {
+          const diagReceived = new zlink.Received();
+          try {
+            let routerADrained = 0;
+            let routerAProbeMatches = 0;
+            const maxDrain = 64;
+            while (routerADrained < maxDrain && routerA.recv(diagReceived, zlink.RecvFlags.DontWait)) {
+              routerADrained += 1;
+              if (diagReceived.parts.length === 1 && diagReceived.parts[0].data().equals(probe)) {
+                routerAProbeMatches += 1;
+              }
+            }
+            const routerBReceived = routerB.recv(diagReceived, zlink.RecvFlags.DontWait);
+            socketRecheck = {
+              routerADrained,
+              routerAProbeMatches,
+              routerADrainCapped: routerADrained === maxDrain,
+              routerBRecheck: routerBReceived,
+              routerBParts: routerBReceived ? diagReceived.parts.length : 0
+            };
+          } finally {
+            diagReceived.close();
+          }
+        } catch (err) {
+          socketRecheck = { error: err instanceof Error ? err.message : String(err) };
+        }
+
+        const postCheck = serializeDiag({ manualPoll, socketRecheck });
+        return `nonMutating=${nonMutating} postCheck=${postCheck}`;
+      };
       // The binding retries the pending probe when B gains weight. Drain it before requests.
       await Promise.all([
         pending,
-        waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000)
+        waitUntil(
+          () => routerB.recv(received, zlink.RecvFlags.DontWait),
+          2_000,
+          describeProbeTimeout
+        )
       ]);
       assert.deepEqual(received.parts[0].data(), probe);
       const clientRidFromB = received.routingId;
