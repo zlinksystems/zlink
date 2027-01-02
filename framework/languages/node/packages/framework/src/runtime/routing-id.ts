@@ -6,6 +6,10 @@ class ZLinkOpaqueRoutingId {
     private readonly hex: string
   ) {}
 
+  equals(other: ZLinkOpaqueRoutingId): boolean {
+    return this.hex === other.hex;
+  }
+
   toHex(): string {
     return this.hex;
   }
@@ -124,5 +128,10 @@ export function routingIdsEqual(
   }
   if (left === right) return true;
   if (typeof left === 'string' && typeof right === 'string') return false;
+  const a: unknown = left;
+  const b: unknown = right;
+  if (a instanceof ZLinkOpaqueRoutingId && b instanceof ZLinkOpaqueRoutingId) {
+    return a.equals(b);
+  }
   return encodeRoutingIdStorageHex(left) === encodeRoutingIdStorageHex(right);
 }
