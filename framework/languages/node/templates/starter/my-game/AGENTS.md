@@ -31,14 +31,14 @@ This Node.js 22 starter provides one process with an in-memory store, diagnostic
 
 ## Node responsibilities
 
-| Module                      | Responsibility and extension point                                                            |
-| --------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/main.ts`    | Select a layout and reuse registrations from `server/parts.ts` |
-| `server/session/session.ts` | Connection callbacks; add authentication and application packet handling                      |
-| `server/shared/`            | Messages, hosting, and the single `Control` marker definition                                 |
-| `e2e/client.mts`            | Observable scenarios; add new scenario IDs to `Scenarios` and the descriptor together         |
-| `e2e/runner.ts`             | Start nodes, capture logs, and clean up owned resources                                       |
-| `e2e/structure.ts`          | Validate the single process and its client connection before startup                       |
+| Module                      | Responsibility and extension point                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `server/main.ts`            | Select a layout and reuse registrations from `server/parts.ts`                        |
+| `server/session/session.ts` | Connection callbacks; add authentication and application packet handling              |
+| `server/shared/`            | Messages, hosting, and the single `Control` marker definition                         |
+| `e2e/client.mts`            | Observable scenarios; add new scenario IDs to `Scenarios` and the descriptor together |
+| `e2e/runner.ts`             | Start nodes, capture logs, and clean up owned resources                               |
+| `e2e/structure.ts`          | Validate the single process and its client connection before startup                  |
 
 `zlink.structure.json` describes initial composition, not runtime placement. This starter declares no application channels or Spots. When adding them, extend the checker to compare their names and types with registration constants.
 

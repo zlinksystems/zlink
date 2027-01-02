@@ -41,7 +41,7 @@ Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and star
 
 | Module | Responsibility and extension point |
 | --- | --- |
-| `server/main.cpp` | Register STREAM and the mesh listener; add registrations when introducing application objects |
+| `server/main.cpp` | Select the layout and use the registrations in `server/parts.hpp` |
 | `server/session/session.hpp` | Connection callbacks; add authentication and application packet handling |
 | `server/shared/` | Hosting and stdin control (`hosting.hpp`), names, limits, and the single `Control` marker definition (`contracts.hpp`) |
 | `e2e/scenarios.hpp` | Observable scenarios; add new scenario IDs to `scenario_order` and the descriptor together |
@@ -102,7 +102,7 @@ Each fact has one state owner. When gameplay is added, replies inside an Actor h
 
 ## Changes and verification
 
-Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and attach the debugger to the `my-game-session` process that the runner starts from `build/bin`. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
+Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and attach the debugger to the `my-game-server` process that the runner starts from `build/bin`. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
 Use OS-assigned ports, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
@@ -110,7 +110,7 @@ Each run owns one `World`. `World::close()` stops the nodes and removes the run'
 
 ## Debugging settings
 
-`configure_host` in `server/shared/hosting.hpp` enables dispatch diagnostics at `Normal` and writes Framework message flow to node stderr. Node stdout and stderr are stored separately as `session.out.log` and `session.err.log` under `.logs/run-<id>/`. Do not add a second flow listener.
+`configure_host` in `server/shared/hosting.hpp` enables dispatch diagnostics at `Normal` and writes Framework message flow to node stderr. Node stdout and stderr are stored separately as `single.out.log` and `single.err.log` under `.logs/run-<id>/`. Do not add a second flow listener.
 
 Read the first exception and the preceding flow/correlation records. A connection-only run may contain no application message-flow events because it dispatches no game packets. Startup failures before dispatch must retain their exception and stack.
 

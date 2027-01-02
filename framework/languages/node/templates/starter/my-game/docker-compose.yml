@@ -2,7 +2,7 @@ services:
   location:
     image: ghcr.io/zlinksystems/zlink-location:0.37.0
     ports:
-      - "127.0.0.1:2379:2379"
+      - '127.0.0.1:2379:2379'
   node-image:
     profiles: [docker]
     image: ${COMPOSE_PROJECT_NAME}-node

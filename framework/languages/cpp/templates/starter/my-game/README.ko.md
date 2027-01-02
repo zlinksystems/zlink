@@ -8,7 +8,15 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario connect`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-인자 없이 `./run-server.sh`를 실행하면 메모리 저장소로 한 대에서 모든 역할을 시작합니다. Windows에서는 `run-server.cmd`를 씁니다. CMake 3.24 이상, Ninja와 C++20 컴파일러가 필요합니다. 다른 터미널에서 `./run-e2e.sh --local`로 연결을 확인합니다. Ctrl+C로 종료합니다.
+## 한 대에서 시작하기
+
+CMake 3.24 이상, Ninja와 C++20 컴파일러를 설치합니다.
+
+인자 없이 `./run-server.sh`를 실행하면 한 프로세스에서 모든 역할을 시작하고 위치 정보를 메모리에 저장합니다. Windows에서는 `run-server.cmd`를 씁니다.
+
+다른 터미널에서 `./run-e2e.sh --local`로 연결을 확인합니다. 서버 터미널에서 Ctrl+C를 눌러 종료합니다.
+
+## 여러 대에서 실행하기
 
 세 대에서는 `docker compose up -d location`으로 공유 저장소를 초기화합니다. 각 터미널에서 HOST_IP를 설정하고 아래 명령을 하나씩 실행합니다. 종료 후 `docker compose down`으로 저장소를 내립니다.
 
@@ -18,16 +26,28 @@ HOST_IP=127.0.0.1 ./run-server.sh room
 HOST_IP=127.0.0.1 ./run-server.sh session
 ```
 
-`ETCD_ENDPOINT=http://127.0.0.1:2379` (zlink), `STREAM_BIND=ws://0.0.0.0:7000`
+- `HOST_IP`는 다른 서버가 이 프로세스에 접속할 때 쓰는 IP 주소입니다. 여러 대 구성에서 필수입니다.
+- `ETCD_ENDPOINT`는 모든 서버가 공유하는 위치 저장소 주소입니다. 기본값은 `http://127.0.0.1:2379`이고 네임스페이스는 `zlink`입니다.
+- `STREAM_BIND`는 single과 session이 플레이어 연결을 받는 주소입니다. 기본값은 `ws://0.0.0.0:7000`입니다.
 
-| Layout | Roles | TCP |
+| 구성 | 역할 | TCP 포트 |
 | --- | --- | --- |
-| single | rooms, api, api-calls, players | auto |
+| single | rooms, api, api-calls, players | 자동 |
 | session | room-calls, api-calls, players | 7102 |
 | room | rooms, api-calls | 7101 |
 | api | api | 7201 |
 
 `Started layout=single store=in-memory roles=rooms,api,api-calls,players listeners=...`
+
+`server/main.cpp`는 구성 이름에 따라 저장소와 역할을 고릅니다. 모르는 이름이면 오류를 출력하고 서버를 시작하기 전에 종료합니다. `server/parts.hpp`는 각 역할의 리스너와 핸들러를 등록합니다. 한 대와 여러 대에서 같은 등록 코드를 씁니다.
+
+## 로그 확인
+
+실행별 기록은 `.logs/run-<id>/`에 있습니다. `single.out.log`에는 표준 출력과 시작 주소가, `single.err.log`에는 표준 오류가 남습니다. `single.flow.log`에서 프레임워크의 메시지 흐름을 확인합니다. 실행에 실패하면 `failure.log`에서 원인을 확인합니다.
+
+## 배포할 때 서버 교체하기
+
+`my-game-server`의 표준 입력(stdin)을 열어 둡니다. 교체할 서버에 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`이 차례로 출력될 때까지 기다립니다. 그다음 `shutdown`을 보냅니다. `STOPPED`와 종료 코드 0을 확인한 뒤 새 버전을 시작합니다.
 
 ## 빌드와 검사
 

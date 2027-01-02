@@ -1,6 +1,14 @@
 # MyGame C++ starter
 
-Run `./run-server.sh` (Windows: `run-server.cmd`) to start all roles in one process with an in-memory store. Install CMake 3.24+, Ninja and a C++20 compiler. Run `./run-e2e.sh --local` in another terminal to check connectivity. Press Ctrl+C to stop.
+## Start on one host
+
+Install CMake 3.24+, Ninja and a C++20 compiler.
+
+Run `./run-server.sh` (Windows: `run-server.cmd`) with no arguments to start all roles in one process with an in-memory location store.
+
+Run `./run-e2e.sh --local` in another terminal to check connectivity. Press Ctrl+C in the server terminal to stop.
+
+## Run on separate hosts
 
 For separate hosts, initialize the shared store with `docker compose up -d location`. Set HOST_IP on each host and run one command per terminal. Stop the store with `docker compose down` afterwards.
 
@@ -10,7 +18,9 @@ HOST_IP=127.0.0.1 ./run-server.sh room
 HOST_IP=127.0.0.1 ./run-server.sh session
 ```
 
-`ETCD_ENDPOINT=http://127.0.0.1:2379` (zlink), `STREAM_BIND=ws://0.0.0.0:7000`
+- `HOST_IP` is the address other servers use to reach this process. Set it for every distributed layout.
+- `ETCD_ENDPOINT` points all hosts to the shared location store. It defaults to `http://127.0.0.1:2379` with namespace `zlink`.
+- `STREAM_BIND` sets the WebSocket listener for players in single and session. It defaults to `ws://0.0.0.0:7000`.
 
 | Layout | Roles | TCP |
 | --- | --- | --- |
@@ -20,6 +30,18 @@ HOST_IP=127.0.0.1 ./run-server.sh session
 | api | api | 7201 |
 
 `Started layout=single store=in-memory roles=rooms,api,api-calls,players listeners=...`
+
+`server/main.cpp` selects the store and roles for the requested layout. An unknown name prints an error and exits before the server starts. `server/parts.hpp` registers listeners and handlers for each role. All layouts share these registrations.
+
+## Read the logs
+
+Each run writes to `.logs/run-<id>/`. Look in `single.out.log` for stdout and startup addresses, `single.err.log` for stderr and `single.flow.log` for Framework message flow. On failure, check `failure.log` for the cause.
+
+## Replace a server during deployment
+
+Keep standard input (stdin) open for `my-game-server`. Send `drain` to the old process and wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN` in order. Then send `shutdown`. Verify `STOPPED` and exit code 0 before starting the new version.
+
+## Build prerequisites
 
 `bootstrap.cmake` is the only file that names the Framework version, `0.35.0`. `cmake -P bootstrap.cmake` downloads this platform's prebuilt from the `framework-cpp/v0.35.0` GitHub Release, checks it against the SHA-256 checksum published with it, and extracts it into `.zlink/install`. The prebuilt carries Core, the C++ binding, the Framework libraries, Boost headers, and nlohmann_json, so no package manager runs. The Docker build and local mode run the same script. Do not add repository source references or a private feed.
 
