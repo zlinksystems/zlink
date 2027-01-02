@@ -646,7 +646,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
         .commit ({actor_request.key, actor_reservation->fence,
-                  fw::runtime::encode_actor_authority_payload (actor_ref, "spot-raw", 1)})
+                  fw::runtime::encode_actor_authority_payload (
+                    actor_ref, "spot-raw", reservation->fence.object_generation)})
         .result ()
         .value ()));
 
