@@ -190,12 +190,14 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async publishServers(generation: number, signal?: AbortSignal): Promise<void> {
+    // A stop can begin during any await below, so each check reads the fields again.
+    const stopped = () => generation !== this.generation || this.draining;
     await this.serializeServerWrite(async () => {
-      if (generation !== this.generation || this.draining) return;
+      if (stopped()) return;
       const owner = this.requireOwnerToken();
       for (const [channelName, channel] of this.registration.channels) {
         if (channel.server === undefined) continue;
-        if (generation !== this.generation || this.draining) return;
+        if (stopped()) return;
         const current = this.localDescriptors.get(channelName);
         if (current !== undefined) {
           const runtimeWeight = this.sockets.clientServerServerWeight(channelName);

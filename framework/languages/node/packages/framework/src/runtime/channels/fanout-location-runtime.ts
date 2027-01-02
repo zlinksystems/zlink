@@ -171,7 +171,7 @@ export class ZLinkFanoutLocationRuntime {
       try {
         await awaitWithAbort(
           this.publisherWrite,
-          signal ? AbortSignal.any([signal, stopped]) : stopped
+          signal === undefined ? stopped : AbortSignal.any([signal, stopped])
         );
       } catch (error) {
         if (stopped.aborted) return;
