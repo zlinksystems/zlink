@@ -38,6 +38,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -544,8 +545,123 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void instanceReadyRetriesEndAtShutdownOrLeaseLoss(boolean shutdown) throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var retried = new CompletableFuture<Void>();
+            var attempts = new AtomicInteger();
+            f.calls =
+                    (ignored, method, args, call) -> {
+                        if (!method.equals("commit")) return call.get();
+                        if (attempts.incrementAndGet() == 2) retried.complete(null);
+                        return CompletableFuture.completedFuture(ZLinkObjectCommitResult.STALE);
+                    };
+            var first = f.start(id);
+            get(retried);
+            assertFalse(first.isDone());
+            if (shutdown) {
+                get(f.host.shutdown(Duration.ofSeconds(1)));
+                assertThrows(ExecutionException.class, () -> get(first));
+            } else {
+                f.replaceLease();
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+                f.assertRecordRemoved(id);
+            }
+            assertEquals(0, f.state.instanceCalls.get());
+            assertFalse(f.isLocal(id));
+            assertEquals(0, f.locations.localGenerationCount());
+        }
+    }
+
     @Test
-    void aHigherInstanceGenerationWaitsForLocalRegistrationToEnd() throws Exception {
+    void drainingAllowsAnAdmittedInstanceToConfirmReady() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = new HeldAnswer();
+            var ready = new CompletableFuture<Object>();
+            f.calls =
+                    (ignored, method, args, call) -> {
+                        if (!method.equals("commit")) return call.get();
+                        gate.started().complete(null);
+                        return gate.release()
+                                .thenCompose(done -> call.get())
+                                .whenComplete(
+                                        (value, failure) -> {
+                                            if (failure == null) ready.complete(value);
+                                            else ready.completeExceptionally(failure);
+                                        });
+                    };
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                assertFalse(stopped.toCompletableFuture().isDone());
+                gate.release().complete(null);
+                assertEquals(ZLinkObjectCommitResult.COMMITTED, get(ready));
+                get(stopped);
+                assertTrue(first.isDone());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void shutdownEndsInstanceSettlementBeforeTheReadyAnswerArrives() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var answer = f.holdReadyAnswer(id);
+            var first = f.start(id);
+            try {
+                get(answer.started());
+                var closed = f.host.shutdown(Duration.ofSeconds(1));
+                get(closed);
+                assertFalse(answer.release().isDone());
+                assertEquals(0, f.locations.localGenerationCount());
+                assertThrows(ExecutionException.class, () -> get(first));
+                assertEquals(0, f.state.instanceCalls.get());
+                assertFalse(f.isLocal(id));
+            } finally {
+                answer.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void anInstanceReservationWaitsForLocalPublicationToEnd() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var held = f.holdReservation();
+            var next = f.start(id);
+            var publishing = new CompletableFuture<Void>();
+            try {
+                get(held.started());
+                // Keep the local registration slot independently of the commit reply.
+                var previous = f.locations.startCreation();
+                var registered = previous.publishSpot(f.pendingReservation, () -> publishing);
+                previous.tracked();
+                held.release().complete(null);
+                RetainedHost.awaitCondition(
+                        "Instance did not wait for local publication",
+                        () -> next.isDone() || f.locations.hasLocalWaiter(RetainedHost.key(id)));
+                assertFalse(next.isDone());
+                assertEquals(0, f.state.instanceStarts.get());
+                publishing.complete(null);
+                get(registered);
+                assertEquals(1, get(next).handled());
+            } finally {
+                publishing.complete(null);
+                held.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void aLateInstanceReadyAnswerCannotReplaceAHigherGeneration() throws Exception {
         String id = RetainedHost.INSTANCE;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var registration = f.holdReadyAnswer(id);
@@ -559,15 +675,17 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 var reserved = f.holdReservation();
                 var next = f.start(id);
                 get(reserved.started());
-                assertTrue(f.authorityOf(id).objectGeneration() > old.objectGeneration());
-                reserved.release().complete(null);
-                RetainedHost.awaitCondition(
-                        "the new Instance Spot did not wait",
-                        () -> next.isDone() || f.locations.hasLocalWaiter(RetainedHost.key(id)));
-                assertFalse(next.isDone());
+                var newer = f.authorityOf(id);
+                assertTrue(newer.objectGeneration() > old.objectGeneration());
                 registration.release().complete(null);
+                assertEquals(newer.storeVersion(), f.authorityOf(id).storeVersion());
+                assertEquals(newer.pendingCreation(), f.authorityOf(id).pendingCreation());
+                assertFalse(f.isLocal(id));
+                reserved.release().complete(null);
                 assertEquals(1, get(next).handled());
-                // The reply and removal are independent continuations of the same release.
+                assertEquals(newer.objectGeneration(), f.authorityOf(id).objectGeneration());
+                assertTrue(f.isLocal(id));
+                // The reply and removal can complete independently.
                 RetainedHost.awaitCondition(
                         "the preceding local generation remained after release",
                         () -> f.locations.localGenerationCount() == 0);
@@ -1769,8 +1887,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
      * Another host reads a Ready that its owner cannot confirm yet because the owner's commit reply
      * and subsequent reads of that key fail. While unconfirmed, a message from another host to that
      * User Spot or Actor fails once; once the owner's reads recover, the owner confirms the Ready,
-     * opens the object locally, keeps it across renewal, and handles the next message. For an
-     * Instance Spot, there is no creation terminal record, so another host starts it again.
+     * opens the object locally, keeps it across renewal, and handles the next message. An Instance
+     * Spot keeps its first request until Ready is confirmed.
      */
     @ParameterizedTest
     @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
@@ -1780,35 +1898,46 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             owner.loseReadyAnswers(id);
             CompletionStage<?> created =
                     id.equals(RetainedHost.INSTANCE) ? owner.start(id) : owner.submitCreate(id);
-            if (id.equals(RetainedHost.INSTANCE)) {
-                assertThrows(ExecutionException.class, () -> get(created));
-                owner.calls = RetainedHost.PASS;
-            } else {
-                RetainedHost.awaitCondition(
-                        () -> "Ready was not written to the Store: " + owner.describe(id),
-                        () ->
-                                owner.provider
-                                                        .read(RetainedHost.key(id), () -> false)
-                                                        .toCompletableFuture()
-                                                        .join()
-                                                instanceof ZLinkAuthoritySnapshot snap
-                                        && snap.steadyReady());
-                assertFalse(created.toCompletableFuture().isDone());
-            }
+            RetainedHost.awaitCondition(
+                    () -> "Ready was not written to the Store: " + owner.describe(id),
+                    () ->
+                            owner.provider
+                                                    .read(RetainedHost.key(id), () -> false)
+                                                    .toCompletableFuture()
+                                                    .join()
+                                            instanceof ZLinkAuthoritySnapshot snap
+                                    && snap.steadyReady());
+            assertFalse(created.toCompletableFuture().isDone());
             assertTrue(owner.authorityOf(id).steadyReady());
             if (id.equals(RetainedHost.ROOM) || id.equals(RetainedHost.INSTANCE)) {
                 assertFalse(owner.isLocal(id));
             }
             try (var other = new RetainedHost("target", owner.endpoint(), backing)) {
                 for (var host : java.util.List.of(owner, other)) host.awaitPeer();
-                var asked = other.start(id, CompletableFuture.completedFuture(null));
                 if (id.equals(RetainedHost.INSTANCE)) {
-                    Reply first = get(asked);
+                    long generation = owner.authorityOf(id).objectGeneration();
+                    var remote =
+                            other.host
+                                    .route()
+                                    .requestToSpot(id, new RetainedProbe())
+                                    .instanceSpot("instance")
+                                    .inMesh(OUTAGE_MESH)
+                                    .timeout(Duration.ofSeconds(2))
+                                    .submit(String.class);
+                    assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, remote);
+                    assertEquals(0, owner.state.instanceCalls.get());
+                    assertEquals(0, other.state.instanceCalls.get());
+                    owner.calls = RetainedHost.PASS;
+                    Reply first = (Reply) get(created);
                     assertEquals(1, first.handled());
                     assertTrue(get(owner.locations.renewOwnerLeaseOnce()));
                     assertEquals(first.next(), other.probe(id));
+                    assertEquals(generation, owner.authorityOf(id).objectGeneration());
+                    assertEquals(1, owner.state.instanceStarts.get());
+                    assertEquals(0, other.state.instanceStarts.get());
                     return;
                 }
+                var asked = other.start(id, CompletableFuture.completedFuture(null));
                 assertFails(
                         id.equals(RetainedHost.ROOM)
                                 ? ZLinkFrameworkErrorKind.UNAVAILABLE
@@ -2191,7 +2320,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         private final java.util.concurrent.atomic.AtomicReference<Throwable> outageFailure =
                 new java.util.concurrent.atomic.AtomicReference<>();
         private HeldAnswer heldAnswer;
-        private volatile ZLinkObjectReservation pendingRoom;
+        private volatile ZLinkObjectReservation pendingReservation;
         private volatile String observedAbortKey;
         private volatile CompletableFuture<Void> observedAbort;
         final ZLinkLocationRepository provider;
@@ -2489,7 +2618,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         return answer.thenApply(
                                         result -> {
                                             if (result instanceof ZLinkObjectReserved accepted)
-                                                pendingRoom = accepted.reservation();
+                                                pendingReservation = accepted.reservation();
                                             return (Object) result;
                                         })
                                 .thenCompose(
@@ -2899,6 +3028,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> timerHandling =
                 new java.util.concurrent.atomic.AtomicReference<>();
         volatile boolean enableRoomTimer;
+        final AtomicInteger instanceStarts = new AtomicInteger();
+        final AtomicInteger instanceCalls = new AtomicInteger();
         volatile boolean enableInstanceTimer;
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> joining =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -3125,6 +3256,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            state.instanceStarts.incrementAndGet();
             if (state.enableInstanceTimer) {
                 return context.addTimer(
                                 "instance-tick",
@@ -3265,6 +3397,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     AutoCloseable {
         @Override
         public CompletionStage<String> handle(RetainedInstance spot, RetainedProbe request) {
+            state.instanceCalls.incrementAndGet();
             return state.handle(spot);
         }
 

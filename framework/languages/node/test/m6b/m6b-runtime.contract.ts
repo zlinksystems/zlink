@@ -6505,10 +6505,12 @@ test('production Instance Ready commit Store rejection is exposed as RequestFail
     isOwnerLive: () => true,
     isTargetLive: () => true
   });
+  const shutdown = new AbortController();
   const authority = new ZLinkInstanceActivationAuthority({
     store,
     meshName: 'mesh-a',
-    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n })
+    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n }),
+    shutdownSignal: shutdown.signal
   });
   const target = {
     targetNodeRid: 'node-a',
@@ -6527,8 +6529,15 @@ test('production Instance Ready commit Store rejection is exposed as RequestFail
   assert.equal(creating.kind, 'snapshot');
   if (creating.kind !== 'snapshot') return;
   const commitFault = new Error('Instance commit unavailable');
+  let commitAttempts = 0;
   store.commit = async () => {
+    commitAttempts += 1;
     throw commitFault;
+  };
+  const readAuthority = store.readAuthority.bind(store);
+  store.readAuthority = async (key, signal) => {
+    shutdown.abort();
+    return readAuthority(key, signal);
   };
   await assert.rejects(
     () =>
@@ -6544,8 +6553,10 @@ test('production Instance Ready commit Store rejection is exposed as RequestFail
     (error: unknown) =>
       error instanceof ZLinkFrameworkException &&
       error.kind === ZLinkFrameworkErrorKind.InternalFailure &&
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RequestFailed &&
       error.cause === commitFault
   );
+  assert.equal(commitAttempts, 1);
 });
 
 test('concurrent Instance activation CAS loser returns Unavailable without waiting or routing to the winner', async () => {
