@@ -1,15 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkFrameworkException,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkAggregateInventoryStore,
-  ZLinkAggregateInventoryConflictError,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkAggregateInventoryStore, ZLinkAggregateInventoryConflictError, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   aggregateDescriptor,
   aggregateRequest,
@@ -38,7 +30,7 @@ function inventoryRequest(count, payloadBytes = 8) {
 }
 
 test('sealed inventory retry leaves partially cleaned records missing', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const plan = new ZLinkAggregateInventoryStore(store).plan(inventoryRequest(2));
   await plan.write();
   const deleted = [
@@ -56,7 +48,7 @@ test('sealed inventory retry leaves partially cleaned records missing', async ()
 });
 
 test('aggregate inventory participant writes split at 2,048 keys', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const writes = [];
   const write = store.write.bind(store);
   store.write = async (request, signal) => {
@@ -77,7 +69,7 @@ test('aggregate inventory participant writes split at 2,048 keys', async () => {
 });
 
 test('aggregate inventory participant writes split at the 4 MiB encoded request bound', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const writes = [];
   const write = store.write.bind(store);
   store.write = async (request, signal) => {
@@ -92,7 +84,7 @@ test('aggregate inventory participant writes split at the 4 MiB encoded request 
 });
 
 test('aggregate inventory writes 10,100 participants in 22 requests', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const write = store.write.bind(store);
   const writes = t.mock.method(store, 'write', write);
   await new ZLinkAggregateInventoryStore(store).store(inventoryRequest(10_100));
@@ -107,7 +99,7 @@ test('aggregate inventory writes 10,100 participants in 22 requests', async (t) 
 });
 
 test('aggregate inventory scans again after a second identical conflict', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const write = store.write.bind(store);
   const scan = t.mock.method(store, 'scan', store.scan.bind(store));
   const counts = [];
@@ -130,7 +122,7 @@ test('aggregate inventory scans again after a second identical conflict', async 
 });
 
 test('aggregate inventory restarts an expired scan and rejects a corrupt write', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const request = inventoryRequest(2);
   const key = { value: `${inventoryPrefix}participant:0:authorityPayload` };
   await store.write({
@@ -145,7 +137,7 @@ test('aggregate inventory restarts an expired scan and rejects a corrupt write',
   assert.equal(scans.mock.callCount(), 2);
   assert.equal(scans.mock.calls[1].arguments[0].cursor, undefined);
 
-  const corrupt = new ZLinkInMemoryProviderLocationStore();
+  const corrupt = createEmptyInMemoryLocationStoreForTesting();
   t.mock.method(corrupt, 'write', async () => ({ kind: 'corrupt' }));
   const corruptScans = t.mock.method(corrupt, 'scan');
   await assert.rejects(new ZLinkAggregateInventoryStore(corrupt).store(request), (error) => {
@@ -157,7 +149,7 @@ test('aggregate inventory restarts an expired scan and rejects a corrupt write',
 });
 
 test('aggregate inventory retry preserves immutable conflict after a partial batch write', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const write = store.write.bind(store);
   let interrupted = false;
   store.write = async (request, signal) => {
@@ -188,7 +180,7 @@ test('aggregate inventory retry preserves immutable conflict after a partial bat
 
 for (const boundary of ['first page', 'inventory root', 'preparing claim']) {
   test(`aggregate prepare seals inventory before interruption after ${boundary}`, async (t) => {
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const repository = new ZLinkLocationStoreRepository(store);
     const [sourceLease, targetLease] = await Promise.all([
       repository.claimOwnerLease('seal-source', 60_000),
@@ -266,7 +258,7 @@ for (const boundary of ['first page', 'inventory root', 'preparing claim']) {
 }
 
 test('concurrent different inventories conflict before claiming one aggregate fence', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const aggregateId = { value: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' };
   const aggregateKey = { value: `zlink:v11:aggregate:${aggregateId.value}:1` };
   let armed = false;

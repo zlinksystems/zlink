@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomInt, randomUUID } = require('node:crypto');
 const { readFileSync } = require('node:fs');
@@ -117,7 +118,7 @@ test(
       ? await etcdFixture(t, { namespacePrefix: 'fixed-rid', clockMs: BigInt(Date.now()) })
       : undefined;
     if (useEtcd && etcd === undefined) return;
-    const inMemory = new framework.ZLinkInMemoryProviderLocationStore();
+    const inMemory = createEmptyInMemoryLocationStoreForTesting();
     let elapsedMs = 0;
     const writtenAt = new Map();
     const openStore = () =>

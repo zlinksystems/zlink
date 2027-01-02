@@ -92,7 +92,6 @@ export interface ZLinkApplicationJobQueueOptions {
 }
 
 export interface ZLinkLocationRegistration {
-  readonly useInMemoryStores: boolean;
   readonly storeInstance?: ZLinkLocationStore;
   readonly options: Partial<ZLinkLocationOptionValues>;
 }
@@ -157,7 +156,6 @@ export interface ZLinkFrameworkRegistrationOptions {
   readonly coreHwm?: ZLinkCoreHwmOptions;
   readonly applicationJobQueue?: ZLinkApplicationJobQueueOptions;
   readonly locations?: {
-    readonly useInMemoryStores?: boolean;
     readonly storeInstance?: ZLinkLocationStore;
     readonly options?: Partial<ZLinkLocationOptionValues>;
   };

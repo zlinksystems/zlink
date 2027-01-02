@@ -31,7 +31,7 @@ async function startHost(t) {
   nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
   const builder = nestjs
     .zlinkFramework()
-    .options({ locations: { useInMemoryStores: true } })
+    .options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } })
     ;
   builder
     .addRouteMesh(MESH)
