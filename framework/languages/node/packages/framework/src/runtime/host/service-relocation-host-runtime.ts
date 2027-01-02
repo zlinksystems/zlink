@@ -4265,9 +4265,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (now >= evidenceDeadlineMs) return 'lost';
       }
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
-      // Preserve fence. A bare runtime stop authorizes it only once the cutover reached the
-      // target, which may commit; an uncertain PREPARE with no cutover ends as stopped.
+      // Preserve fence. Relocation flow §9 also starts Preserve immediately before cutover
+      // when PREPARE has no matching terminal. A bare runtime stop authorizes it only once
+      // the cutover reached the target, which may commit; an uncertain PREPARE with no
+      // cutover ends as stopped.
       const preserve =
+        (!this.disposed && window === undefined) ||
         performance.now() >= restoreDeadlineAtMs() ||
         this.options.shutdownRequested?.().aborted === true ||
         (this.disposed && window !== undefined);

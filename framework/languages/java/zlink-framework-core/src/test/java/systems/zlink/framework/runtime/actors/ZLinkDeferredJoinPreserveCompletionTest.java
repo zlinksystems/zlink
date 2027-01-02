@@ -122,6 +122,12 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                     evidence.holdCallback = new CompletableFuture<>();
                     await(dropReady ? rejected : store.targetCommitHeld);
                     assertEquals(0, evidence.sourceCallbackCount.get());
+                    if (!dropReady) {
+                        Thread.sleep(150);
+                        assertFalse(
+                                store.sourcePreserved.isDone(),
+                                "cutover must not start Preserve before restoreDeadline");
+                    }
                 }
                 clock.advance(JOIN_TIMEOUT);
                 await(store.sourcePreserved);
@@ -150,6 +156,96 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                 await(ZLinkFrameworkRuntimeTestAccess.actors(target).awaitDrainBarrier());
                 await(target.spotManager().find(ROOM_ID));
                 assertTrue(evidence.targetCompletions.isEmpty());
+            }
+        } finally {
+            store.releaseTargetCommit();
+            store.releasePreserveApplied();
+            store.releaseSettlementReads();
+            clock.releasePending();
+            if (evidence.holdCallback != null) {
+                evidence.holdCallback.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void connectionLossAfterPrepareStartsPreserveBeforeRestoreDeadlineAndResumesOnlyAfterPreserve()
+            throws Exception {
+        var evidence = new Observations();
+        var clock = new JoinClock();
+        observations = evidence;
+        var shared = new ZLinkInMemoryLocationStore();
+        var store = new PreserveFirstStore(shared);
+        store.holdPreserveApplied = true;
+        try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
+            awaitReady(source);
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            var target = start(options(TARGET, store.targetStore, endpoint, true), clock);
+            try {
+                awaitReady(target);
+                awaitPeer(source);
+                awaitPeer(target);
+                var created =
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Created.class,
+                                await(
+                                        source.actorManager()
+                                                .getOrCreate(ACTOR_ID, "player")
+                                                .submit()));
+                assertEquals(SOURCE, created.actor().nodeRid());
+                evidence.sourceActor =
+                        (Player)
+                                ZLinkFrameworkRuntimeTestAccess.actors(source)
+                                        .localActor(ACTOR_ID)
+                                        .orElseThrow();
+                assertEquals(
+                        TARGET,
+                        await(target.spotManager().getOrCreate(ROOM_ID, "room").submit())
+                                .spot()
+                                .nodeRid());
+
+                var rejected = new CompletableFuture<Void>();
+                try (var replies =
+                        ReplyObserver.rejectReady(
+                                ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH), rejected)) {
+                    assertEquals(
+                            "scheduled",
+                            await(
+                                    source.actorClient()
+                                            .requestToActor(ACTOR_ID, new Join())
+                                            .submit(String.class)));
+                    await(rejected);
+                    // Drop the target mesh connection while the restore deadline has not elapsed.
+                    ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH).close();
+                }
+
+                // Preserve must start immediately without advancing the clock to JOIN_TIMEOUT.
+                store.preserveAppliedHeld.get(3, TimeUnit.SECONDS);
+
+                // While Preserve result is still unknown, Failed must not be delivered and source
+                // must stay sealed.
+                var ping =
+                        source.actorClient()
+                                .requestToActor(ACTOR_ID, new Ping())
+                                .submit(String.class)
+                                .toCompletableFuture();
+                Thread.sleep(150);
+                assertFalse(
+                        evidence.sourceCompletion.isDone(),
+                        "Failed must not be delivered while Preserve is undecided");
+                assertFalse(ping.isDone(), "source must not resume while Preserve is undecided");
+
+                store.releasePreserveApplied();
+                store.releaseSettlementReads();
+
+                var completion = await(evidence.sourceCompletion);
+                var failed = assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, completion);
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failed.kind());
+                assertEquals("alive", await(ping));
+                assertEquals(1, evidence.sourceCallbackCount.get());
+                assertTrue(evidence.targetCompletions.isEmpty());
+            } finally {
+                target.close();
             }
         } finally {
             store.releaseTargetCommit();
