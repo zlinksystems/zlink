@@ -8,7 +8,7 @@ This template is a reference. To build a new game, create a new project and desi
 
 ### Server and e2e commands
 
-Run `./run-server.sh` or `.\run-server.cmd` to start Location server and the nodes in the foreground. Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to attach automatically. With the server stopped, run-e2e uses isolated Docker processes. Read per-node stdout, stderr, message flow, and failure detail under `.logs/run-<id>/`.
+Run `./run-server.sh` or `.\run-server.cmd` to start the single server in the foreground without Docker. Run `./run-e2e.sh` or `.\run-e2e.cmd` for single-server e2e (no Docker), or pass `--multi` / `-Multi` for multi-server e2e with etcd (`zlink-location`). Read per-node stdout, stderr, message flow, and failure detail under `.logs/run-<id>/`.
 
 ### Node and game design
 
@@ -43,12 +43,12 @@ The project layout and feature procedure below describe where to add gameplay. T
 
 Run one scenario with `./run-e2e.sh --scenario hit`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Default builds and e2e run nodes and the client in Docker without a host SDK. Run these commands from this directory.
+Default builds and e2e run locally in single-server mode without Docker. Pass `--multi` / `-Multi` to test the multi-server etcd topology (including `update` relocation). Run these commands from this directory.
 
 ```powershell
 pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly
 pwsh -NoProfile -File ./run-e2e.ps1
-pwsh -NoProfile -File ./run-e2e.ps1 -Scenario hit,wall,input,reconnect,update
+pwsh -NoProfile -File ./run-e2e.ps1 -Multi
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckDomain
 ```
@@ -58,12 +58,12 @@ Bash provides the same workflow:
 ```bash
 ./run-e2e.sh --build-only
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --multi
 ./run-e2e.sh --check-structure
 ./run-e2e.sh --check-domain
 ```
 
-For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. Add `--no-build` or `-NoBuild` only with an existing local Debug build. Keep canonical scenario order and assertions; compare first failures with Known issues in the README.
+Add `--no-build` or `-NoBuild` only with an existing local Debug build. Keep canonical scenario order and assertions; compare first failures with Known issues in the README.
 
 ## Project layout and extension points
 
@@ -73,17 +73,17 @@ For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`
 
 ### Session node
 
-`server/MyGame.Session/Program.cs` registers connection handling, and `server/MyGame.Session/PlayerSession.cs` handles connection callbacks and forwards incoming packets. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. The first packet must be `QueueRequest`, and the example accepts the claimed player ID in it; add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player.
+`server/MyGame.Server/Program.cs` and `server/MyGame.Server/Parts.cs` register layout roles (`single`, `session`, `match`), and `server/MyGame.Server/PlayerSession.cs` handles connection callbacks and forwards incoming packets. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. The first packet must be `QueueRequest`, and the example accepts the claimed player ID in it; add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player.
 
 ### play node (match)
 
-An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame.Match/Infrastructure/ZLink/PlayerActor.cs` holds only the player's identity and the bound Session. A Spot is a state object that accepts Actors and executes shared game rules. `MatchmakingSpot` in `server/MyGame.Match/Infrastructure/ZLink/MatchmakingSpot.cs` holds the waiting queue and creates Rooms, and `RoomSpot` in `server/MyGame.Match/Infrastructure/ZLink/RoomSpot.cs` hosts one fight. `MatchEntry.cs` receives the first packet, and `Handlers.cs` holds the Room handlers and the delivery handlers that forward pushes to the client.
+An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame.Server/Infrastructure/ZLink/PlayerActor.cs` holds only the player's identity and the bound Session. A Spot is a state object that accepts Actors and executes shared game rules. `MatchmakingSpot` in `server/MyGame.Server/Infrastructure/ZLink/MatchmakingSpot.cs` holds the waiting queue and creates Rooms, and `RoomSpot` in `server/MyGame.Server/Infrastructure/ZLink/RoomSpot.cs` hosts one fight. `MatchEntry.cs` receives the first packet, and `Handlers.cs` holds the Room handlers and the delivery handlers that forward pushes to the client.
 
-The game rules live in plain classes under `server/MyGame.Match/Domain/`: `MatchmakingState.cs` pairs players by mode, and `RoomState.cs` decides admission, sequence validation, range, wall intersection, damage, and the winner. Keep the rules free of Framework types and put Framework callbacks and adapters in `Infrastructure/ZLink/`. `server/MyGame.Match/Program.cs` registers the types and handlers. When changing node composition, update registrations, `server/config/`, and the descriptor together so the structure check validates the same composition.
+The game rules live in plain classes under `server/MyGame.Server/Domain/`: `MatchmakingState.cs` pairs players by mode, and `RoomState.cs` decides admission, sequence validation, range, wall intersection, damage, and the winner. Keep the rules free of Framework types and put Framework callbacks and adapters in `Infrastructure/ZLink/`. `server/MyGame.Server/Program.cs` and `server/MyGame.Server/Parts.cs` register the types and handlers. When changing node composition, update registrations and `zlink.structure.json` together so the structure check validates the same composition.
 
 ### Shared contracts and hosting
 
-`server/MyGame.Shared/Contracts.cs` defines messages and game constants shared by processes, while `server/MyGame.Shared/NodeSettings.cs` defines process settings, including `BootstrapMatchmaking` and `RoomCapacity`. `server/MyGame.Shared/GameHosting.cs` configures hosting and diagnostics, and `server/MyGame.Shared/NodeControl.cs` handles runtime control commands. Add contracts used by several processes here, and keep game state in the Spot that decides it so separate processes do not independently modify the same fact.
+`server/MyGame.Shared/Contracts.cs` defines messages and game constants shared by processes, while `server/MyGame.Shared/StartupSummary.cs` records layout, store, roles, and listener endpoints (`NODE_ID`, `BOOTSTRAP_MATCHMAKING`, `ROOM_CAPACITY`, etc. are read from environment variables in `Program.cs`). `server/MyGame.Shared/GameHosting.cs` configures hosting and diagnostics, and `server/MyGame.Shared/NodeControl.cs` handles runtime control commands. Add contracts used by several processes here, and keep game state in the Spot that decides it so separate processes do not independently modify the same fact.
 
 ### E2E client
 
@@ -137,9 +137,9 @@ Before changing the domain, run the build and e2e commands in this guide. Confir
 
 ### Domain extension points
 
-1. Put game state and its decisions in the responsible type under `server/MyGame.Match/Domain/`. `RoomState.cs` owns movement, shooting, and winner decisions. Update the relocation snapshot in `server/MyGame.Match/Infrastructure/ZLink/RoomSpot.cs` when that state changes.
+1. Put game state and its decisions in the responsible type under `server/MyGame.Server/Domain/`. `RoomState.cs` owns movement, shooting, and winner decisions. Update the relocation snapshot in `server/MyGame.Server/Infrastructure/ZLink/RoomSpot.cs` when that state changes.
 2. Add shared packet contracts and game constants to `server/MyGame.Shared/Contracts.cs`.
-3. Keep the client packet allow list in `server/MyGame.Session/PlayerSession.cs` limited to packets clients may send: `QueueRequest`, `RoomViewRequest`, `MoveRequest`, `ShootRequest`, and `SessionInfoRequest`. The Session rejects internal packets with `packet-not-allowed`.
+3. Keep the client packet allow list in `server/MyGame.Server/PlayerSession.cs` limited to packets clients may send: `QueueRequest`, `RoomViewRequest`, `MoveRequest`, `ShootRequest`, and `SessionInfoRequest`. The Session rejects internal packets with `packet-not-allowed`.
 4. Add scenario behavior to `e2e/MyGame.E2E/Scenarios.cs` and client send/observation helpers to `GameClient.cs`. Keep the README scenario table, `zlink.structure.json` `run.scenarios`, and its scenario selection commands in sync.
 
 ## Development considerations
@@ -168,7 +168,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `MatchRun.cs` at node startup and logs for each node.
 
-Settings files are `session.json`, `match-a.json`, and `match-b.json`; a replaced node uses the `-replacement` suffix, such as `match-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server logs are `location-start.log`, `location-port.log`, `location.log`, and `location-stop.log`; local build output is in `.logs/build.log`. Docker build, Location server, and outer cleanup logs are in `.logs/docker-<project>/`.
+Node logs are named by `NODE_ID` (`single`, or `session`, `matchA`, `matchB`, and `matchA-replacement` in `--multi` mode). `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Location server logs are `location-start.log`, `location-port.log`, `location.log`, and `location-stop.log`; local build output is in `.logs/build.log`. Docker build, Location server, and outer cleanup logs are in `.logs/docker-<project>/`.
 
 ### Diagnostic levels
 
@@ -180,7 +180,7 @@ options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
 
 `Normal` records receive, dispatch, and completion stages and errors. Use `Detailed` for timing detail, and also enable `IncludeMessageSizes(true)` for size recording. Detailed recording adds cost, so use it for the required investigation scope.
 
-`NodeSettings.cs` defines no diagnostics JSON key, so change the hosting call, rebuild, and restart to apply startup settings. The package exposes `IZLinkDiagnosticsRuntime.Level` and `SetLevelAsync` for runtime changes, but this project's stdin controls do not expose them. The property setter blocks, so use the asynchronous method inside Framework handlers and callbacks. [Monitoring](https://docs.zlink.systems/dotnet/guide/server/26-monitoring/) and [Observability diagnostics](https://docs.zlink.systems/dotnet/reference/08-observability-diagnostics/) describe diagnostic records and settings.
+Diagnostics level is set in `GameHosting.cs`, so change the hosting call, rebuild, and restart to apply startup settings. The package exposes `IZLinkDiagnosticsRuntime.Level` and `SetLevelAsync` for runtime changes, but this project's stdin controls do not expose them. The property setter blocks, so use the asynchronous method inside Framework handlers and callbacks. [Monitoring](https://docs.zlink.systems/dotnet/guide/server/26-monitoring/) and [Observability diagnostics](https://docs.zlink.systems/dotnet/reference/08-observability-diagnostics/) describe diagnostic records and settings.
 
 ### Message flow investigation
 
@@ -252,7 +252,7 @@ Put the language and the failing behavior in the title (for example, `framework(
 
 ## Client connection
 
-The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The `players` listener uses `STREAM_BIND` (default `ws://0.0.0.0:7000`, WebSocket root path `/`; e2e overrides it to `ws://127.0.0.1:0`). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
 
 Send `QueueRequest(playerId, mode)` first. Two players in the same mode are required for `MatchFound` and `RoomView` pushes. Register push handlers before sending with `Send(...).Async(ct)`; do not turn admission into request/reply. Request `SessionInfoRequest` only after Actor binding. Retain the default typed JSON path and validate identity before binding when adding authentication.
 

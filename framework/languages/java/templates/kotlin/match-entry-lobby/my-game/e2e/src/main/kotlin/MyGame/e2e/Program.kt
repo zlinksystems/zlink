@@ -6,17 +6,30 @@ import kotlin.system.exitProcess
 import kotlinx.coroutines.runBlocking
 
 fun main(args: Array<String>) = runBlocking {
+    var attach = false
+    var multi = false
+    var checkStructureOnly = false
+    var scenarioArg: String? = null
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--attach" -> attach = true
+            "--multi" -> multi = true
+            "--check-structure" -> checkStructureOnly = true
+            "--scenario" -> {
+                require(i + 1 < args.size) { "Use --scenario a,b" }
+                scenarioArg = args[++i]
+            }
+            else -> throw IllegalArgumentException("Unknown argument: ${args[i]}")
+        }
+        i++
+    }
     val root = Path.of("").toAbsolutePath().normalize()
     checkStructure(root)
-    if (args.contentEquals(arrayOf("--check-structure"))) return@runBlocking
+    if (checkStructureOnly) return@runBlocking
 
-    val attach = args.firstOrNull() == "--attach"
-    val options = args.drop(if (attach) 1 else 0)
-    require(options.isEmpty() || (options.size == 2 && options[0] == "--scenario")) {
-        "Use --scenario a,b"
-    }
     val requested =
-        if (options.isEmpty()) Names.SCENARIOS else options[1].split(',').map { it.trim() }
+        if (scenarioArg == null) Names.SCENARIOS else scenarioArg.split(',').map { it.trim() }
     require(requested.distinct() == requested && requested.all { it in Names.SCENARIOS }) {
         "Invalid scenarios: $requested"
     }
@@ -30,8 +43,11 @@ fun main(args: Array<String>) = runBlocking {
     }
     val selected =
         (Names.SCENARIOS.filter { it in requested }).filter { id ->
-            val reason = if (server != null) isolated[id] else null
-            if (reason != null) println("Skipping $id: requires an isolated server ($reason)")
+            val reason = if (server != null || !multi) isolated[id] else null
+            if (reason != null) {
+                val hint = if (server != null) "isolated --multi required" else "run with --multi"
+                println("Skipping $id: $reason ($hint)")
+            }
             reason == null
         }
     val results = ScenarioResults(root, selected)
@@ -59,7 +75,7 @@ fun main(args: Array<String>) = runBlocking {
                     try {
                         nodes.use {
                             println("Logs: ${nodes.logs}")
-                            nodes.start()
+                            if (multi) nodes.startMulti() else nodes.start()
                             val target = nodes.target()
                             scenario(id, target)
                         }

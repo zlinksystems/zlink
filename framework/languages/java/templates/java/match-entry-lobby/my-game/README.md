@@ -18,43 +18,58 @@ flowchart LR
 
 ## Prerequisites
 
-Docker Compose v2 with a running Docker daemon, and PowerShell 7 on Windows. The Gradle wrapper downloads Gradle. Public ZLink Framework 0.34.2 and binding 1.26.0 are centrally pinned in `build.gradle.kts`.
+Install JDK 25, and Bash on Linux or PowerShell 7 on Windows. Docker with Compose v2 is only needed for multi-server runs (`docker compose up -d location` or `./run-e2e.sh --multi`). The Gradle wrapper downloads Gradle. Public ZLink Framework 0.34.2 and binding 1.26.0 are centrally pinned in `build.gradle.kts`.
 
-## Build
+## Single server (no Docker)
 
-```sh
-./run-e2e.sh --build-only
-```
-
-```powershell
-.\run-e2e.cmd -BuildOnly
-```
-
-## Local server
-
-Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
+Run the server directly with no arguments, or use the helper script:
 
 ```sh
 ./run-server.sh
 ```
 
-On Windows, install PowerShell 7 and run the CMD wrapper.
+On Windows:
 
 ```powershell
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
+Or run the installed distribution directly:
 
-Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node.
+```sh
+./gradlew --no-daemon installDist
+./server/app/build/install/app/bin/app
+```
 
-Each run keeps effective node settings, node stdout and stderr, Framework message-flow logs (`*.flow.log`), and any failure details in `.logs/run-<id>/`. Local build output is in `.logs/build.log` and isolated Docker build and cleanup output is in `.logs/docker-*/`.
+On startup the server logs one line with the selected layout, location store kind, registered roles, and bound listener endpoints:
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+Passing an unknown layout name exits with an error before opening any listeners:
+
+```sh
+./server/app/build/install/app/bin/app unknown
+```
+
+## Multi-server layouts
+
+Start an etcd location store (for example `docker compose up -d location`), set `HOST_IP`, and launch each layout from the same executable:
+
+```sh
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./server/app/build/install/app/bin/app session
+```
+
+`STREAM_BIND` (default `ws://0.0.0.0:7000`), `ETCD_ENDPOINT` (default `http://127.0.0.1:2379`), `NODE_ID` (default `<layout>`), `MESH_PORT`, `ROOM_CAPACITY`, and `BOOTSTRAP_MATCHMAKING` (default `true`) may be overridden via environment variables.
 
 ## Client connection
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
+Connect to the `players` STREAM listener (`STREAM_BIND`, defaulting to `ws://0.0.0.0:7000`). In e2e runs, `Nodes.java` passes `ws://127.0.0.1:0` for an OS-assigned port and `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -127,27 +142,25 @@ public final class ConnectOnce {
 
 ## End-to-end scenarios
 
-The following scenarios run in an isolated Docker stack when a local server is unavailable.
-
-Docker runs the Java e2e runner and every node role in containers. Nodes share the runner's network namespace and keep the existing stdin/stdout control protocol. Only the runner mounts the Docker socket. Each invocation removes its own containers, network and image tags; logs remain under `.logs/`.
-
-For local process debugging, install JDK 25 and use `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse a local build. Docker uses its image layer cache.
-
-> **Base images.** Dockerfile ARG defaults pin Eclipse Temurin JDK/JRE 25.0.2+10 and Docker CLI 28.5.1. Replace these defaults when adopting a deployment base image.
+By default `./run-e2e.sh` runs locally in single-server mode without Docker (`hit`, `wall`, `input`, `reconnect`). Pass `--multi` (or `-Multi` on Windows) to run the full multi-server suite (including `update` relocation) against etcd (`zlink-location`). Add `--no-build` or `-NoBuild` to reuse an existing local build.
 
 ```sh
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --multi
+./run-e2e.sh --build-only
 ./run-e2e.sh --check-structure
+./run-e2e.sh --check-domain
 ```
 
 ```powershell
 .\run-e2e.cmd
-.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update
+.\run-e2e.cmd -Multi
+.\run-e2e.cmd -BuildOnly
 .\run-e2e.cmd -CheckStructure
+.\run-e2e.cmd -CheckDomain
 ```
 
-The runner validates `zlink.structure.json`, starts a Location server for each scenario, then starts matchA, matchB and Session as separate processes. Each scenario owns independent nodes, Location data and logs in `.logs/run-<id>/`. It cleans up its own resources and fails on cleanup errors. `-CheckStructure` / `--check-structure` validates files without starting nodes. `./gradlew --no-daemon --max-workers=4 :server:match:test` checks domain boundaries and application-state serialization.
+The runner validates `zlink.structure.json`, runs domain tests (`:server:app:test`), and starts either a single in-memory server or (with `--multi`) a Location server plus `matchA`, `matchB`, and `session` from the same `app` executable. Each scenario keeps its own logs in `.logs/run-<id>/`.
 
 | Scenario | Checks |
 | --- | --- |
@@ -168,11 +181,11 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 ## Framework behavior to know
 
 - **Waiting for DB or file I/O in a handler** — An ordinary async terminal retains the turn, while `Yield` lets other handlers on the same Spot proceed. [Guide](https://docs.zlink.systems/java/guide/server/32-execution-model/#io-worker-wait).
-- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/java/guide/server/22-actor/#creation-deadline). [server/session/src/main/java/MyGame/session/GameSession.java:58](server/session/src/main/java/MyGame/session/GameSession.java).
+- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/java/guide/server/22-actor/#creation-deadline). [server/app/src/main/java/MyGame/session/GameSession.java:58](server/app/src/main/java/MyGame/session/GameSession.java).
 - **Many logins at once** — Each creation for a different ID requires a Location Store round trip, so measure expected load when setting the deadline. [Guide](https://docs.zlink.systems/java/guide/server/25-location/#creation-load).
-- **Sending under load** — Send waits for capacity, and the application sees the final result. [Guide](https://docs.zlink.systems/java/guide/server/33-backpressure/#send-backpressure). [server/session/src/main/java/MyGame/session/GameSession.java:39](server/session/src/main/java/MyGame/session/GameSession.java).
+- **Sending under load** — Send waits for capacity, and the application sees the final result. [Guide](https://docs.zlink.systems/java/guide/server/33-backpressure/#send-backpressure). [server/app/src/main/java/MyGame/session/GameSession.java:39](server/app/src/main/java/MyGame/session/GameSession.java).
 - **Duplicate login** — Without a callback, a bind from another Session is accepted; reject it in the Actor duplicate-bind callback to prevent this. [Guide](https://docs.zlink.systems/java/guide/server/39-session-binding/#duplicate-session-bind). This template keeps the default (accepts the new Session).
-- **ObjectGeneration** — `ObjectGeneration` distinguishes logical incarnations of the same ID; it is not a data version or write authority. [Guide](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/#object-generation). [server/session/src/main/java/MyGame/session/GameSession.java:48](server/session/src/main/java/MyGame/session/GameSession.java).
+- **ObjectGeneration** — `ObjectGeneration` distinguishes logical incarnations of the same ID; it is not a data version or write authority. [Guide](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/#object-generation). [server/app/src/main/java/MyGame/session/GameSession.java:48](server/app/src/main/java/MyGame/session/GameSession.java).
 - **READY and Serving** — The Framework host prints `READY` after observing runtime `Serving`. [Guide](https://docs.zlink.systems/java/guide/server/12-operations/#wait-for-serving). [server/shared/src/main/java/MyGame/Hosting.java:93](server/shared/src/main/java/MyGame/Hosting.java); [server/shared/src/main/java/MyGame/Hosting.java:127](server/shared/src/main/java/MyGame/Hosting.java).
 
 ## Known issues
@@ -185,9 +198,9 @@ Validated against the published Framework 0.34.2 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-1. Start a Location server; assign its reachable `locationEndpoint` and its `locationNamespace` to all node configurations. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it.
-2. Start matchA with `server/config/match-a.json`. Its `bootstrap` setting creates the fixed `matchmaking` User Spot before READY. Start matchB with `server/config/match-b.json`.
-3. Start Session with `server/config/session.json`; connect clients to its READY `streamEndpoint`. The installed launchers are `server/match/build/install/match/bin/match` and `server/session/build/install/session/bin/session` (append `.bat` on Windows). Pass the configuration path as their sole argument.
+1. Start an etcd Location server (`docker compose up -d location`) and set `ETCD_ENDPOINT` and `HOST_IP` for each node.
+2. Start `matchA` (`NODE_ID=matchA MESH_PORT=7101 ... app match`, which bootstraps `matchmaking` before READY), then start `matchB` (`NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ... app match`).
+3. Start `session` (`NODE_ID=session MESH_PORT=7102 ... app session`); connect clients to its READY `streamEndpoint`. The single installed launcher is `server/app/build/install/app/bin/app` (append `.bat` on Windows).
 4. Send `drain` to the play node (match) hosting the room. Wait for RELOCATION_REQUESTED, RELOCATED and SAFE_TO_SHUTDOWN. Send `shutdown`, verify STOPPED and process exit, then start a replacement with the same configuration and wait for READY.
 
 Framework owns Actor identity, Session binding, route and lease state, membership, completion and relocation. Application adapters capture only matchmaking queues/sequence and room combat state. Player has no application state. Extend combat in `RoomState`, matchmaking in `MatchmakingState`, and typed dispatch in `Actions`.
