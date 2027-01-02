@@ -764,6 +764,8 @@ public sealed class MeshCompletionTableConvergenceTests
             DispatcherOwner = table,
         };
 
+        // The operation drops its caller once it completes, so take the task first.
+        var completion = operation.Completion;
         Assert.True(
             operation.DispatchCompletion(
                 default,
@@ -772,7 +774,7 @@ public sealed class MeshCompletionTableConvergenceTests
         );
 
         var observed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            operation.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+            completion.WaitAsync(TimeSpan.FromSeconds(5))
         );
         Assert.Same(mapperFailure, observed);
         await table.CompletionDrained.WaitAsync(TimeSpan.FromSeconds(5));
