@@ -324,15 +324,19 @@ int core_disconnect_reason_contract (metric_test::provider_t &metrics)
     runtime::stream_host_service_test_access_t::deliver_core_monitor_event (host, event);
     const std::vector<zlink::routing_id_t> rids{
       zlink::routing_id_t::from (std::uint32_t{1}), zlink::routing_id_t::from (std::uint32_t{2}),
-      zlink::routing_id_t::from (std::uint32_t{3}), zlink::routing_id_t::from (std::uint32_t{4})};
+      zlink::routing_id_t::from (std::uint32_t{3}), zlink::routing_id_t::from (std::uint32_t{4}),
+      zlink::routing_id_t::from (std::uint32_t{5}), zlink::routing_id_t::from (std::uint32_t{6}),
+      zlink::routing_id_t::from (std::uint32_t{7})};
+    const std::size_t session_count = rids.size ();
     runtime::stream_host_service_test_access_t::create_core_sessions (host, rids);
-    if (!control->wait_connected (4))
+    if (!control->wait_connected (session_count))
         return 354;
     event.routing_id = rids.front ();
     event.event = zlink::monitor_event::handshake_failed_protocol;
     runtime::stream_host_service_test_access_t::deliver_core_monitor_event (host, event);
     event.event = zlink::monitor_event::disconnected;
-    const std::array<std::uint32_t, 4> reasons{0, 3, 4, 5};
+    const std::array<std::uint64_t, 7> reasons{0, 3, 4, 5, 6, 999, (std::uint64_t{1} << 32) + 3};
+    const std::vector<std::uint32_t> expected_reasons{0, 0, 0, 0, 3, 4, 5};
     for (std::size_t i = 0; i < rids.size (); ++i) {
         event.routing_id = rids[i];
         event.value = reasons[i];
@@ -340,15 +344,16 @@ int core_disconnect_reason_contract (metric_test::provider_t &metrics)
         // A duplicate observation cannot emit a second error, close or metric.
         runtime::stream_host_service_test_access_t::deliver_core_monitor_event (host, event);
     }
-    const bool all_errors_entered = control->wait_packet_entered (4);
+    const bool all_errors_entered = control->wait_packet_entered (session_count);
     const bool premature_disconnect = control->disconnected () != 0;
     control->release ();
-    const bool retired = control->wait_destroyed (4);
+    const bool retired = control->wait_destroyed (session_count);
     host.stop ();
-    if (!all_errors_entered || premature_disconnect || !retired || control->disconnected () != 4
-        || errors->size () != 4) {
+    if (!all_errors_entered || premature_disconnect || !retired
+        || control->disconnected () != session_count || errors->size () != session_count) {
         std::cerr << "FAIL DISCONNECTED error callbacks=" << errors->size ()
-                  << " expected=4 disconnected=" << control->disconnected () << '\n';
+                  << " expected=" << session_count << " disconnected=" << control->disconnected ()
+                  << '\n';
         return 355;
     }
     std::vector<std::uint32_t> actual;
@@ -359,18 +364,21 @@ int core_disconnect_reason_contract (metric_test::provider_t &metrics)
         actual.push_back (*reason);
     }
     std::sort (actual.begin (), actual.end ());
-    if (actual != std::vector<std::uint32_t> (reasons.begin (), reasons.end ())
-        || stream_metric_sum (metrics, "zlink.stream.connections.closed") != closed + 4
+    if (actual != expected_reasons
+        || stream_metric_sum (metrics, "zlink.stream.connections.closed")
+             != closed + static_cast<double> (session_count)
         || stream_metric_sum (metrics, "zlink.stream.connections.closed", "client_close")
-             != client_closed + 4
+             != client_closed + static_cast<double> (session_count)
         || dispatch_errors.load () != 0)
         return 357;
     const auto lifecycle = control->lifecycle ();
     // Each session's disconnected callback verifies its own error callback came first.
-    if (std::count (lifecycle.begin (), lifecycle.end (), "disconnected") != 4)
+    if (std::count (lifecycle.begin (), lifecycle.end (), "disconnected")
+        != static_cast<std::ptrdiff_t> (session_count))
         return 358;
-    std::cout << "PASS DISCONNECTED once, reasons 0/3/4/5 present, error before disconnect, "
-                 "closed/client_close unchanged; absent-session ignored\n";
+    std::cout << "PASS DISCONNECTED once, known reasons 0/3/4/5 preserved and unknown reasons "
+                 "mapped to unknown(0), error before disconnect, closed/client_close unchanged; "
+                 "absent-session ignored\n";
     return 0;
 }
 
