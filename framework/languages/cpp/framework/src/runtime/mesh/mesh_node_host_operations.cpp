@@ -5,6 +5,7 @@
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/app_internal.hpp"
 #include "runtime/host/runtime_failure_collector.hpp"
@@ -152,6 +153,12 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                  : default_stored_terminal_renew_timeout;
 
     const auto source_live = make_target_owns_live (current_location_owner ());
+    auto store_keepalive = std::make_shared<
+      std::pair<std::shared_ptr<location_repository_t>, std::shared_ptr<location_store_t>>> (
+      _location_store,
+      _services && _services->get<location_store_t> ()
+        ? detail::service_scope_access_t::resolve_shared<location_store_t> (*_services)
+        : nullptr);
     const auto source_attempt =
       _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     const bool source_accepted_open = !source_attempt.paused ();
@@ -172,8 +179,20 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         if (source_attempt.discarded ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
-        const auto terminal = co_await _location_store->read_creation_terminal (operation);
-        const auto current = co_await reader.read_authority (authority_key);
+        const auto terminal_result = co_await await_within_deadline (
+          _location_store->read_creation_terminal (operation), deadline,
+          "Actor creation deadline elapsed", store_keepalive);
+        if (!terminal_result)
+            co_return detail::propagate_failure<actor_create_result_t> (
+              terminal_result, "Actor creation terminal lookup failed");
+        const auto &terminal = terminal_result.value ();
+        const auto current_result =
+          co_await await_within_deadline (reader.read_authority (authority_key), deadline,
+                                          "Actor creation deadline elapsed", store_keepalive);
+        if (!current_result)
+            co_return detail::propagate_failure<actor_create_result_t> (
+              current_result, "Actor creation authority lookup failed");
+        const auto &current = current_result.value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
         const auto current_status = native->status ();
         if (_stop.load () || current_status.state != host::node_status_t::state_t::serving)
@@ -191,8 +210,13 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   return message_t::from_raw (std::move (raw), _serializers);
               }));
         if (snapshot) {
-            const bool owner_available = co_await reader.owner_available (snapshot->owner);
-            if (owner_available) {
+            const auto owner_available_result =
+              co_await await_within_deadline (reader.owner_available (snapshot->owner), deadline,
+                                              "Actor creation deadline elapsed", store_keepalive);
+            if (!owner_available_result)
+                co_return detail::propagate_failure<actor_create_result_t> (
+                  owner_available_result, "Actor creation owner lease lookup failed");
+            if (owner_available_result.value ()) {
                 if (auto existing = complete_existing (*snapshot))
                     co_return std::move (*existing);
                 co_await detail::delay (
@@ -209,13 +233,29 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   .key = {placement_object_kind_t::actor, std::string (actor_id.value ())},
                   .intent = {.stable_type = stable_type},
                   .operation_deadline = operation_deadline};
-                const auto released = co_await _location_store->release_ended_reservation (
-                  authority_key, snapshot->store_version, {}, std::move (release));
-                if (!released) {
-                    const auto after = co_await reader.read_authority (authority_key);
-                    const auto *same = std::get_if<authority_snapshot_t> (&after);
+                const auto released_result = co_await await_within_deadline (
+                  _location_store->release_ended_reservation (
+                    authority_key, snapshot->store_version, {}, std::move (release)),
+                  deadline, "Actor creation deadline elapsed", store_keepalive);
+                if (!released_result)
+                    co_return detail::propagate_failure<actor_create_result_t> (
+                      released_result, "Actor creation ended reservation release failed");
+                if (!released_result.value ()) {
+                    const auto after_result = co_await await_within_deadline (
+                      reader.read_authority (authority_key), deadline,
+                      "Actor creation deadline elapsed", store_keepalive);
+                    if (!after_result)
+                        co_return detail::propagate_failure<actor_create_result_t> (
+                          after_result, "Actor creation authority re-read failed");
+                    const auto *same = std::get_if<authority_snapshot_t> (&after_result.value ());
                     if (same && same->store_version == snapshot->store_version) {
-                        if (!(co_await reader.owner_available (same->owner)))
+                        const auto same_owner_result = co_await await_within_deadline (
+                          reader.owner_available (same->owner), deadline,
+                          "Actor creation deadline elapsed", store_keepalive);
+                        if (!same_owner_result)
+                            co_return detail::propagate_failure<actor_create_result_t> (
+                              same_owner_result, "Actor creation owner lease re-read failed");
+                        if (!same_owner_result.value ())
                             co_return result_t<actor_create_result_t>::failure (
                               framework_error_kind_t::unavailable,
                               "Actor authority cannot be released after its owner ended");
