@@ -71,6 +71,7 @@ import {
   type ZLinkOneWayDispatch,
   type ZLinkRequestDispatch
 } from './channel-dispatch-pipeline';
+import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
 import { writeApplicationJobErrorReply } from '../application-jobs/application-job-queue-scope';
 
 export interface ZLinkChannelRequestDispatcherOptions {
@@ -166,6 +167,10 @@ export class ZLinkChannelRequestDispatcher {
     });
   }
 
+  get hasFilters(): boolean {
+    return this.pipeline.filters.length > 0;
+  }
+
   /** Spec 27 §4: with tracing Off, inbound flow fields are neither validated nor carried forward. */
   flowEnabled(): boolean {
     return this.options.dispatchErrors.flow.flowCreationEnabled();
@@ -186,7 +191,8 @@ export class ZLinkChannelRequestDispatcher {
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     receivedAt: Date = this.options.receivedAtClock?.() ?? new Date(),
     arrivalRejectionKind?: ZLinkFrameworkErrorKind | null,
-    receivedAtMs: number = performance.now()
+    receivedAtMs: number = performance.now(),
+    permit?: ApplicationJobPermitPort
   ): boolean | void | Promise<boolean | void> {
     if (received.spotId !== null && received.spotId !== undefined) {
       if (received.send === undefined) {
@@ -232,7 +238,8 @@ export class ZLinkChannelRequestDispatcher {
                 this.replies.submit(
                   request,
                   encodeChannelErrorReplyParts(request.header, protocolError, undefined, 'record')
-                )
+                ),
+        permit
       });
     }
     const packetName = envelope.packetName;
@@ -264,7 +271,8 @@ export class ZLinkChannelRequestDispatcher {
         packetName,
         correlationId,
         `Channel server '${this.options.channelName}' received a message for channel '${envelope.header.channelName}'.`,
-        false
+        false,
+        permit
       );
       return;
     }
@@ -279,7 +287,8 @@ export class ZLinkChannelRequestDispatcher {
         this.rejectRequest(
           replyRequest(router, received, envelope.header, receivedAt, receivedAtMs),
           packetName,
-          rejectionKind
+          rejectionKind,
+          permit
         );
         return;
       }
@@ -323,7 +332,8 @@ export class ZLinkChannelRequestDispatcher {
         handler: handler?.handler,
         decodePayload: handler?.decodePayload,
         context,
-        signal
+        signal,
+        permit
       });
     }
     if (envelope.header.kind !== ZLinkChannelMessageKind.Request) {
@@ -331,7 +341,9 @@ export class ZLinkChannelRequestDispatcher {
         replyRequest(router, received, envelope.header, receivedAt, receivedAtMs),
         packetName,
         correlationId,
-        `Channel server '${this.options.channelName}' received unexpected message kind '${envelope.header.kind}'.`
+        `Channel server '${this.options.channelName}' received unexpected message kind '${envelope.header.kind}'.`,
+        true,
+        permit
       );
       return;
     }
@@ -370,7 +382,8 @@ export class ZLinkChannelRequestDispatcher {
         received.replyToken,
         received.routeGeneration,
         receivedAtMs,
-        this.options.channelName
+        this.options.channelName,
+        permit
       )
     );
   }
@@ -378,7 +391,8 @@ export class ZLinkChannelRequestDispatcher {
   private rejectRequest(
     request: ClientServerReplyRequest,
     packetName: string,
-    kind: ZLinkFrameworkErrorKind
+    kind: ZLinkFrameworkErrorKind,
+    permit?: ApplicationJobPermitPort
   ): void {
     const { header } = request;
     const rejection = new ZLinkFrameworkException(
@@ -413,7 +427,7 @@ export class ZLinkChannelRequestDispatcher {
       );
       try {
         whenReplySent(
-          writeApplicationJobErrorReply(() => this.replies.submit(request, parts)),
+          writeApplicationJobErrorReply(() => this.replies.submit(request, parts), permit),
           () =>
             report(
               ZLinkRuntimeDispatchErrorReason.Shutdown,
@@ -523,7 +537,8 @@ export class ZLinkChannelRequestDispatcher {
     packetName: string,
     correlationId: string | undefined,
     message: string,
-    reportDispatchError = true
+    reportDispatchError = true,
+    permit?: ApplicationJobPermitPort
   ): void {
     const { header, replyToken } = request;
     const protocolError = new ZLinkFrameworkException(
@@ -548,8 +563,9 @@ export class ZLinkChannelRequestDispatcher {
         'record'
       );
       try {
-        const written = writeApplicationJobErrorReply(() =>
-          this.replies.submit(request, errorParts)
+        const written = writeApplicationJobErrorReply(
+          () => this.replies.submit(request, errorParts),
+          permit
         );
         if (reportDispatchError) {
           whenReplySent(written, () =>
@@ -673,7 +689,8 @@ class ZLinkChannelRequestDispatch
     readonly replyToken: unknown,
     readonly routeGeneration: bigint | undefined,
     readonly receivedAtMs: number,
-    private readonly channelName: string
+    private readonly channelName: string,
+    readonly permit?: ApplicationJobPermitPort
   ) {}
 
   get header(): ZLinkChannelEnvelopeHeader {
@@ -785,7 +802,8 @@ class ZLinkRoutedRequestDispatch implements ZLinkRequestDispatch<ZLinkRouteMessa
     private readonly router: ZLinkRoutedReplyRouter,
     private readonly routingId: unknown,
     private readonly replyToken: unknown,
-    private readonly routerChannelId: string
+    private readonly routerChannelId: string,
+    readonly permit?: ApplicationJobPermitPort
   ) {}
 
   get handler(): ZLinkRequestDispatch<ZLinkRouteMessageContext>['handler'] {
@@ -871,11 +889,16 @@ export class ZLinkChannelPublishDispatcher {
     });
   }
 
+  get hasFilters(): boolean {
+    return this.pipeline.filters.length > 0;
+  }
+
   async dispatch(
     topicMessage: { readonly topic: string; readonly parts: readonly Message[] },
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
-    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date()
+    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date(),
+    permit?: ApplicationJobPermitPort
   ): Promise<void> {
     if (topicMessage.parts.length === 0 || topicMessage.parts[0].data().length === 0) {
       return;
@@ -895,7 +918,8 @@ export class ZLinkChannelPublishDispatcher {
           this.options.dispatchErrors.flow.flowCreationEnabled()
         ),
         error,
-        transportRequest: false
+        transportRequest: false,
+        permit
       });
       return;
     }
@@ -936,7 +960,8 @@ export class ZLinkChannelPublishDispatcher {
       handler: handler?.handler,
       decodePayload: handler?.decodePayload,
       context,
-      signal
+      signal,
+      permit
     });
   }
 }
@@ -1052,6 +1077,10 @@ export class ZLinkRoutePacketDispatcher {
     return false;
   }
 
+  get hasFilters(): boolean {
+    return this.pipeline.filters.length > 0;
+  }
+
   async dispatch(
     received: {
       parts: readonly Message[];
@@ -1066,7 +1095,8 @@ export class ZLinkRoutePacketDispatcher {
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     infrastructureChecked = false,
     receivedAt: Date = this.receivedAtClock(),
-    expired = false
+    expired = false,
+    permit?: ApplicationJobPermitPort
   ): Promise<boolean | void> {
     const channelHeader =
       decodedHeader ?? tryDecodeChannelHeader(received.parts, this.flowEnabled());
@@ -1104,7 +1134,8 @@ export class ZLinkRoutePacketDispatcher {
                     protocolError
                   )
                 );
-              }
+              },
+        permit
       });
       return;
     }
@@ -1149,7 +1180,8 @@ export class ZLinkRoutePacketDispatcher {
         handler: handler?.handler,
         decodePayload: handler?.decodePayload,
         context: this.createRouteContext(envelope, received.routingId, receivedAt),
-        signal
+        signal,
+        permit
       });
       return;
     }
@@ -1189,7 +1221,8 @@ export class ZLinkRoutePacketDispatcher {
         router,
         received.routingId,
         received.replyToken,
-        this.routerChannelId
+        this.routerChannelId,
+        permit
       )
     );
   }
