@@ -803,4 +803,39 @@ TEST (ChannelMailboxBatchEnqueueTest,
     EXPECT_TRUE (app_records.empty ());
     EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 2u);
 }
+TEST (ChannelMailboxBatchEnqueueTest, MetadataStoragePreservesValueSemanticsAndNothrowMove)
+{
+    static_assert (std::is_nothrow_move_constructible_v<mesh::service_mailbox_record_t>);
+    static_assert (std::is_nothrow_move_constructible_v<rt::messaging::envelope_metadata_t>);
+    static_assert (std::is_nothrow_move_constructible_v<fw::detail::stream_metadata_t>);
+
+    rt::messaging::envelope_metadata_t empty_env;
+    rt::messaging::envelope_metadata_t env{{"k1", "v1"}};
+    EXPECT_FALSE (env.empty ());
+    EXPECT_EQ (env.size (), 1u);
+    EXPECT_NE (env, empty_env);
+
+    rt::messaging::envelope_metadata_t env_copy (env);
+    env_copy.insert_or_assign ("k1", "v2");
+    EXPECT_EQ (env.at ("k1"), "v1");
+    EXPECT_EQ (env_copy.at ("k1"), "v2");
+
+    rt::messaging::envelope_metadata_t env_moved (std::move (env_copy));
+    EXPECT_TRUE (env_copy.empty ());
+    EXPECT_EQ (env_moved.at ("k1"), "v2");
+    const auto taken = std::move (env_moved).take_values ();
+    EXPECT_EQ (taken.at ("k1"), "v2");
+    EXPECT_TRUE (env_moved.empty ());
+
+    fw::detail::stream_metadata_t stream_meta;
+    stream_meta.with ("s1", "a");
+    fw::detail::stream_metadata_t stream_copy (stream_meta);
+    stream_copy.with ("s1", "b");
+    EXPECT_EQ (stream_meta.find ("s1"), "a");
+    EXPECT_EQ (stream_copy.find ("s1"), "b");
+
+    fw::detail::stream_metadata_t stream_moved (std::move (stream_copy));
+    EXPECT_TRUE (stream_copy.empty ());
+    EXPECT_EQ (stream_moved.find ("s1"), "b");
+}
 } // namespace
