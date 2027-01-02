@@ -11,27 +11,22 @@ function runFixture(mode) {
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; process.stderr.write(chunk); });
     child.once('error', reject);
     child.once('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
 }
 
-for (const mode of ['normal', 'shared', 'failure', 'deadline']) {
+for (const mode of ['normal', 'shared', 'failure', 'deadline', 'expired']) {
   //  The child's own exit ends the test. Cold module loading under host load is not a shutdown
   //  property, so no wall-clock limit applies here; the runner's per-test timeout bounds a hang.
   test(`Nest app.close releases owned resources and exits naturally: ${mode}`, async () => {
     const result = await runFixture(mode);
     assert.equal(result.signal, null, result.stderr);
     assert.equal(result.status, 0, result.stderr);
+    if (mode === 'expired') assert.match(result.stderr, /UserSpot.onClosing cleanupSignal.aborted=true/);
     const report = JSON.parse(result.stdout.trim());
     assert.equal(report.handles, 0);
     assert.equal(report.timers, 0);
   });
 }
-
-test('deadline closing rejects immediately when cleanup was already cancelled', () => {
-  const { waitForCleanupAbort } = require('./fixtures/wait-for-cleanup-abort');
-  const signal = AbortSignal.abort(new Error('deadline exceeded'));
-  assert.throws(() => waitForCleanupAbort(signal), error => error === signal.reason);
-});
