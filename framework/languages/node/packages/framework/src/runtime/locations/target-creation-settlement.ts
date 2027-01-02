@@ -48,10 +48,14 @@ export async function runTargetCreationAdmission<T>(
   }
   const phase = { entered: false };
   try {
-    return await admission.runMembershipOperation(operation, () => {
-      phase.entered = true;
-      return work();
-    });
+    return await admission.runMembershipOperation(
+      operation,
+      () => {
+        phase.entered = true;
+        return work();
+      },
+      'independent'
+    );
   } catch (error) {
     if (
       !phase.entered &&
@@ -125,16 +129,50 @@ interface TrackedReservationEntry {
   continued: boolean;
 }
 
+interface PendingReady {
+  readonly owner: ZLinkLocationOwnerToken;
+  readonly cleanup: () => Promise<boolean>;
+  discardLocal: (() => Promise<void>) | undefined;
+  running: boolean;
+}
+
 /**
  * Tracks target-owned reservations whose submitted writes are not yet confirmed so owner lease
  * renewals clean up late writes left behind by ended creations (§7, §7.1).
  */
 export class ZLinkUnconfirmedReservationTracker {
   private readonly entries = new Map<string, TrackedReservationEntry>();
+  private readonly pendingReady = new Set<PendingReady>();
   private settling = false;
 
+  releaseReady(
+    owner: ZLinkLocationOwnerToken,
+    cleanup: () => Promise<boolean>,
+    discardLocal?: () => Promise<void>
+  ): Promise<void> {
+    const entry = { owner, cleanup, discardLocal, running: false };
+    this.pendingReady.add(entry);
+    return this.tryReleaseReady(entry).catch(() => undefined);
+  }
+
+  private async tryReleaseReady(entry: PendingReady): Promise<void> {
+    if (entry.running) return;
+    entry.running = true;
+    try {
+      if (entry.discardLocal !== undefined) {
+        await entry.discardLocal();
+        entry.discardLocal = undefined;
+      }
+      if (this.pendingReady.has(entry) && (await entry.cleanup())) this.pendingReady.delete(entry);
+    } catch (error) {
+      if (isDataLost(error)) throw error;
+    } finally {
+      entry.running = false;
+    }
+  }
+
   get size(): number {
-    return this.entries.size;
+    return this.entries.size + this.pendingReady.size;
   }
 
   track(
@@ -233,7 +271,7 @@ export class ZLinkUnconfirmedReservationTracker {
     store: Pick<ZLinkAuthorityStore & ZLinkObjectCreationStore, 'readAuthority' | 'abort'>,
     currentOwner: () => ZLinkLocationOwnerToken | undefined
   ): Promise<void> | undefined {
-    if (this.entries.size === 0 || this.settling) return undefined;
+    if (this.size === 0 || this.settling) return undefined;
     this.settling = true;
     return this.cleanupEndedReservations(store, currentOwner).finally(() => {
       this.settling = false;
@@ -260,6 +298,23 @@ export class ZLinkUnconfirmedReservationTracker {
         firstDataLost ??= error;
       } finally {
         this.endCleanup(entry, resolved);
+      }
+    }
+    for (const entry of [...this.pendingReady]) {
+      if (!sameOwner(currentOwner(), entry.owner)) {
+        this.pendingReady.delete(entry);
+        continue;
+      }
+      if (entry.running) continue;
+      if (entry.discardLocal !== undefined) {
+        // A local lifecycle callback can remain pending beyond any renewal.
+        void this.tryReleaseReady(entry).catch(() => undefined);
+        continue;
+      }
+      try {
+        await this.tryReleaseReady(entry);
+      } catch (error) {
+        firstDataLost ??= error;
       }
     }
     if (firstDataLost !== undefined) throw firstDataLost;
@@ -869,40 +924,24 @@ export function createTargetLeaseLostSignal(
   };
 }
 
-/**
- * Combines owner lease/lifecycle loss with caller-ended host shutdown:
- * - While the caller is still waiting (`callerSignal` not aborted), host `Draining`
- *   does NOT stop creation settlement.
- * - Once the caller already ended (`callerSignal` aborted), host `Shutdown` stops
- *   detached retries immediately so admission drains without waiting for the stop deadline.
- */
+/** Accepted writes outlive their caller. Lease loss or the host stop deadline ends settlement. */
 export function createTargetSettlementStopSignal(
   ownsLive: () => boolean,
   subscribe?: (onLost: () => void) => () => void,
-  callerSignal?: AbortSignal,
-  shutdownSignal?: AbortSignal
+  stopSignal?: AbortSignal
 ): { readonly signal: AbortSignal; dispose(): void } {
   const controller = new AbortController();
   const check = () => {
-    if (controller.signal.aborted) return;
-    if (!ownsLive()) {
-      controller.abort();
-      return;
-    }
-    if (callerSignal?.aborted === true && shutdownSignal?.aborted === true) {
-      controller.abort();
-    }
+    if (!ownsLive() || stopSignal?.aborted === true) controller.abort();
   };
   const unsubscribe = subscribe?.(check);
-  callerSignal?.addEventListener('abort', check, { once: true });
-  shutdownSignal?.addEventListener('abort', check, { once: true });
+  stopSignal?.addEventListener('abort', check, { once: true });
   check();
   return {
     signal: controller.signal,
     dispose: () => {
       unsubscribe?.();
-      callerSignal?.removeEventListener('abort', check);
-      shutdownSignal?.removeEventListener('abort', check);
+      stopSignal?.removeEventListener('abort', check);
     }
   };
 }

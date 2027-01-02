@@ -1854,9 +1854,14 @@ export class DefaultZLinkSpotManager {
     let cleanupPromise: Promise<void> | undefined;
     const cleanupActivation = (activation: ZLinkSpotActivation): Promise<void> => {
       cleanupPromise ??= (async () => {
-        await this.activationLifecycle.cleanupFailedIncarnation(activation);
-        this.activations.finishClose(meshName, spotId, activation);
-        await activation.serialExecutor.close();
+        try {
+          await this.activationLifecycle.cleanupFailedIncarnation(activation);
+          this.activations.finishClose(meshName, spotId, activation);
+          await activation.serialExecutor.close();
+        } catch (error) {
+          cleanupPromise = undefined;
+          throw error;
+        }
       })();
       return cleanupPromise;
     };
@@ -1878,14 +1883,7 @@ export class DefaultZLinkSpotManager {
     };
     const publish = async () => {
       if (attempt === undefined) return;
-      if (this.options.admission?.isInMembershipOperation !== true) {
-        this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
-      }
-      const published = attempt.publish();
-      if (published !== undefined) {
-        this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
-        await published.serialExecutor.finishPreparation();
-      }
+      await this.publishUserSpot(meshName, spotId, attempt);
     };
     return {
       materialize: async (spotType, request, authority, signal) => {
@@ -1927,14 +1925,19 @@ export class DefaultZLinkSpotManager {
     this.activations.stage(meshName, spotId);
   }
 
-  async publishUserSpot(meshName: string, spotId: RoutingId): Promise<void> {
+  async publishUserSpot(
+    meshName: string,
+    spotId: RoutingId,
+    attempt?: ZLinkSpotCreationAttempt
+  ): Promise<void> {
     if (this.options.admission?.isInMembershipOperation !== true) {
       this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
     }
-    const published = this.activations.publish(meshName, spotId);
-    if (published !== undefined)
-      this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
-    await published?.serialExecutor.finishPreparation();
+    const published =
+      attempt !== undefined ? attempt.publish() : this.activations.publish(meshName, spotId);
+    if (published === undefined) return;
+    this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
+    await published.serialExecutor.finishPreparation();
   }
 
   async abortUserSpotPublication(
