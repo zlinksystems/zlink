@@ -1095,8 +1095,6 @@ var ZlinkStreamConnectorBundle = (() => {
   var booleanValueOf = Boolean.prototype.valueOf;
   var apply = Reflect.apply;
   var hasOwn = Object.prototype.hasOwnProperty;
-  var lookupGetter = Object.prototype.__lookupGetter__;
-  var MAX_PLAIN_JSON_DEPTH = 32;
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes = protobufMessageTypes) {
     const policy = { encodeBytes, protobufTypes };
@@ -1110,68 +1108,12 @@ var ZlinkStreamConnectorBundle = (() => {
       if (schema !== void 0) {
         return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
       }
-      return stringifyProjectedJson(
-        value,
-        policy,
-        replacer,
-        frameworkJsonV1Replacer,
-        primitiveBrands
-      );
+      return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
     };
   }
-  function stringifyProjectedJson(value, policy, replacer, defaultReplacer, primitiveBrands) {
-    if (replacer !== void 0) {
-      return stringifyWithReplacer(value, replacer, policy);
-    }
-    if (isPlainJsonValue(value, policy, primitiveBrands, 0)) {
-      return JSON.stringify(value);
-    }
+  function stringifyProjectedJson(value, policy, replacer, defaultReplacer) {
+    if (replacer !== void 0) return stringifyWithReplacer(value, replacer, policy);
     return JSON.stringify(value, defaultReplacer);
-  }
-  function isPlainJsonValue(value, policy, primitiveBrands, depth) {
-    if (depth > MAX_PLAIN_JSON_DEPTH) return false;
-    const type = typeof value;
-    if (type === "string" || type === "boolean") return true;
-    if (type === "number") return Number.isFinite(value);
-    if (value === null) return true;
-    if (type !== "object") return false;
-    if (lookupGetter === void 0 || (primitiveBrands == null ? void 0 : primitiveBrands.isProxy) === void 0 || primitiveBrands.isBoxedPrimitive === void 0) {
-      return false;
-    }
-    const obj = value;
-    if (primitiveBrands.isProxy(obj)) return false;
-    const proto = Object.getPrototypeOf(obj);
-    if (Array.isArray(obj)) {
-      if (proto !== Array.prototype) return false;
-      if (lookupGetter.call(obj, "toJSON") !== void 0 || typeof obj.toJSON === "function") {
-        return false;
-      }
-      const len = obj.length;
-      for (let i = 0; i < len; i++) {
-        if (lookupGetter.call(obj, i) !== void 0) return false;
-        if (!isPlainJsonValue(obj[i], policy, primitiveBrands, depth + 1)) return false;
-      }
-      return true;
-    }
-    if (proto !== Object.prototype && proto !== null) {
-      if (obj instanceof Uint8Array || obj instanceof Date || obj instanceof Map || obj instanceof Set) {
-        return false;
-      }
-      if (policy.protobufTypes.ofValue(obj) !== void 0) return false;
-    }
-    if (primitiveBrands.isBoxedPrimitive(obj)) return false;
-    if (lookupGetter.call(obj, "toJSON") !== void 0 || typeof obj.toJSON === "function") {
-      return false;
-    }
-    const record = obj;
-    for (const key in record) {
-      if (!hasOwn.call(record, key)) continue;
-      if (lookupGetter.call(record, key) !== void 0) return false;
-      const item = record[key];
-      if (item === void 0 || typeof item === "function" || typeof item === "symbol") continue;
-      if (!isPlainJsonValue(item, policy, primitiveBrands, depth + 1)) return false;
-    }
-    return true;
   }
   function stringifyAndValidate(value, schema, policy, replacer, defaultReplacer) {
     const encoded = stringifyProjectedJson(value, policy, replacer, defaultReplacer);
@@ -1347,9 +1289,20 @@ var ZlinkStreamConnectorBundle = (() => {
     if (schema === void 0 && reviver === void 0 && typeof text === "string" && options.onDuplicateProperty === void 0 && (options.rejectPropertyName === void 0 || options.rejectPropertyName === isPrototypeKey)) {
       try {
         const value = JSON.parse(text);
-        const keyCount = countJsonKeys(text);
-        if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
-          return value;
+        const firstColon = text.indexOf(":");
+        if (firstColon === -1) {
+          if (countParsedKeys(value, options.rejectPropertyName) === 0) {
+            return value;
+          }
+        } else if (text.indexOf("\\") === -1) {
+          if (countParsedColons(value, options.rejectPropertyName === isPrototypeKey) === countColons(text, firstColon)) {
+            return value;
+          }
+        } else {
+          const keyCount = countJsonKeys(text);
+          if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
+            return value;
+          }
         }
       } catch (error) {
         if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError))
@@ -1359,6 +1312,66 @@ var ZlinkStreamConnectorBundle = (() => {
     new JsonPropertyScanner(text, options).scan(schema);
     const parsed = JSON.parse(text, reviver);
     return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
+  }
+  function countColons(text, startIndex) {
+    let count = 0;
+    let pos = startIndex;
+    while (pos !== -1) {
+      count++;
+      pos = text.indexOf(":", pos + 1);
+    }
+    return count;
+  }
+  function countParsedColons(value, checkProto) {
+    if (value === null) return 0;
+    const type = typeof value;
+    if (type === "string") {
+      const pos = value.indexOf(":");
+      return pos === -1 ? 0 : countColons(value, pos);
+    }
+    if (type === "number") return Number.isFinite(value) ? 0 : Number.NEGATIVE_INFINITY;
+    if (type !== "object") return 0;
+    let count = 0;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        const itemType = typeof item;
+        if (itemType === "string") {
+          const pos = item.indexOf(":");
+          if (pos !== -1) count += countColons(item, pos);
+        } else if (itemType === "number") {
+          if (!Number.isFinite(item)) return Number.NEGATIVE_INFINITY;
+        } else if (itemType === "object" && item !== null) {
+          const sub = countParsedColons(item, checkProto);
+          if (sub < 0) return sub;
+          count += sub;
+        }
+      }
+      return count;
+    }
+    const record = value;
+    for (const name in record) {
+      if (!hasOwn.call(record, name)) continue;
+      if (checkProto && (name === "__proto__" || name === "prototype" || name === "constructor")) {
+        return Number.NEGATIVE_INFINITY;
+      }
+      count++;
+      const keyColon = name.indexOf(":");
+      if (keyColon !== -1) count += countColons(name, keyColon);
+      const item = record[name];
+      const itemType = typeof item;
+      if (itemType === "string") {
+        const pos = item.indexOf(":");
+        if (pos !== -1) count += countColons(item, pos);
+      } else if (itemType === "number") {
+        if (!Number.isFinite(item)) return Number.NEGATIVE_INFINITY;
+      } else if (itemType === "object" && item !== null) {
+        const sub = countParsedColons(item, checkProto);
+        if (sub < 0) return sub;
+        count += sub;
+      }
+    }
+    return count;
   }
   function countJsonKeys(text) {
     if (text.indexOf(":") === -1) return 0;

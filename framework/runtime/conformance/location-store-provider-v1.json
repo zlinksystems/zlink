@@ -561,6 +561,38 @@
       },
       "expectedObservation": "`zlink:v12:generation-floor`가 없는 Store에서 처음 만든 object의 `ObjectGeneration`은 `1`이고, 있으면 그 값이다.",
       "reason": "Framework가 counter를 발급할 때의 규칙이다. Provider의 세 operation만으로는 관측하지 않는다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "메모리 provider의 instance 둘에 같은 key를 차례로 `Put`하면 두 version이 다르고, 한쪽에 쓴 record는 다른 쪽에서 `Missing`이다.",
+      "reason": "메모리 provider의 규칙이다. 이 목록의 공용 시험은 etcd provider를 실행하므로 언어별 메모리 provider 시험이 확인한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "메모리 provider를 쓰는 동안 system clock을 앞이나 뒤로 바꿔도 `StoreNow`는 흐른 시간만큼만 늘고, 만료되지 않은 record는 계속 `Found`다.",
+      "reason": "메모리 provider의 규칙이다. 이 목록의 공용 시험은 etcd provider를 실행하므로 언어별 메모리 provider 시험이 확인한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "앞선 instance가 발급한 `ObjectGeneration`보다 큰 system clock 시각(밀리초)에 메모리 provider의 새 instance를 만들면, 같은 ID로 처음 만든 object의 `ObjectGeneration`은 앞선 값보다 크다.",
+      "reason": "메모리 provider의 규칙이다. 이 목록의 공용 시험은 etcd provider를 실행하므로 언어별 메모리 provider 시험이 확인한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "메모리 provider의 새 instance를 `Scan`하면 두 시작값 key만 나온다. System clock이 Unix epoch 이전이면 두 값은 `1`이다.",
+      "reason": "메모리 provider의 규칙이다. 이 목록의 공용 시험은 etcd provider를 실행하므로 언어별 메모리 provider 시험이 확인한다."
     }
   ]
 }

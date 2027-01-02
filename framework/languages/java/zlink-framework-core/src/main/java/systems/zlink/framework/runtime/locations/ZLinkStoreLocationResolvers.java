@@ -73,10 +73,12 @@ public final class ZLinkStoreLocationResolvers
 
     private static final class SpotRouteRead {
         private final CompletableFuture<SpotRoute> sharedFuture;
+        private final long startedAtNanos;
         private String storeVersion;
 
-        private SpotRouteRead(CompletableFuture<SpotRoute> sharedFuture) {
+        private SpotRouteRead(CompletableFuture<SpotRoute> sharedFuture, long startedAtNanos) {
             this.sharedFuture = sharedFuture;
+            this.startedAtNanos = startedAtNanos;
         }
     }
 
@@ -311,10 +313,12 @@ public final class ZLinkStoreLocationResolvers
     }
 
     public CompletionStage<ActorRoute> readActorSessionBindingRoute(ZLinkBackendActorRef actor) {
+        long startedAtNanos = nanoTime.getAsLong();
         return readActorAuthority(actor.actorId())
                 .thenCompose(
                         read ->
-                                resolveReadyActor(actor.actorId(), read, actorRoutes)
+                                resolveReadyActor(
+                                                actor.actorId(), read, actorRoutes, startedAtNanos)
                                         .thenApply(
                                                 route ->
                                                         requireSessionBindingRoute(
@@ -353,8 +357,9 @@ public final class ZLinkStoreLocationResolvers
             String actorId,
             Map<String, CachedRoute<ActorRoute>> cache,
             ZLinkStoreCancellation cancellation) {
+        long startedAtNanos = nanoTime.getAsLong();
         return readActorAuthority(actorId, cancellation)
-                .thenCompose(read -> resolveReadyActor(actorId, read, cache));
+                .thenCompose(read -> resolveReadyActor(actorId, read, cache, startedAtNanos));
     }
 
     private CompletionStage<ZLinkAuthorityReadResult> readActorAuthority(String actorId) {
@@ -1101,15 +1106,18 @@ public final class ZLinkStoreLocationResolvers
 
     private SpotReadAcquisition beginOrJoinSpotRead(String spotId) {
         SpotReadAcquisition[] result = new SpotReadAcquisition[1];
+        long maxAgeNanos = boundedNanos(routeCacheMaxAge);
         spotRoutes.compute(
                 spotId,
                 (key, cached) -> {
+                    long now = nanoTime.getAsLong();
                     SpotInFlight inFlight =
                             spotInFlight.computeIfAbsent(key, ignored -> new SpotInFlight());
-                    if (inFlight.joinable != null) {
+                    if (inFlight.joinable != null
+                            && now - inFlight.joinable.startedAtNanos < maxAgeNanos) {
                         result[0] = new SpotReadAcquisition(inFlight.joinable, true);
                     } else {
-                        SpotRouteRead pending = new SpotRouteRead(new CompletableFuture<>());
+                        SpotRouteRead pending = new SpotRouteRead(new CompletableFuture<>(), now);
                         inFlight.joinable = pending;
                         inFlight.cacheable.add(pending);
                         result[0] = new SpotReadAcquisition(pending, false);
@@ -1120,7 +1128,7 @@ public final class ZLinkStoreLocationResolvers
     }
 
     private SpotRouteRead beginNonJoinableSpotRead(String spotId) {
-        SpotRouteRead pending = new SpotRouteRead(null);
+        SpotRouteRead pending = new SpotRouteRead(null, nanoTime.getAsLong());
         spotRoutes.compute(
                 spotId,
                 (key, cached) -> {
@@ -1266,11 +1274,15 @@ public final class ZLinkStoreLocationResolvers
                 snapshot.ownerId(),
                 snapshot.ownerLeaseGeneration(),
                 snapshot.storeVersion(),
+                pending.startedAtNanos,
                 pending);
     }
 
     private CompletionStage<ActorRoute> resolveReadyActor(
-            String actorId, Object read, Map<String, CachedRoute<ActorRoute>> cache) {
+            String actorId,
+            Object read,
+            Map<String, CachedRoute<ActorRoute>> cache,
+            long startedAtNanos) {
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
                 || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE
                 || snapshot.allocation().objectKind() != ZLinkPlacementObjectKind.ACTOR) {
@@ -1296,7 +1308,8 @@ public final class ZLinkStoreLocationResolvers
                     canonical,
                     snapshot.ownerId(),
                     snapshot.ownerLeaseGeneration(),
-                    snapshot.storeVersion());
+                    snapshot.storeVersion(),
+                    startedAtNanos);
         }
         ActorRoute route =
                 new ActorRoute(
@@ -1319,7 +1332,8 @@ public final class ZLinkStoreLocationResolvers
                 route,
                 snapshot.ownerId(),
                 snapshot.ownerLeaseGeneration(),
-                snapshot.storeVersion());
+                snapshot.storeVersion(),
+                startedAtNanos);
     }
 
     // The authority payload is implementation-private. Cross-language route
@@ -1363,9 +1377,17 @@ public final class ZLinkStoreLocationResolvers
             V value,
             String ownerId,
             long ownerLeaseGeneration,
-            String storeVersion) {
+            String storeVersion,
+            long startedAtNanos) {
         return admitPositiveRoute(
-                cache, key, value, ownerId, ownerLeaseGeneration, storeVersion, null);
+                cache,
+                key,
+                value,
+                ownerId,
+                ownerLeaseGeneration,
+                storeVersion,
+                startedAtNanos,
+                null);
     }
 
     private <V> CompletionStage<V> admitPositiveRoute(
@@ -1375,6 +1397,7 @@ public final class ZLinkStoreLocationResolvers
             String ownerId,
             long ownerLeaseGeneration,
             String storeVersion,
+            long startedAtNanos,
             SpotRouteRead pending) {
         return liveRows.leaseAdmission(ownerId, ownerLeaseGeneration)
                 .thenCompose(
@@ -1393,7 +1416,7 @@ public final class ZLinkStoreLocationResolvers
                                                 storeVersion,
                                                 ownerId,
                                                 ownerLeaseGeneration,
-                                                nanoTime.getAsLong(),
+                                                startedAtNanos,
                                                 boundedNanos(routeCacheMaxAge),
                                                 lease.leaseExpiresAt());
                                 cache.compute(
@@ -1408,6 +1431,13 @@ public final class ZLinkStoreLocationResolvers
                                                                         storeVersion))) {
                                                     return cached;
                                                 }
+                                            }
+                                            if (cached != null
+                                                    && cached.storeVersion().equals(storeVersion)
+                                                    && cached.storedAtNanos()
+                                                                    - route.storedAtNanos()
+                                                            > 0) {
+                                                return cached;
                                             }
                                             return route;
                                         });

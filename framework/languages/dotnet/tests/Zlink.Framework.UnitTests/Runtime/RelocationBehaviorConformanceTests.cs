@@ -4957,7 +4957,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         bool registerCaptureInstanceSpot = false,
         SealStageHandler? streamHandler = null,
         Action<IZLinkMeshNodeBuilder, IZLinkMeshObjectServerBuilder>? configureObjects = null,
-        Action<IServiceProvider>? beforeStart = null
+        Action<IServiceProvider>? beforeStart = null,
+        TimeSpan? sessionRelocationSealTimeout = null
     )
     {
         var services = new ServiceCollection();
@@ -5001,8 +5002,10 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     .SetHeartbeat(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60))
                     .EnableActorDispatch()
                     .AddSession<SealStageSession>();
-            options.ConfigureLocations().PollingInterval =
-                pollingInterval ?? TimeSpan.FromMilliseconds(10);
+            var locations = options.ConfigureLocations();
+            locations.PollingInterval = pollingInterval ?? TimeSpan.FromMilliseconds(10);
+            locations.SessionRelocationSealTimeout =
+                sessionRelocationSealTimeout ?? TimeSpan.FromSeconds(20);
             var mesh = options
                 .AddRouteMesh(MeshName)
                 .Listen("tcp://127.0.0.1:0")
