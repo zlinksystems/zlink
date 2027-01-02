@@ -55,7 +55,7 @@ internal sealed partial class ZLinkLocationRuntime
         Action<IDisposable> callback
     )
     {
-        var subscription = new OwnerLeaseLostSubscription(this, key, callback);
+        var subscription = new OwnerLeaseLostSubscription(this, term, key, callback);
         lock (_localDiscardLock)
         {
             // Snapshot does not run the term-change callback while we hold this lock.
@@ -67,16 +67,22 @@ internal sealed partial class ZLinkLocationRuntime
     }
 
     // Publish the old term's slots before another notification can reopen admission.
-    private List<(Action<IDisposable> Notify, IDisposable Slot)> TakeLeaseLossListeners()
+    private List<(Action<IDisposable> Notify, IDisposable Slot)> TakeLeaseLossListeners(
+        long currentTerm
+    )
     {
         lock (_localDiscardLock)
         {
             var pending = new List<(Action<IDisposable>, IDisposable)>(
                 _ownerLeaseLostListeners.Count
             );
-            foreach (var listener in _ownerLeaseLostListeners)
+            foreach (var listener in _ownerLeaseLostListeners.ToArray())
+            {
+                if (listener.Term >= currentTerm)
+                    continue;
+                _ownerLeaseLostListeners.Remove(listener);
                 pending.Add((listener.Notify, BeginLocalDiscard(listener.Key)));
-            _ownerLeaseLostListeners.Clear();
+            }
             return pending;
         }
     }
@@ -104,10 +110,12 @@ internal sealed partial class ZLinkLocationRuntime
 
     private sealed class OwnerLeaseLostSubscription(
         ZLinkLocationRuntime runtime,
+        long term,
         ZLinkAuthorityKey key,
         Action<IDisposable> callback
     ) : IDisposable
     {
+        internal long Term => term;
         internal ZLinkAuthorityKey Key => key;
         internal Action<IDisposable> Notify => callback;
 

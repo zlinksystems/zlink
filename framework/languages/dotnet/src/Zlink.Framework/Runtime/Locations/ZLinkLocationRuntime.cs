@@ -1285,9 +1285,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         }
     }
 
+    internal Action<long>? BeforeTermNotification { get; set; }
+
     private void OnExecutionRightChanged()
     {
-        _ = _executionRight.Current;
+        var current = _executionRight.Current;
+        BeforeTermNotification?.Invoke(current.Term);
         ZLinkExecutionRight.Judgment judgment;
         ZLinkExecutionRight.Confirmation? confirmation;
         long openEpoch;
@@ -1300,7 +1303,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
             if (judgment.Term != _lastObservedTerm)
             {
                 _lastObservedTerm = judgment.Term;
-                pending = TakeLeaseLossListeners();
+                pending = TakeLeaseLossListeners(judgment.Term);
             }
             if (judgment.IsOpen && openEpoch != _lastResumedOpenEpoch)
             {

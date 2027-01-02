@@ -251,6 +251,45 @@ public sealed class ActorRecreateAfterLeaseLossTests
     }
 
     [Fact]
+    public async Task Registration_survives_notification_for_its_own_term()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var locations = host.Locations;
+        var previous = locations.CurrentTerm;
+        var calls = 0;
+        IDisposable? registration = null;
+        locations.BeforeTermNotification = term =>
+        {
+            if (term == previous)
+                return;
+            locations.BeforeTermNotification = null;
+            registration = locations.TryRegisterLeaseLoss(
+                term,
+                new ZLinkAuthorityKey("current-spot"),
+                slot =>
+                {
+                    slot.Dispose();
+                    Interlocked.Increment(ref calls);
+                }
+            );
+        };
+
+        try
+        {
+            await host.LoseLeaseAndReclaimAsync();
+            Assert.NotNull(registration);
+            Assert.Equal(0, calls);
+            await host.LoseLeaseAndReclaimAsync();
+            Assert.Equal(1, calls);
+        }
+        finally
+        {
+            locations.BeforeTermNotification = null;
+            registration?.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Consecutive_terms_discard_only_their_own_registrations_even_on_failure()
     {
         await using var host = await RecreateHost.StartAsync(createActor: false);
