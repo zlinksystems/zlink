@@ -175,6 +175,7 @@ internal static class ZLinkTargetReservation
         TerminalFound = 2,
         ReservationEnded = 3,
         LeaseEnded = 4,
+        CancelledBeforeSubmit = 5,
     }
 
     internal readonly record struct SettleOutcome(
@@ -507,7 +508,8 @@ internal static class ZLinkTargetReservation
         Func<TResult, ZLinkCreationTerminalRecord?> terminalOf,
         Func<TResult, ZLinkAuthoritySnapshot?> committedOf,
         CancellationToken hostStopping = default,
-        bool expectActiveOnApply = false
+        bool expectActiveOnApply = false,
+        Func<bool>? tryBeginWrite = null
     )
     {
         var delayMs = InitialRetryDelayMs;
@@ -515,6 +517,9 @@ internal static class ZLinkTargetReservation
         {
             if (!isTargetLive() || hostStopping.IsCancellationRequested)
                 return new(SettleOutcomeKind.LeaseEnded);
+
+            if (tryBeginWrite is not null && !tryBeginWrite())
+                return new(SettleOutcomeKind.CancelledBeforeSubmit);
 
             try
             {
@@ -756,9 +761,10 @@ internal static class ZLinkTargetReservation
         const int submitted = 1;
         const int cancelled = 2;
         var state = pending;
+        var caller = callerAlreadyEnded ? outcome.Task : WaitForCallerAsync();
         if (!runtime.TryRunDetached("creation-settlement", RunAsync))
             _ = RunStoppedAsync();
-        return callerAlreadyEnded ? outcome.Task : WaitForCallerAsync();
+        return caller;
 
         async Task<SettleOutcome> WaitForCallerAsync()
         {
@@ -766,7 +772,8 @@ internal static class ZLinkTargetReservation
             {
                 return await outcome.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (callerCancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException)
+                when (callerCancellationToken.IsCancellationRequested)
             {
                 if (Interlocked.CompareExchange(ref state, cancelled, pending) == submitted)
                     throw new OutcomeUnconfirmedException();
@@ -774,12 +781,8 @@ internal static class ZLinkTargetReservation
             }
         }
 
-        ValueTask<TResult> SubmitAsync(ZLinkObjectReservation current, CancellationToken token)
-        {
-            if (Interlocked.CompareExchange(ref state, submitted, pending) == cancelled)
-                throw new OperationCanceledException(callerCancellationToken);
-            return submitWrite(current, token);
-        }
+        bool TryBeginWrite() =>
+            Interlocked.CompareExchange(ref state, submitted, pending) != cancelled;
 
         async Task RunStoppedAsync()
         {
@@ -807,15 +810,36 @@ internal static class ZLinkTargetReservation
                             store,
                             reservation,
                             operationId,
-                            () => Volatile.Read(ref state) != cancelled && isTargetLive(),
-                            SubmitAsync,
+                            isTargetLive,
+                            submitWrite,
                             isApplied,
                             terminalOf,
                             committedOf,
                             stop.Token,
-                            expectActiveOnApply
+                            expectActiveOnApply,
+                            callerAlreadyEnded ? null : TryBeginWrite
                         )
                         .ConfigureAwait(false);
+                    if (settled.Kind == SettleOutcomeKind.CancelledBeforeSubmit)
+                    {
+                        // No write can land. Release the reservation under the same owner and
+                        // stop deadline before returning the local admission to the host.
+                        settled = await SettleAsync(
+                                store,
+                                reservation,
+                                operationId,
+                                isTargetLive,
+                                store.AbortAsync,
+                                static result =>
+                                    result
+                                        is ZLinkObjectAbortResult.Aborted
+                                            or ZLinkObjectAbortResult.AlreadyAborted,
+                                static _ => null,
+                                static _ => null,
+                                stop.Token
+                            )
+                            .ConfigureAwait(false);
+                    }
                 }
                 catch
                 {
