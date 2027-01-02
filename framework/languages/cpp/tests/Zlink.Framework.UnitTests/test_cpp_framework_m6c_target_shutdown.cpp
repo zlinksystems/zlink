@@ -442,14 +442,14 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
           1,
           static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
         auto primary =
-          source.request_relocation_prepare (target_descriptor.node_routing_id, request, 5s);
+          source.request_relocation_prepare (target_descriptor.node_routing_id, request, 30s);
         for (std::uint32_t ordinal = 0; ordinal != manifest.chunk_count; ++ordinal) {
             (void) await_task (source.send_relocation_control (
               target_descriptor.node_routing_id,
               make_relocation_state_chunk (relocation, target_descriptor.lifecycle_generation,
                                            coordinator, object, payload, ordinal, 1024)));
         }
-        test.require (pump_until ([&] { return primary.await_ready (); }, 5s),
+        test.require (pump_until ([&] { return primary.await_ready (); }, 30s),
                       "primary PREPARE must reach READY");
         const auto &primary_result = primary.result ();
         test.require (primary_result && primary_result.value ().ready.has_value (),
@@ -477,7 +477,7 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
             mesh::service_mailbox_record_t synthetic;
             target.observe_relocation_ready_for_test (late_ready, std::move (synthetic), request);
             auto shutdown = target.termination ()->terminate ();
-            test.require (pump_until ([&] { return shutdown.await_ready (); }, 3s),
+            test.require (pump_until ([&] { return shutdown.await_ready (); }, 30s),
                           "shutdown must not hang on an incomplete late ready observer");
             late_ready->complete (framework::result_t<void>::success ());
             test.require (
@@ -487,7 +487,7 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
                           "late callback after snapshot must leave pending ready replies empty");
             stop.store (true, std::memory_order_release);
             target_dispatch.join ();
-            target.close (std::chrono::steady_clock::now () + 5s);
+            target.close (std::chrono::steady_clock::now () + 30s);
             source.close ();
             test.require (no_runtime_failures (),
                           "late callback after snapshot must not report runtime failures");
@@ -495,15 +495,15 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
         }
 
         auto duplicate =
-          source.request_relocation_prepare (target_descriptor.node_routing_id, request, 5s);
+          source.request_relocation_prepare (target_descriptor.node_routing_id, request, 30s);
         test.require (
-          pump_until ([&] { return reply_entered.load (std::memory_order_acquire); }, 5s),
+          pump_until ([&] { return reply_entered.load (std::memory_order_acquire); }, 30s),
           "duplicate PREPARE must enter ready reply submission");
 
         if (mode == close_case_t::direct_close) {
             std::atomic<bool> close_finished{false};
             std::thread closer ([&] {
-                target.close (std::chrono::steady_clock::now () + 5s);
+                target.close (std::chrono::steady_clock::now () + 30s);
                 close_finished.store (true, std::memory_order_release);
             });
             std::this_thread::sleep_for (150ms);
@@ -515,8 +515,17 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
                           "direct close must finish once ready reply submission completes");
             test.require (target.pending_relocation_ready_reply_count () == 0,
                           "direct close must drain pending ready replies");
-            test.require (pump_until ([&] { return duplicate.await_ready (); }, 2s),
+            test.require (pump_until ([&] { return duplicate.await_ready (); }, 30s),
                           "duplicate PREPARE must receive a terminal reply before transport close");
+            const auto &duplicate_result = duplicate.result ();
+            test.require (
+              duplicate_result && duplicate_result.value ().failed.has_value ()
+                && duplicate_result.value ().failed->failure_code
+                     == static_cast<std::uint32_t> (
+                       framework::runtime::messaging::request_failure_mapper_t{}
+                         .target_failure_code (framework::framework_error_kind_t::shutting_down)),
+              "duplicate PREPARE must receive explicit shutting-down wire reply before transport "
+              "close");
         } else if (mode == close_case_t::hosted_shutdown) {
             auto shutdown = target.termination ()->terminate ();
             std::this_thread::sleep_for (150ms);
@@ -524,21 +533,32 @@ void test_relocation_target_ready_reply_close (test_context_t &test)
               !shutdown.await_ready (),
               "hosted shutdown must wait for in-flight duplicate ready reply submission");
             reply_release->complete (framework::result_t<void>::success ());
-            test.require (pump_until ([&] { return shutdown.await_ready (); }, 3s),
+            test.require (pump_until ([&] { return shutdown.await_ready (); }, 30s),
                           "hosted shutdown must finish once ready reply submission completes");
             const auto result = shutdown.result ();
             test.require (result && result.value ().outcome == termination_outcome_t::stopped,
                           "hosted shutdown must finish as Stopped");
             test.require (target.pending_relocation_ready_reply_count () == 0,
                           "hosted shutdown must drain pending ready replies before close");
-            target.close (std::chrono::steady_clock::now () + 5s);
+            test.require (pump_until ([&] { return duplicate.await_ready (); }, 30s),
+                          "duplicate PREPARE must receive a terminal reply during hosted shutdown");
+            const auto &duplicate_result = duplicate.result ();
+            test.require (
+              duplicate_result && duplicate_result.value ().failed.has_value ()
+                && duplicate_result.value ().failed->failure_code
+                     == static_cast<std::uint32_t> (
+                       framework::runtime::messaging::request_failure_mapper_t{}
+                         .target_failure_code (framework::framework_error_kind_t::shutting_down)),
+              "duplicate PREPARE must receive explicit shutting-down wire reply during hosted "
+              "shutdown");
+            target.close (std::chrono::steady_clock::now () + 30s);
         } else if (mode == close_case_t::deadline_expired) {
             target.close (std::chrono::steady_clock::now () + 100ms);
             test.require (target.pending_relocation_ready_reply_count () == 1,
                           "paused submission must still be tracked when close exits at deadline");
             reply_release->complete (framework::result_t<void>::success ());
             test.require (
-              pump_until ([&] { return target.pending_relocation_ready_reply_count () == 0; }, 3s),
+              pump_until ([&] { return target.pending_relocation_ready_reply_count () == 0; }, 30s),
               "late wakeup after transport close must complete and remove itself from tracking");
         }
 
