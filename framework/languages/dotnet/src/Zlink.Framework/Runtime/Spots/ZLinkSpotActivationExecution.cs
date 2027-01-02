@@ -182,6 +182,10 @@ internal abstract partial class ZLinkSpotActivation
         LocalResourceCount
         - BitOperations.PopCount((uint)Volatile.Read(ref _releasedLocalResources));
 
+    internal bool IsNativeSpotReleased =>
+        (Volatile.Read(ref _releasedLocalResources) & (1 << (int)LocalResourceKind.NativeSpot))
+        != 0;
+
     private const int LocalResourceCount = 6;
     private const int AllLocalResourcesMask = (1 << LocalResourceCount) - 1;
 

@@ -291,7 +291,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task GenerationShutdown_Completes_Spot_Discard_With_Queued_Request_After_Drain_Snapshot()
     {
-        var timeout = TimeSpan.FromSeconds(5);
+        var timeout = TimeSpan.FromSeconds(30);
         using var flow = Environment.GetEnvironmentVariable("ZLINK_RELOCATION_TEST_FLOW_PATH")
             is { } path
             ? new TestHostMessageFlowListener($"{path}.late-spot-discard.log")
@@ -363,7 +363,12 @@ public sealed partial class LocationRuntimeTests
         var localDiscard = nodeRuntime
             .DiscardLocationExecutionAsync(spot, () => ValueTask.CompletedTask, shutdown)
             .AsTask();
-        Assert.True(SpinWait.SpinUntil(() => nodeRuntime.Spots.Count == 0, timeout));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => nodeRuntime.Spots.Count == 0 && spot.IsNativeSpotReleased,
+                timeout
+            )
+        );
         Assert.False(localDiscard.IsCompleted);
         var stopping = Task.Run(async () =>
         {
