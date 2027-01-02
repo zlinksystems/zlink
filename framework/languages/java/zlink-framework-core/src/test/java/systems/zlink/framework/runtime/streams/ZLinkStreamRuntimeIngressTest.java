@@ -4719,7 +4719,9 @@ final class ZLinkStreamRuntimeIngressTest {
                             .handleSessionRelocationSeal(
                                     MESH, seal.session().nodeRid(), ref.nodeRid(), seal)
                             .toCompletableFuture();
-            stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(
+                    fixture.reconcileRequested().await(5, TimeUnit.SECONDS),
+                    "seal installation must request peer reconcile before ingress drains");
             assertFalse(pending.isDone(), "command 43 must wait for accepted ingress to drain");
             assertEquals(
                     RoutingId.from("relocation-target"),
@@ -6608,6 +6610,7 @@ final class ZLinkStreamRuntimeIngressTest {
         actors.setMeshName(MESH);
         var requestedPeer = new java.util.concurrent.atomic.AtomicReference<RoutingId>();
         var requestedGeneration = new java.util.concurrent.atomic.AtomicLong();
+        var reconcileRequested = new CountDownLatch(1);
         ZLinkInternalMeshNode ownerNode =
                 (ZLinkInternalMeshNode)
                         Proxy.newProxyInstance(
@@ -6641,6 +6644,7 @@ final class ZLinkStreamRuntimeIngressTest {
                                             case "requestPeerReconcile" -> {
                                                 requestedPeer.set((RoutingId) arguments[0]);
                                                 requestedGeneration.set((Long) arguments[1]);
+                                                reconcileRequested.countDown();
                                                 yield null;
                                             }
                                             case "secureSessionOwnerRoute" ->
@@ -6685,7 +6689,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                 sessions,
                                 replyRetryExecutorFactory)
                         .start();
-        return new ReplacementFixture(runtime, actors, requestedPeer, requestedGeneration);
+        return new ReplacementFixture(
+                runtime, actors, requestedPeer, requestedGeneration, reconcileRequested);
     }
 
     private static ZLinkInternalSpotNode newProbeSpotNode(AtomicInteger actorCreates) {
@@ -6739,7 +6744,8 @@ final class ZLinkStreamRuntimeIngressTest {
             ZLinkStreamRuntime runtime,
             ZLinkActorRuntime actors,
             java.util.concurrent.atomic.AtomicReference<RoutingId> requestedPeer,
-            java.util.concurrent.atomic.AtomicLong requestedGeneration) {}
+            java.util.concurrent.atomic.AtomicLong requestedGeneration,
+            CountDownLatch reconcileRequested) {}
 
     private enum ReplacementMode {
         NONE,
