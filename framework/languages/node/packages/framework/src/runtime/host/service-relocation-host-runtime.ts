@@ -1331,14 +1331,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<boolean> {
     const command = wire.command;
     if (command === replyRelayCommand) {
-      const relay = projectMaintenanceReplyRelay(wire, payload);
-      const node = this.requireMeshNode(meshName);
-      const reservation = node.takeRelocatedTerminalReservation?.(relay.operation);
+      const reservation = takeReplyRelayReservation(record);
+      let relay: ServiceMaintenanceReplyRelay;
       let accepted: {
         readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
         readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
       };
       try {
+        relay = projectMaintenanceReplyRelay(wire, payload);
         accepted = await this.handleReplyRelay(meshName, relay, record.sourceNodeRid, signal);
       } catch (error) {
         reservation?.release();
@@ -10313,4 +10313,14 @@ async function notifySourcePreservedActorJoinFailure(
   } finally {
     actorJoinProfile.releaseClaim?.();
   }
+}
+
+function takeReplyRelayReservation(record: ReceiveRecord) {
+  const taken = record.takeBoundSessionReservation?.();
+  if (taken !== undefined) return taken;
+  const pending = record.serviceIngress?.boundSessionReservation;
+  if (record.serviceIngress !== undefined && pending !== undefined) {
+    record.serviceIngress.boundSessionReservation = undefined;
+  }
+  return pending;
 }

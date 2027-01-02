@@ -334,7 +334,10 @@ function clearDomain(domain: DomainState): void {
 }
 
 function closeRecords(records: readonly ServiceMailboxRecord[]): void {
-  for (const record of records) record.applicationJob?.close();
+  for (const record of records) {
+    record.applicationJob?.close();
+    record.ingress?.boundSessionReservation?.release();
+  }
 }
 
 /**
