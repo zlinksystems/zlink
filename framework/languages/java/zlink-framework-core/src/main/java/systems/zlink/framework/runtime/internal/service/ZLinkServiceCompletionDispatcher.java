@@ -6,7 +6,9 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -15,20 +17,69 @@ import java.util.logging.Logger;
 public final class ZLinkServiceCompletionDispatcher {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkServiceCompletionDispatcher.class.getName());
-    static final ZLinkServiceCompletionDispatcher INSTANCE = new ZLinkServiceCompletionDispatcher();
+    // Matches Core ZLINK_IO_THREADS_DFLT (4), same as C++ available_processor_count.hpp.
+    static final int DEFAULT_CORE_IO_THREAD_COUNT = 4;
+    static final ZLinkServiceCompletionDispatcher INSTANCE =
+            new ZLinkServiceCompletionDispatcher(
+                    defaultWorkerCount(Runtime.getRuntime().availableProcessors()), false);
     private static final ThreadLocal<Boolean> CURRENT_COMPLETION = new ThreadLocal<>();
 
-    // Keep completion turns off the common pool and clear worker thread locals between tasks.
-    private final ForkJoinPool pool =
-            new ForkJoinPool(
-                    Math.max(2, Runtime.getRuntime().availableProcessors()),
-                    owner -> new ForkJoinWorkerThread(null, owner, false) {},
-                    null,
-                    false);
+    // Keep completion turns off the common pool and avoid per-turn ThreadLocal overhead on workers.
+    private final ForkJoinPool pool;
+    private final Logger logger;
 
-    private ZLinkServiceCompletionDispatcher() {}
+    ZLinkServiceCompletionDispatcher(int workerCount, boolean asyncMode) {
+        this(workerCount, asyncMode, null, LOGGER);
+    }
+
+    ZLinkServiceCompletionDispatcher(
+            int workerCount,
+            boolean asyncMode,
+            Thread.UncaughtExceptionHandler uncaughtHandler,
+            Logger logger) {
+        this.logger = logger;
+        this.pool =
+                new ForkJoinPool(
+                        Math.max(2, workerCount),
+                        CompletionWorkerThread::new,
+                        uncaughtHandler,
+                        asyncMode);
+    }
+
+    // Spec 08 §4.5 S1 caps the combined completion + application worker pools at
+    // max(2, availableProcessors - coreIoThreads). Allocate half of that budget (min 2)
+    // to the completion pool, matching C++ available_processor_count.hpp.
+    static int defaultWorkerCount(int availableProcessors) {
+        int budget = Math.max(2, availableProcessors - DEFAULT_CORE_IO_THREAD_COUNT);
+        return Math.max(2, budget / 2);
+    }
+
+    int workerCount() {
+        return pool.getParallelism();
+    }
+
+    void executeRawForTest(Runnable probe) {
+        pool.execute(probe);
+    }
+
+    void initiateShutdown() {
+        pool.shutdown();
+    }
+
+    boolean isShutdown() {
+        return pool.isShutdown();
+    }
+
+    boolean shutdownAndAwait(long timeout, TimeUnit unit) throws InterruptedException {
+        pool.shutdown();
+        return pool.awaitTermination(timeout, unit);
+    }
 
     public static boolean isCurrentCompletion() {
+        Thread current = Thread.currentThread();
+        if (current instanceof CompletionWorkerThread worker) {
+            return worker.inCompletion;
+        }
         return Boolean.TRUE.equals(CURRENT_COMPLETION.get());
     }
 
@@ -37,24 +88,68 @@ public final class ZLinkServiceCompletionDispatcher {
      * set (spec 01 §11), without requiring operation registry or WorkItem registration.
      */
     public static void execute(Runnable task) {
-        INSTANCE.pool.execute(
-                () -> {
-                    Boolean previous = CURRENT_COMPLETION.get();
-                    CURRENT_COMPLETION.set(true);
-                    try {
-                        task.run();
-                    } catch (RuntimeException | Error failure) {
-                        ZLinkTelemetryOwner.log(
-                                null,
-                                LOGGER,
-                                Level.SEVERE,
-                                () -> "service completion dispatch failed",
-                                failure);
-                    } finally {
-                        if (previous == null) CURRENT_COMPLETION.remove();
-                        else CURRENT_COMPLETION.set(previous);
-                    }
-                });
+        INSTANCE.executeTask(task);
+    }
+
+    void executeTask(Runnable task) {
+        pool.execute(new CompletionTask(task, logger));
+    }
+
+    private static void runInCompletion(WorkItem item, Runnable task, Logger logger) {
+        Thread current = Thread.currentThread();
+        if (current instanceof CompletionWorkerThread worker) {
+            boolean previous = worker.inCompletion;
+            worker.inCompletion = true;
+            try {
+                invokeCompletionAction(item, task, logger);
+            } finally {
+                worker.inCompletion = previous;
+            }
+            return;
+        }
+        Boolean previous = CURRENT_COMPLETION.get();
+        CURRENT_COMPLETION.set(true);
+        try {
+            invokeCompletionAction(item, task, logger);
+        } finally {
+            if (previous == null) CURRENT_COMPLETION.remove();
+            else CURRENT_COMPLETION.set(previous);
+        }
+    }
+
+    private static void invokeCompletionAction(WorkItem item, Runnable task, Logger logger) {
+        try {
+            if (item != null) {
+                item.dispatch();
+            } else {
+                task.run();
+            }
+        } catch (RuntimeException | Error failure) {
+            ZLinkTelemetryOwner.log(
+                    null,
+                    logger,
+                    Level.SEVERE,
+                    () -> "service completion dispatch failed",
+                    failure);
+        } finally {
+            if (item != null) {
+                releaseRegistration(item);
+            }
+        }
+    }
+
+    private static void forwardUncaughtException(Throwable uncaught) {
+        Thread current = Thread.currentThread();
+        Thread.UncaughtExceptionHandler handler = null;
+        if (current instanceof ForkJoinWorkerThread worker) {
+            handler = worker.getPool().getUncaughtExceptionHandler();
+        }
+        if (handler == null) {
+            handler = current.getUncaughtExceptionHandler();
+        }
+        if (handler != null) {
+            handler.uncaughtException(current, uncaught);
+        }
     }
 
     /** Reuses an existing completion turn; other sources start an independent pool turn. */
@@ -135,6 +230,42 @@ public final class ZLinkServiceCompletionDispatcher {
         }
     }
 
+    private static final class CompletionWorkerThread extends ForkJoinWorkerThread {
+        boolean inCompletion;
+
+        private CompletionWorkerThread(ForkJoinPool pool) {
+            super(null, pool, false);
+        }
+    }
+
+    private static final class CompletionTask extends ForkJoinTask<Void> {
+        private final Runnable task;
+        private final Logger logger;
+
+        private CompletionTask(Runnable task, Logger logger) {
+            this.task = task;
+            this.logger = logger;
+        }
+
+        @Override
+        public Void getRawResult() {
+            return null;
+        }
+
+        @Override
+        protected void setRawResult(Void value) {}
+
+        @Override
+        protected boolean exec() {
+            try {
+                runInCompletion(null, task, logger);
+            } catch (Throwable uncaught) {
+                forwardUncaughtException(uncaught);
+            }
+            return true;
+        }
+    }
+
     abstract static class WorkItem implements Runnable {
         private WorkItem dispatchNext;
         private volatile boolean registered;
@@ -149,25 +280,7 @@ public final class ZLinkServiceCompletionDispatcher {
 
         @Override
         public final void run() {
-            Boolean previous = CURRENT_COMPLETION.get();
-            CURRENT_COMPLETION.set(true);
-            try {
-                try {
-                    dispatch();
-                } catch (RuntimeException | Error failure) {
-                    ZLinkTelemetryOwner.log(
-                            null,
-                            LOGGER,
-                            Level.SEVERE,
-                            () -> "service completion dispatch failed",
-                            failure);
-                } finally {
-                    releaseRegistration(this);
-                }
-            } finally {
-                if (previous == null) CURRENT_COMPLETION.remove();
-                else CURRENT_COMPLETION.set(previous);
-            }
+            runInCompletion(this, null, LOGGER);
         }
 
         abstract void dispatch();
