@@ -1079,7 +1079,13 @@ std::shared_ptr<runtime::host::spot_t> detail::spot_node_runtime_t::attach_nativ
         result.instance_spot = state->is_instance_spot ();
         result.handlers = state->handlers;
         result.native = state->native_spot.lock ();
-        if (!result.native) {
+        if (state->has_reserved_native) {
+            const auto current = owner->native_spots_by_id.find (result.rid);
+            if (!result.native || current == owner->native_spots_by_id.end ()
+                || current->second != result.native)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "User Spot reservation ended before attachment");
+        } else if (!result.native) {
             const auto found = owner->native_spots_by_id.find (result.rid);
             if (found != owner->native_spots_by_id.end ())
                 result.native = found->second;

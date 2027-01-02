@@ -2669,10 +2669,18 @@ TEST (ActorMaintenanceJoinSettlementContracts, ReservedSpotCreationContinuesAfte
     const auto source_state = spot_state_of (source);
     ASSERT_NE (source_state, nullptr);
     fw::detail::spot_node_runtime_t source_spots (source_state);
-    source_state->lane
-      .run (
-        [&] { source_state->relocation_admission_sealed.store (true, std::memory_order_release); })
-      .get ();
+    const auto reservation =
+      source_state->lane
+        .run ([&] {
+            const auto number = source_state->next_pending_spot_creation_reservation++;
+            source_state->pending_spot_creations_by_id.emplace (
+              "reserved-spot",
+              fw::detail::spot_node_builder_state_t::pending_spot_creation_t{
+                room_type, std::make_shared<fw::task_completion_source_t<void>> (), number, 1});
+            source_state->relocation_admission_sealed.store (true, std::memory_order_release);
+            return number;
+        })
+        .get ();
 
     struct unseal_t
     {
@@ -2697,8 +2705,11 @@ TEST (ActorMaintenanceJoinSettlementContracts, ReservedSpotCreationContinuesAfte
     // Pre-reserved create_spot_context continues despite sealed admission.
     auto reserved = fw::detail::spot_node_runtime_test_access_t::create_spot_context (
                       source_spots, room_type, fw::spot_id_t ("reserved-spot"), zlink::message_t{},
-                      1, {}, {}, 1, {}, nullptr, {}, true)
+                      1, {}, {}, 1, {}, nullptr, {}, {reservation})
                       .result ();
+    source_state->lane
+      .run ([&] { source_state->pending_spot_creations_by_id.erase ("reserved-spot"); })
+      .get ();
     ASSERT_TRUE (reserved) << (reserved.error () ? reserved.error ()->what () : "");
 }
 

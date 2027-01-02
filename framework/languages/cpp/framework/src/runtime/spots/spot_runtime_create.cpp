@@ -188,7 +188,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::function<task_t<void> (bool)> *preparation_terminal,
   std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
   std::string content_type,
-  std::uint64_t admission_reserved)
+  spot_creation_reservation_t reservation)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -200,6 +200,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         runtime::location_lifecycle_t *location_lifecycle = nullptr;
         std::shared_ptr<monitoring_runtime_state_t> monitoring;
         std::optional<spot_location_t> location;
+        // Keep the original handle alive through discard even after the ID is rebound.
+        std::shared_ptr<service::spot_t> reserved_native;
         bool entry_spot = false;
     };
     auto plan = co_await _state->lane.run_task ([&] {
@@ -211,7 +213,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
           _state->snapshot.entry_spot_name && *_state->snapshot.entry_spot_name == spot_name;
         /* Host relocation §15: reject new Spot creation while Relocating,
          * Relocated, or Draining. Already-reserved creations continue. */
-        if (!admission_reserved && !preparation_terminal && !inherited_operation
+        if (!reservation.number && !preparation_terminal && !inherited_operation
             && !staged_restore) {
             if (const auto rejected = _state->host_relocation_admission_rejection ()) {
                 throw framework_exception_t (
@@ -263,12 +265,22 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         }
         context_state->lifecycle = result.lifecycle;
         configure_spot_execution (context_state, result.worker_executor, retained_queue);
-        if (admission_reserved) {
+        if (reservation.number) {
             const auto pending = _state->pending_spot_creations_by_id.find (id_value);
             if (pending == _state->pending_spot_creations_by_id.end ()
-                || pending->second.reservation != admission_reserved)
+                || pending->second.reservation != reservation.number)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Spot creation was superseded");
+            if (preparation_terminal && !instance_spot && !entry_spot && !staged_restore) {
+                const auto binding = _state->native_spots_by_id.find (id_value);
+                if (binding == _state->native_spots_by_id.end ()
+                    || binding->second->status ().generation != object_generation)
+                    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                 "User Spot reservation changed");
+                result.reserved_native = binding->second;
+                context_state->native_spot = result.reserved_native;
+                context_state->has_reserved_native = true;
+            }
             pending->second.context = context_state;
         }
         return result;
@@ -281,7 +293,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
       plan.entry_spot || staged_restore
         ? std::shared_ptr<void>{}
         : _state->activation_admission->enter_scoped (
-            activation_admission_t::spot_key (std::string (spot_id)));
+            activation_admission_t::spot_key (std::string (spot_id)),
+            plan.reserved_native ? reservation.number : 0);
 
     context_state->last_application_work_completed_ns.store (
       std::chrono::duration_cast<std::chrono::nanoseconds> (
@@ -436,10 +449,10 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                     && context_state->serial_queue->execution_status ()
                          == runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
                     return false;
-                if (admission_reserved && !staged_restore) {
+                if (reservation.number && !staged_restore) {
                     const auto pending = _state->pending_spot_creations_by_id.find (id_value);
                     if (pending == _state->pending_spot_creations_by_id.end ()
-                        || pending->second.reservation != admission_reserved
+                        || pending->second.reservation != reservation.number
                         || pending->second.context.lock () != context_state)
                         return false;
                 }
@@ -741,7 +754,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
-          std::move (content_type), admission.reservation);
+          std::move (content_type), spot_creation_reservation_t{admission.reservation});
     }
     catch (...) {
         failure = std::current_exception ();

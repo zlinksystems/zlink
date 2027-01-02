@@ -69,6 +69,7 @@ struct creation_gate_t
 
     std::mutex mutex;
     std::function<void ()> on_enter;
+    std::atomic<bool> hold_factory{false};
     std::atomic<bool> hold_next{false};
     std::atomic<int> instances{0};
     fw::task_completion_source_t<void> entered;
@@ -479,7 +480,10 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
               room_type,
               [gate = gate] (fw::spot_context_t context) {
                   gate->node = fw::detail::spot_context_access_t::state (context)->node;
-                  return std::make_shared<chamber_t> (std::move (context), gate);
+                  auto room = std::make_shared<chamber_t> (std::move (context), gate);
+                  if (gate->hold_factory.exchange (false))
+                      (void) gate->enter ().result ();
+                  return room;
               },
               [] (auto &factory) { factory.disable_relocation (); });
             if (!room_only) {
@@ -1352,7 +1356,9 @@ TEST_P (LocationOutageDuringCreation, UserSpotReservationReplacement)
     ASSERT_TRUE (node);
     auto waiter = fw::detail::spot_node_runtime_t (node).get_or_create_spot_async (
       room_type, fw::spot_id_t (created_room), zlink::message_t{}, reserved->object_generation);
-    EXPECT_FALSE (waiter.result_for (100ms).has_value ());
+    // Admission runs on this lane before the barrier. The old operation is still held.
+    node->lane.run ([] {}).get ();
+    EXPECT_FALSE (waiter.await_ready ());
     EXPECT_EQ (1, gate->instances.load ());
     const auto first = pending.get ();
     EXPECT_FALSE (first.succeeded) << first.message;
@@ -1363,6 +1369,111 @@ TEST_P (LocationOutageDuringCreation, UserSpotReservationReplacement)
     const auto previous = waiter.result_for (wait_budget);
     ASSERT_TRUE (previous);
     EXPECT_FALSE (*previous);
+    EXPECT_EQ (2, gate->instances.load ());
+    gate->release ();
+    const auto retired = gate->retired.task ().result_for (wait_budget);
+    ASSERT_TRUE (retired && *retired);
+    const auto current = read (key);
+    ASSERT_TRUE (current);
+    EXPECT_EQ (fw::placement_allocation_state_t::active, current->allocation.state);
+    const auto probe = ask (caller (), object);
+    ASSERT_TRUE (probe);
+    EXPECT_EQ (2, probe.value ().value);
+}
+
+TEST (UserSpotReservationCapacity, EachAttemptReleasesOnlyItsOwnSlot)
+{
+    auto admission = std::make_shared<fw::detail::activation_admission_t> ();
+    admission->set_limit (2);
+    const auto key = fw::detail::activation_admission_t::spot_key (created_room);
+    auto first = admission->enter_scoped (key, 1);
+    auto second = admission->enter_scoped (key, 2);
+    EXPECT_EQ (2u, admission->active ());
+    first.reset ();
+    EXPECT_TRUE (admission->holds (key));
+    EXPECT_EQ (1u, admission->active ());
+    EXPECT_TRUE (admission->try_enter ("other"));
+    EXPECT_FALSE (admission->try_enter ("over-limit"));
+    second.reset ();
+    EXPECT_FALSE (admission->holds (key));
+    admission->leave ("other");
+    EXPECT_EQ (0u, admission->active ());
+}
+
+TEST_P (LocationOutageDuringCreation, UserSpotReservationCapacity)
+{
+    const auto [object, remote] = GetParam ();
+    if (object != object_t::user_spot || remote)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    const auto key = key_of (object);
+    gate->on_enter = [this, key] { store->watch (key, false); };
+    gate->hold_next = true;
+    auto pending = std::async (
+      std::launch::async, [this, object = object] { return create (caller (), object, 1500ms); });
+    // The callback ends before the future waits for the creation in its destructor.
+    struct release_gate_t
+    {
+        creation_gate_t &gate;
+        ~release_gate_t () { gate.release (); }
+    } release_gate{*gate};
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto reserved = read (key);
+    ASSERT_TRUE (reserved);
+    ASSERT_EQ (fw::placement_allocation_state_t::reserved, reserved->allocation.state);
+
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    const auto admission = node->activation_admission;
+    admission->set_limit (1);
+    const auto first = pending.get ();
+    EXPECT_FALSE (first.succeeded) << first.message;
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, first.error);
+    ASSERT_TRUE (renew_until_removed (key));
+    const auto retry = create (caller (), object, 2500ms);
+    EXPECT_FALSE (retry.succeeded);
+    EXPECT_EQ (1, gate->instances.load ());
+    EXPECT_EQ (1u, admission->active ());
+    node->lane
+      .run ([&] {
+          EXPECT_FALSE (node->pending_spot_creations_by_id.contains (created_room));
+          EXPECT_FALSE (node->native_spots_by_id.contains (created_room));
+      })
+      .get ();
+    gate->release ();
+}
+
+TEST_P (LocationOutageDuringCreation, UserSpotLateFactory)
+{
+    const auto [object, remote] = GetParam ();
+    if (object != object_t::user_spot || remote)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    const auto key = key_of (object);
+    gate->on_enter = [this, key] { store->watch (key, false); };
+    gate->hold_factory = true;
+    gate->hold_next = true;
+    auto pending = std::async (
+      std::launch::async, [this, object = object] { return create (caller (), object, 1500ms); });
+    // The callback ends before the future waits for the creation in its destructor.
+    struct release_gate_t
+    {
+        creation_gate_t &gate;
+        ~release_gate_t () { gate.release (); }
+    } release_gate{*gate};
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto reserved = read (key);
+    ASSERT_TRUE (reserved);
+    ASSERT_EQ (fw::placement_allocation_state_t::reserved, reserved->allocation.state);
+
+    const auto first = pending.get ();
+    EXPECT_FALSE (first.succeeded) << first.message;
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, first.error);
+    ASSERT_TRUE (renew_until_removed (key));
+    const auto retry = create (caller (), object, 2500ms);
+    EXPECT_TRUE (retry.succeeded && retry.created) << retry.message;
     EXPECT_EQ (2, gate->instances.load ());
     gate->release ();
     const auto retired = gate->retired.task ().result_for (wait_budget);

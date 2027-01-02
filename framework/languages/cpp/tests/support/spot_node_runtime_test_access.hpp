@@ -80,13 +80,12 @@ struct spot_node_runtime_test_access_t
                          std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
                          std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
                          std::shared_ptr<spot_serial_executor_t::preparation_t> inherited = {},
-                         bool admission_reserved = false)
+                         spot_node_runtime_t::spot_creation_reservation_t reservation = {})
     {
         return node.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), std::move (staged_restore), authority_owner_generation,
-          std::move (retained_queue), preparation_terminal, std::move (inherited), {},
-          admission_reserved);
+          std::move (retained_queue), preparation_terminal, std::move (inherited), {}, reservation);
     }
 };
 } // namespace zlink::framework::detail
