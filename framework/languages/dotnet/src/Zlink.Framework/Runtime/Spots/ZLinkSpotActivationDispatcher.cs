@@ -587,6 +587,7 @@ internal sealed class ZLinkSpotActivationDispatcher
 
     internal void RejectApplicationRouteForFailure(
         ZLinkBackendRouteReceived received,
+        ZLinkSpotId targetSpotId,
         string channelName,
         Exception error,
         bool validateFlow
@@ -623,7 +624,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                             : ZLinkDispatchErrorAction.Drop,
                         header.MessageName,
                         channelName,
-                        SpotId: received.SpotId,
+                        SpotId: targetSpotId.Value,
                         CorrelationId: header.CorrelationId,
                         Exception: error
                     )

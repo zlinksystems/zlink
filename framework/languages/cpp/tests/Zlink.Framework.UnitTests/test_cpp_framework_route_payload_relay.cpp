@@ -63,11 +63,109 @@ namespace
 using test::count_dropped_pushes;
 using test::observe_bound_session_push;
 
+TEST (RoutePayloadOwnership, RemoteUnreliableChannelsProgressIndependently)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "channel-actor", 1, {});
+    auto gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
+    auto entered = std::make_shared<std::promise<void>> ();
+    auto channel_gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
+    auto calls = std::make_shared<std::atomic_size_t> (0);
+    gateway.on_bound_session_send (
+      [gate, channel_gate, entered,
+       calls] (const actor_ref_t &, const detail::actor_bound_session_route_t &,
+               const detail::stream_header_t &, const zlink::message_t &body,
+               std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
+          if (!channel) {
+              entered->set_value ();
+              co_return co_await gate->task ();
+          }
+          if (*channel == 3) {
+              const auto index = calls->fetch_add (1);
+              EXPECT_EQ (body.to_string (), index == 0 ? "41" : "42");
+              if (index == 0)
+                  co_return co_await channel_gate->task ();
+          }
+          co_return result_t<void>::success ();
+      });
+    ASSERT_TRUE (
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
+                                          zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
+    auto session = gateway.actor_context (actor).bound_session ();
+    test::scope_exit_t release ([&] {
+        channel_gate->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+        gate->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+    });
+    auto held = session.send (40).async ();
+    ASSERT_EQ (entered->get_future ().wait_for (std::chrono::seconds (5)),
+               std::future_status::ready);
+    auto first = session.send (41).unreliable (3).async ();
+    auto last = session.send (42).unreliable (3).async ();
+    auto other = session.send (43).unreliable (4).async ();
+    const auto independent = other.result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (independent);
+    EXPECT_TRUE (*independent);
+    EXPECT_FALSE (last.await_ready ());
+    channel_gate->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+    for (auto *push : {&first, &last}) {
+        auto result = push->result_for (std::chrono::seconds (5));
+        ASSERT_TRUE (result);
+        EXPECT_TRUE (*result);
+    }
+    EXPECT_EQ (calls->load (), 2u);
+    EXPECT_FALSE (held.await_ready ());
+    gate->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+    EXPECT_TRUE (held.result ());
+}
+
+TEST (RoutePayloadOwnership, LocalUnreliablePushBypassesReservedReply)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("channels").bind ("tcp://127.0.0.1:0");
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("channels");
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "channel-actor", 1, {});
+    std::vector<std::string> values;
+    streams.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &header, const zlink::message_t &body) {
+          if (header.unreliable)
+              values.push_back (body.to_string ());
+          return task_t<void> (result_t<void>::success ());
+      });
+    gateway.bind_session_stream ("channel-actor", stream, stream_codec_t::json,
+                                 stream.session_id (), 1, actor, 1);
+    const auto rid = zlink::routing_id_t::from ("local-session");
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("actor-node"), {}, rid, 1, 1, 1, 11));
+    auto barrier = gateway.reserve_bound_session_reply ("channel-actor", 1, rid, 11);
+    ASSERT_TRUE (barrier && barrier ());
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto held = session.send (40).async ();
+    EXPECT_FALSE (held.await_ready ());
+    for (int value : {41, 42}) {
+        auto push = session.send (value).unreliable (3).async ();
+        ASSERT_TRUE (push.await_ready ());
+        EXPECT_TRUE (push.result ());
+    }
+    EXPECT_EQ (values, (std::vector<std::string>{"41", "42"}));
+    EXPECT_FALSE (held.await_ready ());
+    barrier = {};
+    EXPECT_TRUE (held.result ());
+}
+
 enum class binding_loss_t
 {
     unbind,
     replace,
-    retire
+    retire,
+    destroy
 };
 
 void expect_queued_push_unavailable (binding_loss_t loss)
@@ -92,7 +190,7 @@ void expect_queued_push_unavailable (binding_loss_t loss)
                       const detail::stream_header_t &, const zlink::message_t &,
                       std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
           const auto index = sender_calls->fetch_add (1);
-          if (channel)
+          if (channel && index != 0)
               ++*unreliable_frames;
           if (index == 0) {
               held_entered->store (true);
@@ -103,10 +201,16 @@ void expect_queued_push_unavailable (binding_loss_t loss)
       });
     ASSERT_TRUE (gateway.record_bound_session_route (actor, owner, {}, session_rid, 1, 1, 1, 1));
 
+    if (loss == binding_loss_t::destroy) {
+        gateway.on_bound_session_unbound (
+          [] (actor_ref_t, detail::actor_bound_session_route_t) -> task_t<bool> {
+              co_return true;
+          });
+    }
     auto session = gateway.actor_context (actor).bound_session ();
     test::scope_exit_t release_gate (
       [&] { gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())); });
-    auto held = session.send (std::string ("held")).async ();
+    auto held = session.send (std::string ("held")).unreliable (3).async ();
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     while (!held_entered->load () && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
@@ -117,6 +221,9 @@ void expect_queued_push_unavailable (binding_loss_t loss)
     EXPECT_EQ (sender_calls->load (), 1u);
 
     switch (loss) {
+        case binding_loss_t::destroy:
+            ASSERT_TRUE (gateway.destroy_actor (actor));
+            break;
         case binding_loss_t::unbind:
             gateway.unbind_session_stream (std::string (actor.actor_id ().value ()));
             break;
@@ -129,14 +236,18 @@ void expect_queued_push_unavailable (binding_loss_t loss)
             break;
     }
     if (loss != binding_loss_t::replace) {
-        SCOPED_TRACE (loss == binding_loss_t::unbind ? "fresh push after unbind"
-                                                     : "fresh push after peer retire");
+        SCOPED_TRACE ("fresh push after binding loss");
         EXPECT_EQ (session.send (42).async ().result ().error_kind (),
                    framework_error_kind_t::invalid_operation);
         EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
                    framework_error_kind_t::invalid_operation);
     }
-    EXPECT_TRUE (submission.await_ready ()) << "queued push remains pending after binding loss";
+    // Destroy with Unbound drains admitted pushes. The owner sink rechecks
+    // the route after the first push completes and rejects the retired binding.
+    if (loss == binding_loss_t::destroy)
+        EXPECT_FALSE (submission.await_ready ());
+    else
+        EXPECT_TRUE (submission.await_ready ()) << "queued push remains pending after binding loss";
     EXPECT_TRUE (gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())));
 
     EXPECT_TRUE (held.result ());
@@ -150,6 +261,11 @@ void expect_queued_push_unavailable (binding_loss_t loss)
 }
 
 } // namespace
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtDestroyIsUnavailable)
+{
+    expect_queued_push_unavailable (binding_loss_t::destroy);
+}
 
 TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtUnbindIsUnavailable)
 {
@@ -217,7 +333,12 @@ void expect_held_stream_push (held_stream_action_t action)
           actor, owner, {}, zlink::routing_id_t::from ("old-route"), 1, 1, 1, 11));
     }
     auto held = std::async (std::launch::async, [&] {
-        return gateway.actor_context (actor).bound_session ().send (42).async ().result ();
+        return gateway.actor_context (actor)
+          .bound_session ()
+          .send (42)
+          .unreliable (3)
+          .async ()
+          .result ();
     });
     bool writer_released = false;
     test::scope_exit_t unblock_writer ([&] {
@@ -728,8 +849,8 @@ TEST (RoutePayloadOwnership, InlineBoundSessionCompletionDoesNotReenterFifo)
     gateway.bind_session_stream ("inline-fifo-actor", stream, stream_codec_t::raw,
                                  stream.session_id (), 1, actor, 1);
     auto session = gateway.actor_context (actor).bound_session ();
-    auto held =
-      std::async (std::launch::async, [&] { return session.send (1).async ().result (); });
+    auto held = std::async (std::launch::async,
+                            [&] { return session.send (1).unreliable (3).async ().result (); });
     bool released = false;
     test::scope_exit_t unblock ([&] {
         if (!released)
@@ -860,7 +981,7 @@ void expect_core_close_push (bool expired, framework_error_kind_t kind)
     auto release_writer = release.get_future ();
     streams.attach_transport_writer (
       stream, [&] (const detail::stream_header_t &header, const zlink::message_t &) {
-          if (header.kind () == detail::stream_message_kind_t::send && !header.unreliable) {
+          if (header.unreliable) {
               entered.set_value ();
               release_writer.wait ();
           }
@@ -870,8 +991,8 @@ void expect_core_close_push (bool expired, framework_error_kind_t kind)
                                                          "player", "core-close-actor", 1, {});
     ASSERT_TRUE (manager.bind (actor).async ().result ());
     auto session = gateway.actor_context (actor).bound_session ();
-    auto held =
-      std::async (std::launch::async, [&] { return session.send (42).async ().result (); });
+    auto held = std::async (std::launch::async,
+                            [&] { return session.send (42).unreliable (3).async ().result (); });
     test::scope_exit_t unblock_writer ([&] { release.set_value (); });
     ASSERT_EQ (entered.get_future ().wait_for (std::chrono::seconds (5)),
                std::future_status::ready);

@@ -698,6 +698,7 @@ internal abstract partial class ZLinkSpotActivation
         {
             _dispatcher.RejectApplicationRouteForFailure(
                 received,
+                RuntimeSpotId,
                 ChannelName,
                 ZLinkRequestSourceFenceResolver.Unavailable(sourceNodeRid),
                 _runtime.Flow.CaptureEnabled
@@ -2023,6 +2024,7 @@ internal abstract partial class ZLinkSpotActivation
                 error =>
                     _dispatcher.RejectApplicationRouteForFailure(
                         received,
+                        RuntimeSpotId,
                         ChannelName,
                         error,
                         _runtime.Flow.CaptureEnabled
@@ -2110,6 +2112,7 @@ internal abstract partial class ZLinkSpotActivation
             else
                 _dispatcher.RejectApplicationRouteForFailure(
                     received,
+                    RuntimeSpotId,
                     ChannelName,
                     ZLinkRequestFailureMapper.CreateTimedOutRequestException("Spot request"),
                     _runtime.Flow.CaptureEnabled
