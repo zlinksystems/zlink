@@ -117,7 +117,7 @@ internal sealed class ZLinkPreAdmissionCancellation : IDisposable
             && !callerCanceled
             && Volatile.Read(ref _backpressured) == 0
             && Volatile.Read(ref _admitted) is null
-            && _source.TryReset()
+            && !_source.IsCancellationRequested
         )
         {
             if (_threadLocalSpare is null)

@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -191,7 +192,7 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
             )
             .AsTask();
 
-        await Task.Delay(50);
+        await WaitUntilAsync(() => node.PendingOperationCount == 1);
         Assert.False(
             requestTask.IsCompleted,
             "Expected RequestToNodeDirectAsync to wait on Backpressured admission."
@@ -207,7 +208,7 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
             $"Unexpected failure: {error}"
         );
 
-        var received = await ResumeAndDrainAsync(target, marker);
+        var received = await ResumeAndVerifyPresentBeforeSentinelAsync(source, target, rid, marker);
         Assert.False(
             received,
             "Expired backpressured RouteMesh durable request was transmitted after pipe became writable."
@@ -231,16 +232,19 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
 
         const string marker = "ZL418-EXPIRED-SITE2B-MARKER";
         using var payload = Message.From(marker);
+        SubmitResult? observedResult = null;
+        var op = new RecordingRequestSubmitOperation(
+            source.Request(rid).Message(payload).Timeout(TimeSpan.FromSeconds(5)),
+            _ => { },
+            submission => observedResult = submission.Result
+        );
         var requestTask = ZLinkRequestSubmissionOutcome.SubmitAndAwaitReplyAsync(
-            source.Request(rid).Message(payload).Timeout(TimeSpan.FromMilliseconds(50)),
+            op,
             TimeSpan.FromMilliseconds(50),
             CancellationToken.None,
             deadlines: deadlines
         );
-        var deadlineWait = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
-        while (deadlines.RegistrationCount == 0 && Stopwatch.GetTimestamp() < deadlineWait)
-            await Task.Delay(1);
-        await Task.Delay(25);
+        await WaitUntilAsync(() => observedResult == SubmitResult.Backpressured);
         time.Advance(TimeSpan.FromMilliseconds(50));
 
         var error = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
@@ -248,7 +252,7 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
         );
         Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, error.Result);
 
-        var received = await ResumeAndDrainAsync(target, marker);
+        var received = await ResumeAndVerifyPresentBeforeSentinelAsync(source, target, rid, marker);
         Assert.False(
             received,
             "Expired backpressured SubmitIndexedAsync request was transmitted after pipe became writable."
@@ -310,7 +314,6 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
             )
             .AsTask();
 
-        await Task.Delay(25);
         Assert.False(
             submitTask.IsCompleted,
             "Expected SubmitActorPacketAsync to wait on Backpressured admission."
@@ -322,7 +325,7 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
             submitTask.WaitAsync(TimeSpan.FromSeconds(2))
         );
 
-        var received = await ResumeAndDrainAsync(target, marker);
+        var received = await ResumeAndVerifyPresentBeforeSentinelAsync(source, target, rid, marker);
         Assert.False(
             received,
             "Canceled backpressured bound-session Actor request was transmitted after pipe became writable."
@@ -517,6 +520,262 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
         Assert.Equal(0, Volatile.Read(ref delivered));
     }
 
+    [Fact]
+    public async Task Site4_PrepareCanonicalRelocationAsync_ExpiredWhileBackpressured_WithdrawsPrepareAndSendsNoChunks()
+    {
+        var time = new ControlledTimeProvider();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = context.CreateRouterSocket();
+        await using var target = context.CreateRouterSocket();
+        var peers = new Dictionary<RoutingId, ZLinkMeshPeer>();
+        var rid = RoutingId.From("zl418-site4-target");
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            "zl418-site4",
+            deadlineTimeProvider: time,
+            directRequestSocket: source,
+            peersByRid: peers
+        );
+        var endpoint = $"inproc://zl418-site4-{Guid.NewGuid():N}";
+        using var completions = await ConnectAndSaturateRouterPipeAsync(
+            source,
+            target,
+            rid,
+            endpoint,
+            node,
+            peers
+        );
+
+        var payload = ZLinkRelocationTransferPayload.Create(
+            new ZLinkRelocationEnvelope(
+                Guid.NewGuid(),
+                1,
+                new byte[32],
+                [
+                    new ZLinkRelocationParticipantEnvelope(
+                        new ZLinkAuthorityKey("actor:mesh:actor"),
+                        ZLinkPlacementObjectKind.Actor,
+                        1,
+                        1,
+                        Encoding.UTF8.GetBytes("ZL418-RELOC-CHUNK"),
+                        [],
+                        []
+                    ),
+                ]
+            ),
+            1024
+        );
+        var sourceRid = RoutingId.From("zl418-site4-source");
+        node.SetRoutingId(sourceRid);
+        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(1, 4180),
+            1,
+            new("source-owner", 1, sourceRid, 1, "v-source"),
+            new(rid, 1, "target-owner", 1),
+            ZLinkRelocationRole.Source,
+            new(1, string.Empty, "actor", 1, 1),
+            sourceRid,
+            1,
+            (ulong)payload.TotalLength,
+            (uint)payload.ChunkCount,
+            payload.ChecksumCrc32c,
+            1,
+            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+        );
+
+        var requestTask = node.PrepareCanonicalRelocationAsync(
+                rid,
+                prepare,
+                payload,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None
+            )
+            .AsTask();
+
+        await WaitUntilAsync(() => node.PendingOperationCount == 1);
+        Assert.False(
+            requestTask.IsCompleted,
+            "Expected PrepareCanonicalRelocationAsync to wait on Backpressured admission."
+        );
+
+        time.Advance(TimeSpan.FromSeconds(5));
+        await node.ExpireOperationsAsync();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            requestTask.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+
+        var receivedAnyBeforeSentinel = await ResumeAndVerifyAnyUnexpectedBeforeSentinelAsync(
+            source,
+            target,
+            rid
+        );
+        Assert.False(
+            receivedAnyBeforeSentinel,
+            "Expired backpressured relocation prepare or state chunks were transmitted after pipe became writable."
+        );
+    }
+
+    [Fact]
+    public async Task Site4_PrepareCanonicalRelocationAsync_ExpiredAfterAdmission_KeepsLateReplyCleanupUnchanged()
+    {
+        var time = new ControlledTimeProvider();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = context.CreateRouterSocket();
+        await using var target = context.CreateRouterSocket();
+        var peers = new Dictionary<RoutingId, ZLinkMeshPeer>();
+        var rid = RoutingId.From("zl418-site4-post-target");
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            "zl418-site4-post",
+            deadlineTimeProvider: time,
+            directRequestSocket: source,
+            peersByRid: peers
+        );
+        var endpoint = $"inproc://zl418-site4-post-{Guid.NewGuid():N}";
+        using var completions = await ConnectRouterPipeReadyAsync(
+            source,
+            target,
+            rid,
+            endpoint,
+            node,
+            peers
+        );
+
+        var payload = ZLinkRelocationTransferPayload.Create(
+            new ZLinkRelocationEnvelope(
+                Guid.NewGuid(),
+                1,
+                new byte[32],
+                [
+                    new ZLinkRelocationParticipantEnvelope(
+                        new ZLinkAuthorityKey("actor:mesh:actor"),
+                        ZLinkPlacementObjectKind.Actor,
+                        1,
+                        1,
+                        Encoding.UTF8.GetBytes("ZL418-RELOC-CHUNK"),
+                        [],
+                        []
+                    ),
+                ]
+            ),
+            1024
+        );
+        var sourceRid = RoutingId.From("zl418-site4-post-source");
+        node.SetRoutingId(sourceRid);
+        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(1, 4181),
+            1,
+            new("source-owner", 1, sourceRid, 1, "v-source"),
+            new(rid, 1, "target-owner", 1),
+            ZLinkRelocationRole.Source,
+            new(1, string.Empty, "actor", 1, 1),
+            sourceRid,
+            1,
+            (ulong)payload.TotalLength,
+            (uint)payload.ChunkCount,
+            payload.ChecksumCrc32c,
+            1,
+            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+        );
+
+        var requestTask = node.PrepareCanonicalRelocationAsync(
+                rid,
+                prepare,
+                payload,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None
+            )
+            .AsTask();
+
+        // Prepare request and its state chunk are admitted and received on target.
+        using var prepareReceived = await ReceiveOneAsync(target);
+        using var chunkReceived = await ReceiveOneAsync(target);
+
+        time.Advance(TimeSpan.FromSeconds(5));
+        await node.ExpireOperationsAsync();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            requestTask.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+
+        // Late reply arrives after expiry; ObserveNativeDeadlineReplyAsync disposes it cleanly.
+        using var lateReply = Message.From("late-relocation-reply");
+        prepareReceived.Reply().Message(lateReply).Submit();
+        await Task.Delay(50);
+    }
+
+    [Fact]
+    public async Task RecycledPreAdmissionCancellation_PriorOperationCompletion_DoesNotCancelSubsequentBackpressuredRequest()
+    {
+        // 1. PendingOperation: immediate SubmitResult.Ok returns preAdmission to pool without attaching.
+        var opA = new ZLinkManagedMeshNode.PendingOperation(
+            new MeshOperationId(1, 9001),
+            MeshOperationKind.NodeRequest,
+            default
+        );
+        var first = ZLinkPreAdmissionCancellation.Rent(CancellationToken.None);
+        first.Complete();
+
+        var second = ZLinkPreAdmissionCancellation.Rent(CancellationToken.None);
+        Assert.Same(first, second);
+        var pendingAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        second.ObserveAdmission(pendingAdmission.Task);
+        try
+        {
+            opA.Complete();
+            Assert.False(
+                second.Token.IsCancellationRequested,
+                "Completing an immediately-admitted PendingOperation must never cancel a recycled ZLinkPreAdmissionCancellation."
+            );
+        }
+        finally
+        {
+            second.Dispose();
+        }
+
+        // 2. ZLinkRequestDeadlineIndex.Entry: immediate SubmitResult.Ok returns preAdmission to pool
+        // without attaching to _backpressuredCancellation, so failing Entry A cannot cancel Request B.
+        var time = new ControlledTimeProvider();
+        await using var lane = new ZLinkStateLane();
+        await using var deadlines = new ZLinkRequestDeadlineIndex(lane, time);
+        var entryA = new ZLinkRequestDeadlineIndex.Entry(deadlines, TimeSpan.FromSeconds(5));
+        entryA.PublishTerminalAuthority();
+
+        var third = ZLinkPreAdmissionCancellation.Rent(CancellationToken.None);
+        entryA.AttachPreAdmission(third, backpressured: false);
+        entryA.ReleasePreAdmission();
+
+        var fourth = ZLinkPreAdmissionCancellation.Rent(CancellationToken.None);
+        Assert.Same(third, fourth);
+        fourth.ObserveAdmission(pendingAdmission.Task);
+        try
+        {
+            entryA.Fail(new ZlinkRequestException(ZlinkRequestException.ErrorCode.TimedOut));
+            Assert.False(
+                fourth.Token.IsCancellationRequested,
+                "Failing an immediately-admitted deadline Entry must never cancel a recycled ZLinkPreAdmissionCancellation."
+            );
+        }
+        finally
+        {
+            fourth.Dispose();
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate)
+    {
+        var deadline = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+        while (!predicate())
+        {
+            if (Stopwatch.GetTimestamp() >= deadline)
+                throw new TimeoutException("Timed out waiting for expected runtime state.");
+            await Task.Delay(1);
+        }
+    }
+
     private static async Task<TestCompletionPollerDriver> ConnectRouterPipeReadyAsync(
         IRouterSocket source,
         IRouterSocket target,
@@ -569,7 +828,8 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
 
     private sealed class RecordingRequestSubmitOperation(
         RequestSubmitOperation inner,
-        Action<CancellationToken> onAsync
+        Action<CancellationToken> onAsync,
+        Action<RequestSubmission>? onSubmission = null
     ) : RequestSubmitOperation
     {
         public RequestSubmitOperation Message(Message message) => inner.Message(message);
@@ -581,7 +841,9 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
         public RequestSubmission Async(CancellationToken cancellationToken = default)
         {
             onAsync(cancellationToken);
-            return inner.Async(cancellationToken);
+            var submission = inner.Async(cancellationToken);
+            onSubmission?.Invoke(submission);
+            return submission;
         }
     }
 
@@ -656,33 +918,91 @@ public sealed class ExpiredBackpressuredRequestWithdrawalTests
         Assert.Single(source.RoutesSnapshot());
     }
 
-    private static async Task<bool> ResumeAndDrainAsync(IRouterSocket target, string marker)
+    private static async Task<bool> ResumeAndVerifyPresentBeforeSentinelAsync(
+        IRouterSocket source,
+        IRouterSocket target,
+        RoutingId rid,
+        string marker
+    )
     {
         var markerBytes = Encoding.UTF8.GetBytes(marker);
+        var sentinel = $"ZL418-SENTINEL-{Guid.NewGuid():N}";
+        var sentinelBytes = Encoding.UTF8.GetBytes(sentinel);
         target.SetReceiveFlowState(ReceiveFlowState.Running);
-        var found = false;
-        var quietSince = Stopwatch.GetTimestamp();
-        var deadline = quietSince + 2 * Stopwatch.Frequency;
+        using (var sentinelMessage = Message.From(sentinel))
+            await source
+                .Send(rid)
+                .Message(sentinelMessage)
+                .Async()
+                .EnsureAcceptedAsync()
+                .WaitAsync(TimeSpan.FromSeconds(2));
+
+        var foundMarker = false;
+        var deadline = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
         while (Stopwatch.GetTimestamp() < deadline)
         {
             using var received = Received.Create();
             if (target.Recv(received, RecvFlags.DontWait))
             {
-                quietSince = Stopwatch.GetTimestamp();
+                var isSentinel = false;
                 foreach (var part in received.Parts)
                 {
                     if (part.AsReadOnlySpan().IndexOf(markerBytes) >= 0)
-                        found = true;
+                        foundMarker = true;
+                    if (part.AsReadOnlySpan().IndexOf(sentinelBytes) >= 0)
+                        isSentinel = true;
                 }
+                if (isSentinel)
+                    return foundMarker;
             }
             else
             {
-                if (Stopwatch.GetElapsedTime(quietSince) >= TimeSpan.FromMilliseconds(120))
-                    break;
-                await Task.Delay(5);
+                await Task.Delay(1);
             }
         }
-        return found;
+        throw new TimeoutException("Timed out waiting for FIFO sentinel on target router socket.");
+    }
+
+    private static async Task<bool> ResumeAndVerifyAnyUnexpectedBeforeSentinelAsync(
+        IRouterSocket source,
+        IRouterSocket target,
+        RoutingId rid
+    )
+    {
+        var sentinel = $"ZL418-SENTINEL-{Guid.NewGuid():N}";
+        var sentinelBytes = Encoding.UTF8.GetBytes(sentinel);
+        target.SetReceiveFlowState(ReceiveFlowState.Running);
+        using (var sentinelMessage = Message.From(sentinel))
+            await source
+                .Send(rid)
+                .Message(sentinelMessage)
+                .Async()
+                .EnsureAcceptedAsync()
+                .WaitAsync(TimeSpan.FromSeconds(2));
+
+        var foundUnexpected = false;
+        var deadline = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            using var received = Received.Create();
+            if (target.Recv(received, RecvFlags.DontWait))
+            {
+                var isSentinel = false;
+                foreach (var part in received.Parts)
+                {
+                    if (part.AsReadOnlySpan().IndexOf(sentinelBytes) >= 0)
+                        isSentinel = true;
+                }
+                if (isSentinel)
+                    return foundUnexpected;
+                foundUnexpected = true;
+            }
+            else
+            {
+                await Task.Delay(1);
+            }
+        }
+        throw new TimeoutException("Timed out waiting for FIFO sentinel on target router socket.");
     }
 
     private sealed class ControlledTimeProvider : TimeProvider

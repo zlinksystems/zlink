@@ -374,7 +374,8 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private IReadOnlyList<Message>? _parts;
-        private ZLinkPreAdmissionCancellation? _preAdmission;
+        private ZLinkPreAdmissionCancellation? _backpressuredCancellation;
+        private ZLinkPreAdmissionCancellation? _releaseCancellation;
         internal Exception? Error;
 
         internal Entry(ZLinkRequestDeadlineIndex owner, TimeSpan timeout)
@@ -409,21 +410,30 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             ZLinkCompletionDispatcher.Post(this);
         }
 
-        internal void AttachPreAdmission(ZLinkPreAdmissionCancellation preAdmission)
+        internal void AttachPreAdmission(
+            ZLinkPreAdmissionCancellation preAdmission,
+            bool backpressured
+        )
         {
-            Volatile.Write(ref _preAdmission, preAdmission);
+            Volatile.Write(ref _releaseCancellation, preAdmission);
+            if (!backpressured)
+                return;
+            Volatile.Write(ref _backpressuredCancellation, preAdmission);
             if (!IsPending)
-                preAdmission.CancelBeforeAdmission();
+                Interlocked.Exchange(ref _backpressuredCancellation, null)?.CancelBeforeAdmission();
         }
 
-        internal void ReleasePreAdmission() =>
-            Interlocked.Exchange(ref _preAdmission, null)?.Complete();
+        internal void ReleasePreAdmission()
+        {
+            Volatile.Write(ref _backpressuredCancellation, null);
+            Interlocked.Exchange(ref _releaseCancellation, null)?.Complete();
+        }
 
         internal void Fail(Exception error)
         {
             if (!TakeTerminalAuthority())
                 return;
-            Volatile.Read(ref _preAdmission)?.CancelBeforeAdmission();
+            Interlocked.Exchange(ref _backpressuredCancellation, null)?.CancelBeforeAdmission();
             Error = error;
             ZLinkCompletionDispatcher.Post(this);
         }

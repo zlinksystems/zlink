@@ -79,8 +79,10 @@ internal static class ZLinkRequestSubmissionOutcome
                     preAdmission.Dispose();
                     throw;
                 }
-                preAdmission.ObserveAdmission(nativeAdmission);
-                entry.AttachPreAdmission(preAdmission);
+                var backpressured = !nativeAdmission.IsCompleted;
+                if (backpressured)
+                    preAdmission.ObserveAdmission(nativeAdmission);
+                entry.AttachPreAdmission(preAdmission, backpressured);
                 return reply;
             }
         );
