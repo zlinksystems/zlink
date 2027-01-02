@@ -622,8 +622,11 @@ test('Location runtime §5.1: same-ID User Spot recreates while discarded Spot t
   }
 });
 
-test('Host relocation §14: Instance Spot Ready commit receives host shutdown signal and re-checks authority on cancel', async () => {
+async function cancelInstanceReady(blockRead) {
   const shutdown = new AbortController();
+  const reading = deferred();
+  let held = true;
+  let lose;
   const owner = { ownerId: 'owner-a', leaseGeneration: 1n };
   let observedSignal;
   let readAuthorityCalls = 0;
@@ -683,15 +686,28 @@ test('Host relocation §14: Instance Spot Ready commit receives host shutdown si
       signal?.throwIfAborted();
       return { kind: 'committed', ready: readySnapshot };
     },
-    async readAuthority() {
+    async readAuthority(_key, signal) {
       readAuthorityCalls += 1;
+      if (blockRead) {
+        reading.resolve(signal);
+        return new Promise(() => {});
+      }
       return readySnapshot;
     }
   };
   const authority = new ZLinkInstanceActivationAuthority({
     store,
     meshName: 'play',
-    owner: () => owner,
+    owner: () => (held ? owner : undefined),
+    subscribeLeaseEnded(callback) {
+      lose = () => {
+        held = false;
+        callback();
+      };
+      return () => {
+        lose = undefined;
+      };
+    },
     shutdownSignal: shutdown.signal
   });
   const target = {
@@ -703,16 +719,51 @@ test('Host relocation §14: Instance Spot Ready commit receives host shutdown si
   };
   const reserved = await authority.reserve(target, target.deadlineUnixMs);
   assert.equal(reserved.kind, 'reserved');
-  const committed = await authority.commit(target, reserved.reservation, {
+  const committed = authority.commit(target, reserved.reservation, {
     kind: 'instance',
     stableType: 'room',
     ref: { spotId: 'inst-1', generation: 1n },
     authorityOwnerGeneration: 1n
   });
-  assert.equal(observedSignal, shutdown.signal);
-  assert.equal(readAuthorityCalls, 1);
-  assert.equal(committed.kind, 'committed');
+  return {
+    committed,
+    reading: reading.promise,
+    lose: () => lose(),
+    check() {
+      assert.equal(observedSignal, shutdown.signal);
+      assert.equal(readAuthorityCalls, 1);
+      assert.equal(lose, undefined);
+    }
+  };
+}
+
+test('Instance Spot confirms a Ready write when cancellation follows its application', async () => {
+  const attempt = await cancelInstanceReady(false);
+  assert.equal((await attempt.committed).kind, 'committed');
+  attempt.check();
 });
+
+for (const end of ['deadline', 'lease loss']) {
+  test(
+    `Instance Ready stops a silent cancellation read on ${end}`,
+    { timeout: 3000 },
+    async (t) => {
+      const {
+        DEFAULT_CREATION_CLEANUP_TIMEOUT_MS
+      } = require('../../packages/framework/dist/runtime/host/object-operation-deadline');
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const attempt = await cancelInstanceReady(true);
+      const rejected = assert.rejects(attempt.committed, /Ready commit Store operation failed/);
+      const signal = await attempt.reading;
+      assert.equal(signal.aborted, false);
+      if (end === 'deadline') t.mock.timers.tick(DEFAULT_CREATION_CLEANUP_TIMEOUT_MS);
+      else attempt.lose();
+      await rejected;
+      assert.equal(signal.aborted, true);
+      attempt.check();
+    }
+  );
+}
 
 test('MeshNode §5.2: placement exclusions allow at most one discovery refresh per creation attempt', () => {
   const exclusions = new ZLinkPlacementExclusions();

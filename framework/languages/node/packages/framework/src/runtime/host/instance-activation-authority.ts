@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
+  createObjectOperationDeadline,
+  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS
+} from './object-operation-deadline';
+import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
 } from '../framework-errors-internal';
@@ -35,6 +39,7 @@ import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import {
   ZLinkUnconfirmedReservationTracker,
+  createTargetLeaseLostSignal,
   createTargetSettlementStopSignal,
   reserveTargetCreation,
   settleTargetCreationWithKey
@@ -357,10 +362,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       }
     }
     let observed = settled.kind === 'reservationEnded' ? settled.authority : undefined;
-    // Host relocation §14 permits one final observation of a cancelled write, never a resubmit.
     if (cancelledWrite && sameOwner(this.options.owner(), owner)) {
-      const finalRead = await this.options.store.readAuthority(key).catch(() => undefined);
-      if (finalRead?.kind === 'snapshot') observed = finalRead;
+      observed = await this.readCancelledReady(key, owner);
     }
     if (observed?.kind !== 'snapshot' || !sameOwner(this.options.owner(), owner)) {
       throw failure;
@@ -379,6 +382,36 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     this.pending.delete(reservation.token);
     this.tracker.finishReservation(reservation.token);
     return { kind: 'lost', route: read.route };
+  }
+
+  /** Shutdown cancels the write, but the Store may already have applied it (§10). */
+  private async readCancelledReady(key: ZLinkAuthorityKey, owner: ZLinkLocationOwnerToken) {
+    const lease = createTargetLeaseLostSignal(
+      () => sameOwner(this.options.owner(), owner),
+      this.options.subscribeLeaseEnded
+    );
+    const deadline = createObjectOperationDeadline(
+      DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+      'Instance Spot activation',
+      lease.signal
+    );
+    const { signal } = deadline;
+    let onAbort: () => void = () => {};
+    try {
+      signal.throwIfAborted();
+      // A provider may ignore cancellation. Stop waiting independently of the submitted read.
+      const cancelled = new Promise<undefined>((resolve) => {
+        onAbort = () => resolve(undefined);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      return await Promise.race([this.options.store.readAuthority(key, signal), cancelled]);
+    } catch {
+      return undefined;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      deadline.close();
+      lease.dispose();
+    }
   }
 
   private committed(
