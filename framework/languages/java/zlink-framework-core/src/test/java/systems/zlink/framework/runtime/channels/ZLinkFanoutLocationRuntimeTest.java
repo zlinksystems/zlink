@@ -431,7 +431,6 @@ final class ZLinkFanoutLocationRuntimeTest {
                                         requestAdmission) ->
                                         CompletableFuture.completedFuture(List.of()));
                 try {
-                    long startedNanos = System.nanoTime();
                     CompletableFuture<Void> request =
                             calls.submit(
                                     Duration.ofMillis(40),
@@ -446,9 +445,13 @@ final class ZLinkFanoutLocationRuntimeTest {
                             assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, timeout.kind());
                     assertInstanceOf(TimeoutException.class, timeout.getCause());
-                    assertTrue(
-                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos) < 250,
+                    assertFalse(
+                            store.exited.get(),
                             "the request deadline must not wait for provider progress");
+                    assertEquals(
+                            1,
+                            store.release.getCount(),
+                            "provider must still be blocked when the request times out");
 
                     Thread.sleep(60);
                     assertEquals(1, store.listCalls.get());
@@ -598,6 +601,8 @@ final class ZLinkFanoutLocationRuntimeTest {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final AtomicInteger listCalls = new AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicBoolean exited =
+                new java.util.concurrent.atomic.AtomicBoolean();
 
         @Override
         public CompletionStage<ZLinkLocationWriteResult> updateFanoutPublisher(
@@ -623,6 +628,7 @@ final class ZLinkFanoutLocationRuntimeTest {
                 Thread.currentThread().interrupt();
                 throw new AssertionError(interrupted);
             }
+            exited.set(true);
             return CompletableFuture.completedFuture(new ZLinkLocationPage<>(List.of(), null));
         }
     }
