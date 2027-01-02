@@ -65,7 +65,7 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
 - **required capability는 `framework-service-v15`다.** 역할은 둘로 나뉜다. `wire_major`는 `hello` 필드로 버전을 싣고,
   capability는 admission이 요구하는 값이다. 두 값을 확인하는 위치는
   [06 §4](06-wire-protocol.ko.md#4-admission과-connection-fence)가 정한다.
-- **0.37.x 이하 node는 0.38.0 node와 연결되지 않는다.** 이전 형식의 `hello`는 새 `ServiceRecord`로 parse되지 않거나
+- **0.36.x 이하 node는 0.37.0 node와 연결되지 않는다.** 이전 형식의 `hello`는 새 `ServiceRecord`로 parse되지 않거나
   `wire_major`가 달라 reject된다.
 - **message 안에 `version` 필드를 두지 않는다.** durable 형식의 version은 [§10](#10-durable-envelope)이 따로 정한다.
 
@@ -90,7 +90,7 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
 
 ## 4. 필드 번호와 enum
 
-- **번호는 1부터 빈틈없이 매기고, 선언 순서가 번호 순서다.** 0.38.0이 첫 protobuf 판이므로 이전 구현의 번호를 이어받지 않는다.
+- **번호는 1부터 빈틈없이 매기고, 선언 순서가 번호 순서다.** 0.37.0이 첫 protobuf 판이므로 이전 구현의 번호를 이어받지 않는다.
   `reserved`는 그 뒤 필드를 지울 때만 쓴다. 예외는 `ServiceRecord`의 command ID이며 [§3](#3-message-구성)의 규칙을 따른다.
 - **필드를 지우거나 의미를 바꿀 때는 번호와 이름을 `reserved`로 남긴다.** 지운 번호를 다른 필드가 쓰지 않는다.
 - **번호는 encode 순서와 golden bytes를 정한다.** 공식 protobuf 구현은 필드를 번호 순서로 쓰므로, 같은 값에서 네 언어가
@@ -183,7 +183,7 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
 - **`creation-operation-terminal-v2`는 envelope 없이 protobuf message bytes 그대로다.** 옛 v1 bytes는 첫 byte가 version `1`이라 protobuf에서 필드 번호 0의
   tag로 읽혀 parse가 실패하므로 명시적 실패가 된다. Store는 이 bytes를 해석하지 않고 그대로 보관만 하며 보관
   기한은 최초 deadline에서 5분 뒤까지다([Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)). 그러므로 이관 없이 진행 중인 생성 작업의 deadline + 5분이
-  지난 뒤 배포한다. 이 문장은 0.38.0 릴리스 노트의 업그레이드 절에도 둔다.
+  지난 뒤 배포한다. 이 문장은 0.37.0 릴리스 노트의 업그레이드 절에도 둔다.
 - **decoder는 magic·version·길이·checksum을 모두 확인한 뒤에 body를 parse한다.** 하나라도 어긋나면 실패이며 부분 복원은 없다.
   body의 parse와 validator는 [§8](#8-생성된-validator)·[§9](#9-잘못된-입력과-decode-결과)를 따른다. 저장소 provider는 이 bytes를 해석하지 않는다.
 - **오래 남는 값은 형식을 바꾸지 않는다.** `object-creation-intent`는 독립한 Store 값이 아니라 authority record의 `pendingCreation` 필드이므로

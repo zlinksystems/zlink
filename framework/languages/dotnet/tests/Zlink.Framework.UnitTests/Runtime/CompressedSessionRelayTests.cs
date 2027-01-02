@@ -80,7 +80,7 @@ public sealed class CompressedSessionRelayTests
         Func<IZlinkStreamActor, ChannelReader<string>, CancellationToken, Task> verify
     )
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var received = Channel.CreateUnbounded<string>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var token = deadline.Token;

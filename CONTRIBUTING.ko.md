@@ -85,7 +85,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 - 문서 배치·소유·링크 규칙(한 사실은 한 문서만 소유, 한/영 쌍 유지)은
   [`doc/AGENTS.md`](doc/AGENTS.md)가 소유한다.
 - 스펙(`core/doc/spec/**`, `bindings/doc/spec/**`, `framework/doc/**/spec/**`)과 계획·정책 문서는
-  감독자만 수정한다. 에이전트 job은 변경이 필요하면 BLOCKERS로 보고한다(§9).
+  오케스트레이터나 맡은 워커가 수정하고, 실행기에게 맡기지 않는다. 실행기 job은 변경이 필요하면 BLOCKERS로 보고한다(§9).
 
 ## 5. 테스트 규칙
 
@@ -131,7 +131,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 
 - `hotpath_gate`(callgrind, 명령어 수/msg ±5%)는 valgrind가 있고 sanitizer 빌드가 아닐 때만
   등록된다. 등록되지 않으면 "gate 미실행"을 보고에 남기고 green으로 세지 않는다. 기준값 `core/tests/perf/hotpath_reference.json`은
-  감독자만 `--update-reference`로 갱신하며, 의도한 비용 증가는 근거와 함께 판정 기록에 남긴다.
+  오케스트레이터가 승인했을 때만 `--update-reference`로 갱신하며, 의도한 비용 증가는 근거와 함께 판정 기록에 남긴다.
 - §7의 release 비교는 release 준비 단계에서 실행한다(변경 단위 의무는 `hotpath_gate` 하나 —
   [`10-hot-path.ko.md` §5](core/doc/spec/core/systems/10-hot-path.ko.md)).
 - 바인딩·framework 전체 범위는 `scripts/gate/{bindings-gate,framework-gate,cross-language-e2e}.sh <tag>`로
@@ -163,7 +163,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
   `bindings/c/perf/perf_regression_gate.py`. baseline은 직전 release 태그를 같은 머신에서 자체
   빌드한 worktree를 쓴다(`--core-version` 금지).
 - 측정은 티켓 큐로만 낸다: `bash scripts/perf/perf-ticket.sh submit -p <0-3> -o <owner> -d "<설명>" -- <명령>`.
-  세션마다 감독자가 `scripts/perf/perf-queue-runner.sh`를 하나 띄우고, 티켓은 고정 Core prefix
+  세션마다 워커가 `scripts/perf/perf-queue-runner.sh`를 하나 띄우고, 티켓은 고정 Core prefix
   (`.artifacts/perf-queue/core-prefix.env`)를 사용한다. 측정 중 Core를 다시 빌드하지 않는다.
 - 측정 중에는 같은 머신에서 빌드·테스트를 돌리지 않는다. 판정은 cell 단위로 하고, 개선 대상이
   나오면 전체를 기다리지 말고 바로 고친 뒤 재측정한다. 단일 run 편차가 크면 runner의

@@ -457,3 +457,262 @@ test('single-pass stringify observes dynamic prototype toJSON additions and larg
   bigCycle.self = bigCycle;
   assert.throws(() => nodeJson.stringifyFrameworkJsonV1(bigCycle), TypeError);
 });
+
+
+
+test('utf8 single-pass encoder matches JSON.stringify and stringifyFrameworkJsonV1 bytes across all edge cases', () => {
+  const allControls = Array.from({ length: 0x20 }, (_, c) => String.fromCharCode(c)).join('');
+  const specials = [
+    '"',
+    '\\',
+    '\x00',
+    '\x08',
+    '\x0c',
+    '\n',
+    '\r',
+    '\t',
+    '\x1f',
+    '한',
+    '😀',
+    '👨‍👩‍👧‍👦',
+    '\ud800',
+    '\udfff',
+    '\udfff\ud800',
+    '\u2028',
+    '\u2029'
+  ];
+
+  const stringSamples = [
+    '',
+    'a',
+    'a'.repeat(47),
+    'a'.repeat(48),
+    'a'.repeat(49),
+    'a'.repeat(1024),
+    'a'.repeat(16384),
+    'a'.repeat(16385),
+    'a'.repeat(70000),
+    allControls,
+    '한글 테스트 emoji 😀👨‍👩‍👧‍👦🇰🇷',
+    '\ud800',
+    '\udfff',
+    '\ud800x',
+    'x\udfff',
+    '😀\ud800',
+    '\u2028\u2029'
+  ];
+
+  for (const baseLen of [47, 48, 49, 1024, 20000, 70000]) {
+    const pad = 'x'.repeat(baseLen);
+    for (const sp of specials) {
+      stringSamples.push(sp + pad);
+      stringSamples.push(pad.slice(0, baseLen >> 1) + sp + pad.slice(baseLen >> 1));
+      stringSamples.push(pad + sp);
+    }
+  }
+
+  for (const sVal of stringSamples) {
+    const expectedStr = JSON.stringify(sVal);
+    const expectedBytes = Buffer.from(expectedStr, 'utf8');
+    assert.equal(nodeJson.stringifyFrameworkJsonV1(sVal), expectedStr);
+    assert.equal(wireJson.stringifyFrameworkJsonV1(sVal), expectedStr);
+
+    const encoded = nodeJson.encodeFrameworkJsonV1Utf8(sVal);
+    assert.ok(Buffer.isBuffer(encoded));
+    assert.deepEqual(encoded, expectedBytes);
+
+    nodeJson.withBorrowedFrameworkJsonV1Utf8(sVal, undefined, (borrowed) => {
+      assert.deepEqual(Buffer.from(borrowed), expectedBytes);
+    });
+  }
+
+  // Structured payload parity: BigInt, Uint8Array, exponential numbers, sparse arrays,
+  // function-valued properties, nested arrays/objects, -0, null-proto, long ASCII & unicode fields.
+  const nullProto = Object.create(null);
+  nullProto.key = 'value';
+  const sparse = [1, , 3];
+  const emptySparse = new Array(3);
+  const structuredSamples = [
+    {
+      empty: '',
+      short: 'hello',
+      b48: 'a'.repeat(48),
+      longAscii: 'x'.repeat(1024),
+      hugeAscii: 'z'.repeat(70000),
+      quoted: 'a"b\\c\n\r\t\x00\x1f',
+      unicode: '한글 😀 \u2028 \u2029 \ud800 \udfff',
+      num: 42.5,
+      expLarge: 1e21,
+      expNegLarge: -1e21,
+      expSmall: 1e-7,
+      maxVal: Number.MAX_VALUE,
+      minVal: Number.MIN_VALUE,
+      negZero: -0,
+      boolT: true,
+      boolF: false,
+      nil: null,
+      omitUndef: undefined,
+      omitSym: Symbol('s'),
+      omitFn: () => 42,
+      bigMin: -(1n << 63n),
+      bigMax: (1n << 64n) - 1n,
+      bytes: Uint8Array.of(0, 1, 2, 255),
+      arr: [1, 'two', 'b'.repeat(64), null, undefined, () => {}, Symbol('x'), -0],
+      sparse,
+      emptySparse,
+      nullProto
+    },
+    { a: 1, fn: () => {}, b: 2 },
+    { onlyFn: () => {} },
+    [1e21, 1e-7, Number.MAX_VALUE, Number.MIN_VALUE, , undefined, () => {}]
+  ];
+
+  for (const sample of structuredSamples) {
+    const expectedBytes = Buffer.from(nodeJson.stringifyFrameworkJsonV1(sample), 'utf8');
+    assert.deepEqual(nodeJson.encodeFrameworkJsonV1Utf8(sample), expectedBytes);
+    nodeJson.withBorrowedFrameworkJsonV1Utf8(sample, undefined, (borrowed) => {
+      assert.deepEqual(Buffer.from(borrowed), expectedBytes);
+    });
+  }
+
+  // Error parity with JSON.stringify / framework-json-v1: BigInt out-of-range, custom toJSON, circular refs.
+  const outOfRangeBigInts = [-(1n << 63n) - 1n, 1n << 64n];
+  for (const big of outOfRangeBigInts) {
+    assert.throws(() => nodeJson.encodeFrameworkJsonV1Utf8({ v: big }), RangeError);
+    assert.throws(
+      () => nodeJson.withBorrowedFrameworkJsonV1Utf8({ v: big }, undefined, () => {}),
+      RangeError
+    );
+  }
+
+  const withToJson = {
+    nested: {
+      toJSON() {
+        return 'custom';
+      }
+    }
+  };
+  assert.throws(() => nodeJson.encodeFrameworkJsonV1Utf8(withToJson), {
+    name: 'TypeError',
+    message: /custom toJSON/
+  });
+  assert.throws(
+    () => nodeJson.withBorrowedFrameworkJsonV1Utf8(withToJson, undefined, () => {}),
+    {
+      name: 'TypeError',
+      message: /custom toJSON/
+    }
+  );
+
+  const shallowCycle = {};
+  shallowCycle.self = shallowCycle;
+  assert.throws(() => nodeJson.encodeFrameworkJsonV1Utf8(shallowCycle), TypeError);
+  assert.throws(
+    () => nodeJson.withBorrowedFrameworkJsonV1Utf8(shallowCycle, undefined, () => {}),
+    TypeError
+  );
+
+  const deepCycle = {};
+  let cursor = deepCycle;
+  for (let i = 0; i < 40; i++) {
+    cursor.next = {};
+    cursor = cursor.next;
+  }
+  cursor.next = deepCycle;
+  assert.throws(() => nodeJson.encodeFrameworkJsonV1Utf8(deepCycle), TypeError);
+  assert.throws(
+    () => nodeJson.withBorrowedFrameworkJsonV1Utf8(deepCycle, undefined, () => {}),
+    TypeError
+  );
+});
+
+test('utf8 single-pass encoder handles re-entrant getters, mutating getters, shrink-back, and error recovery', () => {
+  // Re-entrant encode & withBorrowed inside a getter must not corrupt the outer shared scratch buffer.
+  let innerEncoded;
+  let innerBorrowedCopy;
+  const reentrant = {
+    before: 'a'.repeat(64),
+    get trigger() {
+      innerEncoded = nodeJson.encodeFrameworkJsonV1Utf8({ inner: 'i'.repeat(128) });
+      nodeJson.withBorrowedFrameworkJsonV1Utf8({ innerBorrow: 'b'.repeat(128) }, undefined, (b) => {
+        innerBorrowedCopy = Buffer.from(b);
+      });
+      return 'after-reentry';
+    },
+    after: 'z'.repeat(64)
+  };
+  const expectedOuter = Buffer.from(
+    JSON.stringify({ before: 'a'.repeat(64), trigger: 'after-reentry', after: 'z'.repeat(64) }),
+    'utf8'
+  );
+  nodeJson.withBorrowedFrameworkJsonV1Utf8(reentrant, undefined, (outerBorrowed) => {
+    assert.deepEqual(Buffer.from(outerBorrowed), expectedOuter);
+  });
+  assert.deepEqual(innerEncoded, Buffer.from(JSON.stringify({ inner: 'i'.repeat(128) }), 'utf8'));
+  assert.deepEqual(
+    innerBorrowedCopy,
+    Buffer.from(JSON.stringify({ innerBorrow: 'b'.repeat(128) }), 'utf8')
+  );
+
+  // Mutating getter must snapshot keys at object start, matching JSON.stringify.
+  const makeMutating = () => {
+    const proto = { deletedWithProto: 'from-proto' };
+    const obj = Object.create(proto);
+    Object.defineProperty(obj, 'first', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        delete this.deletedPlain;
+        delete this.deletedWithProto;
+        this.addedLater = 'should-not-appear';
+        return 1;
+      }
+    });
+    obj.deletedPlain = 'gone';
+    obj.deletedWithProto = 'own';
+    obj.last = 2;
+    return obj;
+  };
+  const expectedMut = Buffer.from(JSON.stringify(makeMutating()), 'utf8');
+  assert.deepEqual(nodeJson.encodeFrameworkJsonV1Utf8(makeMutating()), expectedMut);
+  nodeJson.withBorrowedFrameworkJsonV1Utf8(makeMutating(), undefined, (borrowedMut) => {
+    assert.deepEqual(Buffer.from(borrowedMut), expectedMut);
+  });
+
+  // Long ASCII (~400k chars) must size by byteLengthUtf8 (1x), staying within the 1 MiB retention cap.
+  const ascii400k = 'a'.repeat(400_000);
+  nodeJson.withBorrowedFrameworkJsonV1Utf8(ascii400k, undefined, (borrowed400k) => {
+    assert.equal(borrowed400k.byteLength, 400_002);
+    assert.ok(borrowed400k.buffer.byteLength <= 1_048_576);
+  });
+
+  // Exceeding 1 MiB must shrink the shared scratch buffer back to 64 KiB afterwards.
+  const ascii1200k = 'a'.repeat(1_200_000);
+  const encodedLarge = nodeJson.encodeFrameworkJsonV1Utf8(ascii1200k);
+  assert.equal(encodedLarge.byteLength, 1_200_002);
+  nodeJson.withBorrowedFrameworkJsonV1Utf8({ ok: 1 }, undefined, (afterLarge) => {
+    assert.deepEqual(Buffer.from(afterLarge), Buffer.from('{"ok":1}', 'utf8'));
+    assert.equal(afterLarge.buffer.byteLength, 65_536);
+  });
+
+  // Exceptions during serialization or inside the callback must release the shared scratch buffer.
+  assert.throws(
+    () => nodeJson.withBorrowedFrameworkJsonV1Utf8({ bad: new Date() }, undefined, () => {}),
+    TypeError
+  );
+  assert.throws(
+    () => nodeJson.withBorrowedFrameworkJsonV1Utf8({ bad: Number.NaN }, undefined, () => {}),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      nodeJson.withBorrowedFrameworkJsonV1Utf8({ ok: 'throws-in-cb' }, undefined, () => {
+        throw new Error('callback boom');
+      }),
+    /callback boom/
+  );
+  nodeJson.withBorrowedFrameworkJsonV1Utf8({ ok: 'recovered' }, undefined, (afterError) => {
+    assert.deepEqual(Buffer.from(afterError), Buffer.from('{"ok":"recovered"}', 'utf8'));
+    assert.equal(afterError.buffer.byteLength, 65_536);
+  });
+});

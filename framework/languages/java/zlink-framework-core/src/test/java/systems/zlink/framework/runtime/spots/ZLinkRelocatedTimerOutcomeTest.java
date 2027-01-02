@@ -15,7 +15,7 @@ import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.time.Duration;
@@ -42,7 +42,7 @@ final class ZLinkRelocatedTimerOutcomeTest {
     void relocationOutcomeFollowsTheRegistrationCallbackCommitBoundary(Callback callback)
             throws Exception {
         scenario = new Scenario(callback);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options("source", locations, null))) {
             awaitInitialFixedRidRetry(source);
@@ -126,7 +126,7 @@ final class ZLinkRelocatedTimerOutcomeTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid, ZLinkInMemoryLocationStore locations, String peer) {
+            String rid, ZLinkInMemoryLocationRepository locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

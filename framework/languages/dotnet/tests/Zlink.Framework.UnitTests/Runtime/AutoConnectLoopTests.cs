@@ -17,7 +17,7 @@ public sealed class AutoConnectLoopTests
     public async Task Repeated_Dispose_Callers_Share_AutoConnect_Loop_Finalization()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var runtime = new ZLinkLocationRuntime(options, store, time);
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
@@ -58,7 +58,7 @@ public sealed class AutoConnectLoopTests
     public async Task Cancelled_disposal_remains_terminal_for_later_callers()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -105,7 +105,7 @@ public sealed class AutoConnectLoopTests
     public async Task Unchanged_Change_Stamp_Skips_The_List_Query()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -171,7 +171,7 @@ public sealed class AutoConnectLoopTests
     public async Task Reclaimed_Owner_Token_Does_Not_Revive_A_Stale_Descriptor()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -234,7 +234,7 @@ public sealed class AutoConnectLoopTests
     public async Task Pending_Connect_Retries_When_The_Change_Stamp_Is_Unchanged()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -288,7 +288,7 @@ public sealed class AutoConnectLoopTests
     public async Task Failed_Stamp_Preflight_Defers_Missing_Target_Until_Owner_Lease_Ttl()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions
         {
             OwnerLeaseTtl = TimeSpan.FromSeconds(15),
@@ -844,7 +844,7 @@ public sealed class AutoConnectLoopTests
     private sealed class ControlledPublicationStore(TimeProvider time)
         : ZLinkLocationStoreTestDouble
     {
-        private readonly ZLinkInMemoryLocationStore _inner = new(time);
+        private readonly ZLinkInMemoryLocationRepository _inner = new(time);
         private readonly System.Threading.Channels.Channel<PendingPublication> _writes =
             System.Threading.Channels.Channel.CreateUnbounded<PendingPublication>();
         internal System.Collections.Concurrent.ConcurrentBag<PendingPublication> Pending { get; } =

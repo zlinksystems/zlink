@@ -14,7 +14,7 @@ import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ZLinkLocalOwnerFenceRefreshTest {
     @Test
     void startupBeforeDescriptorPublicationUsesHeldLeaseWithoutStoreReads() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var storeReads = new AtomicInteger();
         var proxyStore = countingStore(storeReads);
         try (var context = Zlink.createContext();
@@ -61,7 +61,7 @@ final class ZLinkLocalOwnerFenceRefreshTest {
 
     @Test
     void missingLocalLeaseFailsWithoutReadingStore() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var storeReads = new AtomicInteger();
         var proxyStore = countingStore(storeReads);
         try (var context = Zlink.createContext();
@@ -92,7 +92,7 @@ final class ZLinkLocalOwnerFenceRefreshTest {
 
     @Test
     void heldOwnerTokenReturnsEmptyAfterStopAndCloseWithoutWaitingOnStateLane() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh");
                 var runtime =
@@ -120,7 +120,7 @@ final class ZLinkLocalOwnerFenceRefreshTest {
             assertTrue(resolver.resolveSelf(localRid, 1).isEmpty());
         }
 
-        var backing2 = new ZLinkInMemoryLocationStore();
+        var backing2 = new ZLinkInMemoryLocationRepository();
         var runtime2 =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(

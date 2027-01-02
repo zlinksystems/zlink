@@ -192,7 +192,7 @@ final class ZLinkDiscardedSpotJoinCleanupTest {
     }
 
     private static final class HeldJoinStore implements ZLinkLocationStore {
-        final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         final CompletableFuture<Void> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
         final boolean applied;

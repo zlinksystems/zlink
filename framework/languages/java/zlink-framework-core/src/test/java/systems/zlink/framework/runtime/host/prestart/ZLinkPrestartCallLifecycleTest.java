@@ -16,7 +16,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.internal.host.ZLinkFrameworkRuntimeBootstrap;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.util.*;
@@ -417,7 +417,7 @@ final class ZLinkPrestartCallLifecycleTest {
                 .addSendHandler(NodeSend.class, Notice.class)
                 .addRequestHandler(NodeRequest.class, Ping.class, String.class);
         if (objects(entry)) {
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             mesh.setRoutingIdPrefix("prestart");
             mesh.objects()
                     .server()

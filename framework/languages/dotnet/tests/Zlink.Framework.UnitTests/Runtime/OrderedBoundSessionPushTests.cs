@@ -18,7 +18,7 @@ public sealed class OrderedBoundSessionPushTests
     [Fact]
     public async Task Remote_bound_session_pushes_reach_connector_in_submission_order()
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var ownerBuilder = Host.CreateApplicationBuilder();
         ownerBuilder.Services.AddZLinkFramework(options =>
         {

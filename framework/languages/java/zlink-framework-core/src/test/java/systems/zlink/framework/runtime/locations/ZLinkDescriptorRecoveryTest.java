@@ -428,7 +428,9 @@ final class ZLinkDescriptorRecoveryTest {
 
         Backend(boolean provider) {
             if (provider) {
-                var inner = new ZLinkInMemoryProviderLocationStore(clock);
+                var inner =
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .create(clock);
                 store =
                         new ZLinkLocationStore() {
                             @Override
@@ -472,7 +474,8 @@ final class ZLinkDescriptorRecoveryTest {
                                 store, monotonicNanos::get, RELEASE_WAIT);
             } else {
                 var memory =
-                        new ZLinkInMemoryLocationStore(clock, monotonicNanos::get, RELEASE_WAIT);
+                        new ZLinkInMemoryLocationRepository(
+                                clock, monotonicNanos::get, RELEASE_WAIT);
                 store = memory;
                 repository = memory;
             }

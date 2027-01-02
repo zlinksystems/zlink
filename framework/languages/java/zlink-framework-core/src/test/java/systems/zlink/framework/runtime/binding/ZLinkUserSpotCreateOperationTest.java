@@ -44,7 +44,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMappi
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -432,7 +432,7 @@ final class ZLinkUserSpotCreateOperationTest {
      * once the second caller's attempt conflicts with the held reservation.
      */
     private static final class OverlapReadStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         private final String authorityKey;
         private final AtomicInteger writeAttempts = new AtomicInteger();
         private final CompletableFuture<Void> firstReserveArrived = new CompletableFuture<>();

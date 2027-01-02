@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -53,7 +53,7 @@ final class ZLinkSpotContextCloseJoinTest {
     void contextCloseJoinsAfterActivationDetachWithTheSharedSuccessOrFailure() throws Exception {
         for (boolean failRelease : new boolean[] {false, true}) {
             String spotId = "context-close-join-" + UUID.randomUUID();
-            var store = new CloseStore(new ZLinkInMemoryLocationStore(), spotId);
+            var store = new CloseStore(new ZLinkInMemoryLocationRepository(), spotId);
             try (var runtime = start(spotId, store)) {
                 createSpot(runtime, spotId);
 
@@ -109,7 +109,7 @@ final class ZLinkSpotContextCloseJoinTest {
     @RepeatTest(40)
     void remoteCloseAfterAuthorityDeleteBeforeContextResultUsesSharedResult() throws Exception {
         String spotId = "context-close-release-race-" + UUID.randomUUID();
-        var store = new CloseStore(new ZLinkInMemoryLocationStore(), spotId);
+        var store = new CloseStore(new ZLinkInMemoryLocationRepository(), spotId);
         try (var runtime = start(spotId, store)) {
             createSpot(runtime, spotId);
 
@@ -165,7 +165,7 @@ final class ZLinkSpotContextCloseJoinTest {
 
     private static void assertRemoteAndLocalCloseJoin(boolean remoteFirst) throws Exception {
         String spotId = "context-close-join-" + UUID.randomUUID();
-        var store = new CloseStore(new ZLinkInMemoryLocationStore(), spotId);
+        var store = new CloseStore(new ZLinkInMemoryLocationRepository(), spotId);
         try (var runtime = start(spotId, store)) {
             createSpot(runtime, spotId);
             var host = ZLinkFrameworkRuntimeTestAccess.spots(runtime);

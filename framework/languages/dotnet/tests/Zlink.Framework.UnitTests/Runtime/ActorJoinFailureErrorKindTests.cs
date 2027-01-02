@@ -31,7 +31,7 @@ public sealed class ActorJoinFailureErrorKindTests
         var spotId = $"join-desc-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var admissionReplied = false;
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
@@ -107,7 +107,7 @@ public sealed class ActorJoinFailureErrorKindTests
         var spotId = $"join-stop-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var admissionEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -245,7 +245,7 @@ public sealed class ActorJoinFailureErrorKindTests
         var actorId = $"join-disp-cancel-{Guid.NewGuid():N}";
         var spotId = $"join-disp-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
 
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
@@ -308,7 +308,7 @@ public sealed class ActorJoinFailureErrorKindTests
         var actorId = $"join-disp-indep-{Guid.NewGuid():N}";
         var spotId = $"join-disp-indep-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
 
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",

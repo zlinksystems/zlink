@@ -107,7 +107,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void aRenewalLeavesAReservationThatIsStillProcessed() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var reserveApplied = new CompletableFuture<Void>();
         var releaseReserve = new CompletableFuture<Void>();
         var heldOnce = new AtomicBoolean();
@@ -177,7 +177,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void aRenewalRemovesAReservationThatArrivesLate() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var actorId = "unanswered-first-actor";
         var key = ZLinkAuthorityKeyCodec.actor(actorId);
         var firstAttemptStarted = new AtomicBoolean();
@@ -306,7 +306,7 @@ final class ZLinkTargetCreationSettlementTest {
     @ParameterizedTest
     @ValueSource(strings = {"actor", "spot"})
     void anUndecodableRequestStoresNoResult(String kind) throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         try (var host = new FixtureHost("decode", null, backing)) {
             var meshNode = host.node();
             long targetGen = meshNode.status().lifecycleGeneration();
@@ -397,7 +397,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void remoteUserSpotCreationKeepsOperationIdAcrossLostReply() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var observedOperation = new AtomicReference<ZLinkCreationOperationIdentity>();
         var commitApplied = new CompletableFuture<Void>();
         var releaseCommitReply = new CompletableFuture<Void>();
@@ -481,7 +481,7 @@ final class ZLinkTargetCreationSettlementTest {
     @ParameterizedTest
     @ValueSource(strings = {"actor", "spot"})
     void aRenewalKeepsAConfirmedObject(String kind) throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         try (var host = new FixtureHost("ready", null, backing)) {
             var id = kind.equals("actor") ? "confirmed-actor" : "confirmed-spot";
             var key =
@@ -543,7 +543,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void settlingContinuesUntilTheStoreAnswers() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(backing);
         var owner = claim(repo, "owner-retry");
         var desc = descriptor(RoutingId.from("tgt-retry"), owner, 1, 10);
@@ -601,7 +601,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void theActorTargetAnswersNothingOnceItsLeaseEnded() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var commitSubmitted = new CompletableFuture<Void>();
         var releaseCommit = new CompletableFuture<Void>();
         try (var target = new FixtureHost("target", null, backing);
@@ -665,7 +665,7 @@ final class ZLinkTargetCreationSettlementTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void settlingEndsWithTheLease(boolean reading) throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(backing);
         var owner = claim(repo, "owner-lost");
         var desc = descriptor(RoutingId.from("tgt-lost"), owner, 1, 10);
@@ -729,7 +729,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void aWriteConfirmedAfterTheLeaseEndedIsNoAnswer() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(backing);
         var owner = claim(repo, "owner-late");
         var desc = descriptor(RoutingId.from("tgt-late"), owner, 1, 10);
@@ -768,7 +768,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void aReservationThatIsGoneHasEnded() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(backing);
         var owner = claim(repo, "owner-ended");
         var desc = descriptor(RoutingId.from("tgt-ended"), owner, 1, 10);
@@ -804,7 +804,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void renewalRetriesMissingOnlyForTheCurrentLeaseGeneration() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         try (var host = new FixtureHost("lease-watch", null, backing)) {
             var current = host.locations.currentOwnerToken();
             var other =
@@ -844,7 +844,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void aReservationBeingRemovedIsNotContinued() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var readStarted = new CompletableFuture<Void>();
         var releaseRead = new CompletableFuture<Void>();
         try (var host = new FixtureHost("race", null, backing)) {
@@ -877,7 +877,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void theUserSpotTargetAnswersNothingOnceItsLeaseEnded() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var commitSubmitted = new CompletableFuture<Void>();
         var releaseCommit = new CompletableFuture<Void>();
         try (var target = new FixtureHost("spot-target", null, backing);
@@ -964,7 +964,7 @@ final class ZLinkTargetCreationSettlementTest {
 
     @Test
     void anUnansweredReserveIsStillAnswered() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var reserveFailed = new AtomicBoolean();
         try (var target = new FixtureHost("res-target", null, backing);
                 var source = new FixtureHost("res-source", target.endpoint(), backing)) {
@@ -1246,7 +1246,8 @@ final class ZLinkTargetCreationSettlementTest {
         final FixtureState state = new FixtureState();
         volatile CallInterceptor calls = (method, args, call) -> call.get();
 
-        FixtureHost(String name, String peer, ZLinkInMemoryLocationStore backing) throws Exception {
+        FixtureHost(String name, String peer, ZLinkInMemoryLocationRepository backing)
+                throws Exception {
             provider =
                     new ZLinkProviderLocationRepository(backing, now::get, Duration.ofSeconds(5));
             var options = new DefaultZLinkFrameworkOptions();

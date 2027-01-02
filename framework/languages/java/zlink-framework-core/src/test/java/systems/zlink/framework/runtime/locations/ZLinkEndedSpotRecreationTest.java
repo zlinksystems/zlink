@@ -13,6 +13,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.spots.ZLinkSpotKind;
@@ -446,8 +447,9 @@ final class ZLinkEndedSpotRecreationTest {
         ZLinkLocationRepository store =
                 backend.equals("provider")
                         ? new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore(clock))
-                        : new ZLinkInMemoryLocationStore(clock);
+                                systems.zlink.framework.locations
+                                        .ZLinkInMemoryLocationStoreTestAccess.create(clock))
+                        : new ZLinkInMemoryLocationRepository(clock);
         var fixture =
                 fixture(
                         store,
@@ -661,7 +663,7 @@ final class ZLinkEndedSpotRecreationTest {
     }
 
     private static final class LeaseExpiryViewProvider implements ZLinkLocationStore {
-        private final ZLinkLocationStore delegate = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore delegate = new ZLinkInMemoryLocationStore();
         private final boolean missingExpiry;
         private String expiredOwner;
 
@@ -763,7 +765,7 @@ final class ZLinkEndedSpotRecreationTest {
         ZLinkLocationRepository store =
                 backend.equals("provider")
                         ? new ZLinkProviderLocationRepository(provider)
-                        : new ZLinkInMemoryLocationStore();
+                        : new ZLinkInMemoryLocationRepository();
         var fixture =
                 fixture(
                         store,
@@ -794,8 +796,8 @@ final class ZLinkEndedSpotRecreationTest {
 
     private static long oldSlots(Fixture fixture, boolean actors)
             throws ReflectiveOperationException {
-        if (fixture.store instanceof ZLinkInMemoryLocationStore) {
-            return ((ZLinkInMemoryLocationStore) fixture.store)
+        if (fixture.store instanceof ZLinkInMemoryLocationRepository) {
+            return ((ZLinkInMemoryLocationRepository) fixture.store)
                     .authority
                     .kindCapacity(
                             new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
@@ -1020,8 +1022,9 @@ final class ZLinkEndedSpotRecreationTest {
         ZLinkLocationRepository store =
                 backend.equals("provider")
                         ? new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore(storeClock))
-                        : new ZLinkInMemoryLocationStore(storeClock);
+                                systems.zlink.framework.locations
+                                        .ZLinkInMemoryLocationStoreTestAccess.create(storeClock))
+                        : new ZLinkInMemoryLocationRepository(storeClock);
         var fixture = fixture(store, kind, ZLinkServiceAuthorityPayloadCodec.State.READY);
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         var request = request(fixture, fixture.newOwner, fixture.newDescriptor);
@@ -1145,8 +1148,7 @@ final class ZLinkEndedSpotRecreationTest {
     }
 
     private static final class ScanBoundaryProvider implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore delegate =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
         private final boolean expire;
         private final boolean fail;
         private final IllegalStateException failure =
@@ -1515,7 +1517,7 @@ final class ZLinkEndedSpotRecreationTest {
                 fixture(
                         provider
                                 ? new ZLinkProviderLocationRepository(probe)
-                                : new ZLinkInMemoryLocationStore(),
+                                : new ZLinkInMemoryLocationRepository(),
                         ZLinkPlacementObjectKind.USER_SPOT,
                         ZLinkServiceAuthorityPayloadCodec.State.READY,
                         members);
@@ -1584,10 +1586,12 @@ final class ZLinkEndedSpotRecreationTest {
             ZLinkLocationRepository store =
                     backend.equals("provider")
                             ? new ZLinkProviderLocationRepository(
-                                    new ZLinkInMemoryProviderLocationStore(storeClock),
+                                    systems.zlink.framework.locations
+                                            .ZLinkInMemoryLocationStoreTestAccess.create(
+                                            storeClock),
                                     monotonicNanos::get,
                                     releaseWait)
-                            : new ZLinkInMemoryLocationStore(
+                            : new ZLinkInMemoryLocationRepository(
                                     storeClock, monotonicNanos::get, releaseWait);
             var fixture =
                     fixture(
@@ -2074,9 +2078,8 @@ final class ZLinkEndedSpotRecreationTest {
             ZLinkObjectMaintenancePolicyKind targetPolicy) {
         ZLinkLocationRepository store =
                 backend.equals("provider")
-                        ? new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore())
-                        : new ZLinkInMemoryLocationStore();
+                        ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+                        : new ZLinkInMemoryLocationRepository();
         return fixture(store, kind, state, actorLimit, targetPolicy);
     }
 

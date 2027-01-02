@@ -585,7 +585,7 @@ internal sealed class ActivationHost : IAsyncDisposable
 {
     private const string SpotId = "activated-spot";
     private readonly SpotCloseHost _host;
-    private readonly ZLinkInMemoryProviderLocationStore _records;
+    private readonly ZLinkInMemoryLocationStore _records;
     private readonly ZLinkSpotNodeRuntime _node;
     private readonly ZLinkInstanceSpotActivationTarget _target;
     private readonly List<HeldStep> _held = [];
@@ -593,7 +593,7 @@ internal sealed class ActivationHost : IAsyncDisposable
     private ActivationHost(
         SpotCloseHost host,
         ReadyCommitStore store,
-        ZLinkInMemoryProviderLocationStore records
+        ZLinkInMemoryLocationStore records
     )
     {
         _host = host;
@@ -625,7 +625,7 @@ internal sealed class ActivationHost : IAsyncDisposable
 
     internal static async Task<ActivationHost> StartAsync()
     {
-        var records = new ZLinkInMemoryProviderLocationStore();
+        var records = new ZLinkInMemoryLocationStore();
         var store = new ReadyCommitStore(records);
         return new ActivationHost(
             await SpotCloseHost.StartAsync(new SpotCloseFaultStore(store)),

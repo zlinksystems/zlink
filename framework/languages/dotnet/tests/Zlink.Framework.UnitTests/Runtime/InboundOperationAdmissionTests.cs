@@ -90,7 +90,10 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
         builder.Services.AddZLinkFramework(_ => { });
         // An owner without a claimed lease has no bound execution admission.
         builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(new ZLinkLocationOptions(), new ZLinkInMemoryLocationStore())
+            new ZLinkLocationRuntime(
+                new ZLinkLocationOptions(),
+                new ZLinkInMemoryLocationRepository()
+            )
         );
         using var host = builder.Build();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -500,7 +503,10 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
         builder.Services.AddZLinkFramework(_ => { });
         // An owner without a claimed lease has no bound execution admission.
         builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(new ZLinkLocationOptions(), new ZLinkInMemoryLocationStore())
+            new ZLinkLocationRuntime(
+                new ZLinkLocationOptions(),
+                new ZLinkInMemoryLocationRepository()
+            )
         );
         using var host = builder.Build();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();

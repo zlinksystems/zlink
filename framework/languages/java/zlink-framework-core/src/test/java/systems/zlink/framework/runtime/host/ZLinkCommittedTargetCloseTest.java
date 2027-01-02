@@ -12,7 +12,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
@@ -39,7 +39,7 @@ final class ZLinkCommittedTargetCloseTest {
         publicationTerminal = null;
         var entered = new CompletableFuture<Void>();
         var rejectedClose = new CompletableFuture<Void>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var logger = Logger.getLogger("systems.zlink.framework");
         var handler =
                 new Handler() {
@@ -149,7 +149,7 @@ final class ZLinkCommittedTargetCloseTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkInMemoryLocationStore locations, String peer) {
+            RoutingId rid, ZLinkInMemoryLocationRepository locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

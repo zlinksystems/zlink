@@ -10,6 +10,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -335,8 +336,7 @@ final class ZLinkCapacityMetricPollingTest {
     }
 
     private static final class CountingStore {
-        final ZLinkInMemoryProviderLocationStore delegate =
-                new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
         final AtomicInteger capacityReads = new AtomicInteger();
         volatile boolean fail;
         final boolean synchronous;

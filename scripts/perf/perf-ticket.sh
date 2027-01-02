@@ -3,7 +3,7 @@
 #
 #   scripts/perf/perf-ticket.sh submit [-p 1|2|3] [-o owner] [-d "설명"] [--no-wait] -- <command...>
 #       티켓을 만들고(기본) 완료까지 기다린 뒤 명령의 rc로 종료한다. log 경로를 stderr에 찍는다.
-#       -p: 1 감독자 판정 측정, 2 codex 검증(기본), 3 탐색. 같은 우선순위 안에서는 제출 순서.
+#       -p: 1 워커 판정 측정, 2 codex 검증(기본), 3 탐색. 같은 우선순위 안에서는 제출 순서.
 #   scripts/perf/perf-ticket.sh status        # 상태판(QUEUE.md) 출력
 #   scripts/perf/perf-ticket.sh wait <이름>    # 이미 낸 티켓 완료 대기
 #
@@ -29,7 +29,7 @@ wait_ticket() {
     fi
     rp="$(cat "${root}/runner.pid" 2>/dev/null || true)"
     if [ -z "${rp}" ] || ! kill -0 "${rp}" 2>/dev/null; then
-      echo "ticket ${name}: runner가 떠 있지 않다 — 감독자가 scripts/perf/perf-queue-runner.sh를 띄워야 한다" >&2; return 71
+      echo "ticket ${name}: runner가 떠 있지 않다 — 워커가 scripts/perf/perf-queue-runner.sh를 띄워야 한다" >&2; return 71
     fi
     sleep 3
   done

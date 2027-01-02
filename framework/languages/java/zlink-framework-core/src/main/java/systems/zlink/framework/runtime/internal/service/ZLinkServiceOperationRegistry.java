@@ -1109,7 +1109,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         else completions.post(entry);
     }
 
-    public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
+    public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T>
+            implements ZLinkServiceCompletionDispatcher.SelfDispatchedCompletion {
         private enum SubmissionState {
             NOT_STARTED,
             IN_FLIGHT,

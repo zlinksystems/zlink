@@ -31,7 +31,7 @@ public sealed class ClientServerLoopOwnershipTests
     public async Task Five_hosts_with_client_server_channels_start_and_answer_in_one_process()
     {
         const int hostCount = 5;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var hosts = Enumerable.Range(0, hostCount).Select(index => CreateHost(store)).ToArray();
         try
         {
@@ -124,7 +124,7 @@ public sealed class ClientServerLoopOwnershipTests
     [Fact]
     public async Task StoppingOneHostContextLeavesAnotherHostsChannelsReceiving()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var first = CreateHost(store);
         using var second = CreateHost(store);
         Task? firstStop = null;
@@ -174,7 +174,7 @@ public sealed class ClientServerLoopOwnershipTests
         );
     }
 
-    private static IHost CreateHost(ZLinkInMemoryProviderLocationStore store)
+    private static IHost CreateHost(ZLinkInMemoryLocationStore store)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>

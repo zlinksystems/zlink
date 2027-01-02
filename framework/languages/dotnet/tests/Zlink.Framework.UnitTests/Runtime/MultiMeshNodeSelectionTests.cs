@@ -102,7 +102,7 @@ public sealed class MultiMeshNodeSelectionTests
     {
         var sharedRid = RoutingId.From("shared-node-rid");
         var time = TimeProvider.System;
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var locationRuntime = new ZLinkLocationRuntime(options, store, time);
         Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());

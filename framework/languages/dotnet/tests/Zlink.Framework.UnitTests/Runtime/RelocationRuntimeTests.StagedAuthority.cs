@@ -96,7 +96,7 @@ public sealed partial class RelocationRuntimeTests
                 return Task.CompletedTask;
             },
         };
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var leaseStore = new ZLinkProviderLocationRepository(provider);
         var registration = new ZLinkFrameworkRegistration();
         registration.Locations.StoreInstance = provider;

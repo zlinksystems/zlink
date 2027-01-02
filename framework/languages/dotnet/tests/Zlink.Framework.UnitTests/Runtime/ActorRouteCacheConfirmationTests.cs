@@ -7,14 +7,14 @@ namespace Zlink.Framework.UnitTests;
 public sealed class ActorRouteCacheConfirmationTests
 {
     private static readonly ZLinkActorLocationKey Key = new("actor-1");
-    private readonly ZLinkInMemoryLocationStore _store;
+    private readonly ZLinkInMemoryLocationRepository _store;
     private readonly PausableAuthorityStore _reads;
     private readonly ZLinkStoreLocationResolvers _resolvers;
 
     public ActorRouteCacheConfirmationTests()
     {
         var time = new ManualTimeProvider();
-        _store = new ZLinkInMemoryLocationStore(time);
+        _store = new ZLinkInMemoryLocationRepository(time);
         _reads = new PausableAuthorityStore(_store);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         _resolvers = new ZLinkStoreLocationResolvers(
@@ -152,7 +152,7 @@ public sealed class ActorRouteCacheConfirmationTests
         return new ActorRef(row.ActorId, snapshot.ObjectGeneration, row.MeshName, rid);
     }
 
-    private sealed class PausableAuthorityStore(ZLinkInMemoryLocationStore store)
+    private sealed class PausableAuthorityStore(ZLinkInMemoryLocationRepository store)
         : ZLinkLocationStoreTestDouble
     {
         internal bool PauseNextRead { get; set; }

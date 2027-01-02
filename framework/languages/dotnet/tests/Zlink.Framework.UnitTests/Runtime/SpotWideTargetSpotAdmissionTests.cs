@@ -22,7 +22,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             : null;
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var spotId = $"relocating-spot-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
 
