@@ -3821,6 +3821,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return actorRegistry.actorAsync(actorId).thenApply(Optional::ofNullable);
     }
 
+    public record DispatchLocation(Object incarnation, String spotId) {}
+
+    /** A missing Actor has no location. Never look it up again after leaving the registry turn. */
+    public DispatchLocation dispatchLocation(String actorId) {
+        return actorRegistry.inStateLane(() -> actorRegistry.locationOnLane(actorId));
+    }
+
+    public CompletionStage<DispatchLocation> dispatchLocationAsync(String actorId) {
+        return actorRegistry.stateLane.runNowOrQueue(() -> actorRegistry.locationOnLane(actorId));
+    }
+
     public CompletionStage<ZLinkActor> getOrCreateManagedActor(String actorId, String actorType) {
         return getOrCreateManagedActor(actorId, actorType, true);
     }
@@ -5914,6 +5925,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             recordActorCount(entry.context().meshName(), -1);
             acceptedHandoffOperations.remove(actorId);
             return true;
+        }
+
+        private DispatchLocation locationOnLane(String actorId) {
+            var entry = byId.get(actorId);
+            if (entry == null) return null;
+            var context = entry.context();
+            return new DispatchLocation(context, context.spotId().orElseGet(context::entrySpotId));
         }
 
         ActorEntry entry(String actorId) {
