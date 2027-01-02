@@ -1331,14 +1331,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<boolean> {
     const command = wire.command;
     if (command === replyRelayCommand) {
-      const relay = projectMaintenanceReplyRelay(wire, payload);
-      const node = this.requireMeshNode(meshName);
-      const reservation = node.takeRelocatedTerminalReservation?.(relay.operation);
+      const reservation = takeReplyRelayReservation(record);
+      let relay: ServiceMaintenanceReplyRelay;
       let accepted: {
         readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
         readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
       };
       try {
+        relay = projectMaintenanceReplyRelay(wire, payload);
         accepted = await this.handleReplyRelay(meshName, relay, record.sourceNodeRid, signal);
       } catch (error) {
         reservation?.release();
@@ -3766,7 +3766,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             targetFence,
             () => controlDeadlineAtMs,
             window,
-            relocationMetric
+            relocationMetric,
+            !relayReadyAccepted
           );
           if (settlement !== 'source') break;
           const released = await this.releaseSourceAuthority(
@@ -4132,7 +4133,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     target: ServiceWireRelocationTarget,
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
-    relocationMetric?: ZLinkRelocationMetricOperation
+    relocationMetric?: ZLinkRelocationMetricOperation,
+    preserveImmediately = false
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     return await this.untilStopDeadline((activeStopDeadline) =>
       this.runSourceSettlement(
@@ -4142,7 +4144,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         restoreDeadlineAtMs,
         window,
         activeStopDeadline,
-        relocationMetric
+        relocationMetric,
+        preserveImmediately
       )
     );
   }
@@ -4197,7 +4200,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
     activeStopDeadline: () => AbortSignal | undefined,
-    relocationMetric: ZLinkRelocationMetricOperation | undefined
+    relocationMetric: ZLinkRelocationMetricOperation | undefined,
+    preserveImmediately: boolean
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     const owner = { ownerId: primary.ownerId, leaseGeneration: primary.ownerLeaseGeneration };
     const store = this.requireLocationStore();
@@ -4265,9 +4269,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (now >= evidenceDeadlineMs) return 'lost';
       }
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
-      // Preserve fence. A bare runtime stop authorizes it only once the cutover reached the
-      // target, which may commit; an uncertain PREPARE with no cutover ends as stopped.
+      // Preserve fence. Relocation flow §9 also starts Preserve immediately before cutover
+      // when PREPARE has no matching terminal. A bare runtime stop authorizes it only once
+      // the cutover reached the target, which may commit; an uncertain PREPARE with no
+      // cutover ends as stopped.
       const preserve =
+        (!this.disposed && preserveImmediately) ||
         performance.now() >= restoreDeadlineAtMs() ||
         this.options.shutdownRequested?.().aborted === true ||
         (this.disposed && window !== undefined);
@@ -10313,4 +10320,14 @@ async function notifySourcePreservedActorJoinFailure(
   } finally {
     actorJoinProfile.releaseClaim?.();
   }
+}
+
+function takeReplyRelayReservation(record: ReceiveRecord) {
+  const taken = record.takeBoundSessionReservation?.();
+  if (taken !== undefined) return taken;
+  const pending = record.serviceIngress?.boundSessionReservation;
+  if (record.serviceIngress !== undefined && pending !== undefined) {
+    record.serviceIngress.boundSessionReservation = undefined;
+  }
+  return pending;
 }
