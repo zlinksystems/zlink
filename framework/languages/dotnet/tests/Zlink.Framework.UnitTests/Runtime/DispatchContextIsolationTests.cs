@@ -712,7 +712,9 @@ public sealed class DispatchContextIsolationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<ulong> RequestPermitsAtStart { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource<bool> AsyncThrowDone { get; } =
+        public TaskCompletionSource<bool> AsyncThrowStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> ReleaseAsyncThrow { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> CancelObserved { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -741,8 +743,8 @@ public sealed class DispatchContextIsolationTests
 
             if (message.Mode == "async-throw")
             {
-                await Task.Yield();
-                probe.AsyncThrowDone.TrySetResult(true);
+                probe.AsyncThrowStarted.TrySetResult(true);
+                await probe.ReleaseAsyncThrow.Task.ConfigureAwait(false);
                 throw new InvalidOperationException("async failure");
             }
 
@@ -1320,12 +1322,18 @@ public sealed class DispatchContextIsolationTests
             Assert.True(
                 dispatchQueue.TryEnqueue(MakeEncodedWork("async-throw"), CancellationToken.None)
             );
-            Assert.True(
-                dispatchQueue.TryEnqueue(MakeEncodedWork("cancel"), CancellationToken.None)
-            );
-
-            await probe.AsyncThrowDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await probe.CancelObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                Assert.True(
+                    dispatchQueue.TryEnqueue(MakeEncodedWork("cancel"), CancellationToken.None)
+                );
+                await probe.AsyncThrowStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await probe.CancelObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                probe.ReleaseAsyncThrow.TrySetResult(true);
+            }
             Assert.True(probe.ObservedCanBeCanceled);
             await dispatchQueue.DisposeAsync();
             Assert.Equal(0UL, jobQueue.GetStatus().PermitsInUse);
