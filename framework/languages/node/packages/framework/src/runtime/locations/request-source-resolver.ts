@@ -64,6 +64,7 @@ interface VerifiedOwner {
   readonly fence: ZLinkRequestSourceFence;
   /** Confirmed Store expiry (`ExpiresAt`) from the exact owner lease read (§4.1). */
   readonly storeExpiresAt: Date;
+  readonly gracefulRelease?: boolean;
 }
 
 interface InFlightOperation<T> {
@@ -168,6 +169,40 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private disposed = false;
   private readonly placementChanges = new Map<string, Set<() => void>>();
   private readonly targetCandidateChanges = new Map<string, Set<() => void>>();
+  private readonly routeRetentionByMesh = new Map<
+    string,
+    (nodeRidHex: string, nodeGeneration: bigint) => boolean
+  >();
+
+  bindRouteRetention(
+    meshName: string,
+    retainsRoute: (nodeRidHex: string, nodeGeneration: bigint) => boolean
+  ): () => void {
+    this.routeRetentionByMesh.set(meshName, retainsRoute);
+    return () => {
+      if (this.routeRetentionByMesh.get(meshName) === retainsRoute) {
+        this.routeRetentionByMesh.delete(meshName);
+      }
+    };
+  }
+
+  isDescriptorMissingFromScan(
+    meshName: string,
+    nodeRidHex: string,
+    nodeGeneration: bigint
+  ): boolean {
+    const observation = this.state.meshes.get(meshName);
+    if (observation === undefined || observation.read === 0) return false;
+    const entry = this.findEntry(this.state, meshName, nodeRidHex, nodeGeneration);
+    return entry !== undefined && !entry.removed && entry.appliedDescriptorSeq < observation.read;
+  }
+
+  onEndedAdmissionRemoved(meshName: string, nodeRidHex: string, nodeGeneration: bigint): void {
+    const entry = this.findEntry(this.state, meshName, nodeRidHex, nodeGeneration);
+    if (entry !== undefined && !entry.removed && entry.verified?.gracefulRelease === true) {
+      entry.verified = undefined;
+    }
+  }
   private readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
 
   constructor(private readonly options: ZLinkRequestSourceResolverOptions) {
@@ -405,7 +440,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         nextDescriptor !== undefined &&
         hasValidDescriptorIdentity(nextDescriptor) &&
         sameToken(live.token, tokenOf(nextDescriptor)) &&
-        this.usableVerified(live.entry) !== undefined
+        this.usableVerifiedForTarget(live.entry) !== undefined
       ) {
         retained.push(live);
       }
@@ -475,7 +510,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           if (entry.removed) continue;
           const published = snapshots.get(entry);
           const currentDescriptor = entry.descriptor;
-          const usable = this.usableVerified(entry);
+          const usable = this.usableVerifiedForTarget(entry);
           if (
             published === undefined ||
             currentDescriptor === undefined ||
@@ -681,7 +716,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     const live: ZLinkMeshNodeDescriptor[] = [];
     for (const snapshot of observation.liveEntries) {
       if (snapshot.entry.removed) continue;
-      const usable = this.usableVerified(snapshot.entry);
+      const usable = this.usableVerifiedForTarget(snapshot.entry);
       if (
         hasValidDescriptorIdentity(snapshot.descriptor) &&
         usable !== undefined &&
@@ -803,7 +838,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     const current = this.state;
     const existing = this.findEntry(current, meshName, nodeRidStorageHex, nodeGeneration);
     if (existing !== undefined) {
-      const usable = this.usableVerified(existing);
+      const usable = this.usableVerifiedForInboundSource(existing);
       if (usable !== undefined) return usable.fence;
       if (existing.inFlight !== undefined && !existing.inFlight.controller.signal.aborted) {
         return this.awaitInFlight(existing.inFlight, signal);
@@ -887,7 +922,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       if (known !== undefined && hasValidDescriptorIdentity(known)) {
         const result = await this.readExactOwnerLease(known.ownerId, current, signal);
         if (!this.isActiveEntry(current, entry)) return undefined;
-        const usable = this.usableVerified(entry);
+        const usable = this.usableVerifiedForInboundSource(entry);
         if (usable !== undefined) return usable.fence;
         // §4.1: if the lease carries another token, reread descriptors once to verify it.
         if (result.kind === 'found' && result.token.leaseGeneration !== known.leaseGeneration) {
@@ -922,7 +957,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     if (!hasValidDescriptorIdentity(descriptor)) return undefined;
     await this.readExactOwnerLease(descriptor.ownerId, current, signal);
     if (!this.isActiveEntry(current, entry)) return undefined;
-    return this.usableVerified(entry)?.fence;
+    return this.usableVerifiedForInboundSource(entry)?.fence;
   }
 
   private scanDescriptors(
@@ -975,7 +1010,17 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     const verified = entry.verified;
     if (result.kind === 'missing') {
       if (verified?.token.ownerId === ownerId) {
-        entry.verified = undefined;
+        if (
+          result.storeNow !== undefined &&
+          result.storeNow.getTime() < verified.storeExpiresAt.getTime() &&
+          this.hasStoreTimeReached?.(verified.storeExpiresAt) !== true &&
+          this.hasRetainedRouteForGracefulRelease(entry)
+        ) {
+          entry.verified =
+            verified.gracefulRelease === true ? verified : { ...verified, gracefulRelease: true };
+        } else {
+          entry.verified = undefined;
+        }
       }
       entry.appliedLeaseSeq = sequence;
       return;
@@ -991,8 +1036,18 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         entry.appliedLeaseSeq = sequence;
         return;
       }
-      if (result.leaseExpiresAt.getTime() > verified.storeExpiresAt.getTime()) {
-        entry.verified = { ...verified, storeExpiresAt: result.leaseExpiresAt };
+      if (
+        result.leaseExpiresAt.getTime() > verified.storeExpiresAt.getTime() ||
+        verified.gracefulRelease === true
+      ) {
+        entry.verified = {
+          ...verified,
+          storeExpiresAt:
+            result.leaseExpiresAt.getTime() > verified.storeExpiresAt.getTime()
+              ? result.leaseExpiresAt
+              : verified.storeExpiresAt,
+          gracefulRelease: false
+        };
       }
       entry.appliedLeaseSeq = sequence;
       return;
@@ -1023,20 +1078,41 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   }
 
   private hasUsableVerified(entry: PeerEntry): boolean {
-    return (
-      entry.verified !== undefined &&
-      this.hasStoreTimeReached?.(entry.verified.storeExpiresAt) !== true
-    );
+    return this.usableVerifiedForTarget(entry) !== undefined;
   }
 
-  private usableVerified(entry: PeerEntry): VerifiedOwner | undefined {
+  private usableVerifiedForTarget(entry: PeerEntry): VerifiedOwner | undefined {
     const verified = entry.verified;
     if (verified === undefined) return undefined;
-    if (!this.hasUsableVerified(entry)) {
+    if (this.hasStoreTimeReached?.(verified.storeExpiresAt) === true) {
       entry.verified = undefined;
       return undefined;
     }
+    return verified.gracefulRelease === true ? undefined : verified;
+  }
+
+  private usableVerifiedForInboundSource(entry: PeerEntry): VerifiedOwner | undefined {
+    const verified = entry.verified;
+    if (verified === undefined) return undefined;
+    if (this.hasStoreTimeReached?.(verified.storeExpiresAt) === true) {
+      entry.verified = undefined;
+      return undefined;
+    }
+    if (!this.retainsRoute(entry)) {
+      if (verified.gracefulRelease === true) entry.verified = undefined;
+      return undefined;
+    }
     return verified;
+  }
+
+  private retainsRoute(entry: PeerEntry): boolean {
+    const retains = this.routeRetentionByMesh.get(entry.meshName);
+    return retains === undefined || retains(entry.ridHex, entry.nodeGeneration);
+  }
+
+  private hasRetainedRouteForGracefulRelease(entry: PeerEntry): boolean {
+    const retains = this.routeRetentionByMesh.get(entry.meshName);
+    return retains !== undefined && retains(entry.ridHex, entry.nodeGeneration);
   }
 
   private pruneUnseenEntries(

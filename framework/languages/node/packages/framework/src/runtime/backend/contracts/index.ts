@@ -291,6 +291,12 @@ export interface ZLinkBackendMeshNode {
   isPeerRouteReady?(targetRid: unknown, lifecycleGeneration?: bigint): boolean;
   retainsPeerAdmission?(targetRid: unknown, lifecycleGeneration?: bigint): boolean;
   retireEndedAdmission?(targetRid: unknown, lifecycleGeneration?: bigint): void;
+  setEndedAdmissionRemovedObserver?(
+    observer?: (nodeRoutingId: string, lifecycleGeneration: bigint) => void
+  ): void;
+  retireMissingManualPeerAdmissions?(
+    isDescriptorMissingFromScan: (nodeRoutingId: string, lifecycleGeneration: bigint) => boolean
+  ): void;
   waitForPeerRoute?(
     targetRid: unknown,
     lifecycleGeneration: bigint,

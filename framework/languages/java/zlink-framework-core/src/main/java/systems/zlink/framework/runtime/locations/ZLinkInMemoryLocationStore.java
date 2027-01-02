@@ -621,7 +621,7 @@ public final class ZLinkInMemoryLocationStore
                     LeaseRow current = leases.get(ownerId);
                     if (current == null || !current.expiresAt().isAfter(now)) {
                         leases.remove(ownerId);
-                        return completed(new ZLinkOwnerLeaseMissing());
+                        return completed(new ZLinkOwnerLeaseMissing(now));
                     }
                     return completed(
                             new ZLinkOwnerLeaseFound(current.token(), current.expiresAt(), now));

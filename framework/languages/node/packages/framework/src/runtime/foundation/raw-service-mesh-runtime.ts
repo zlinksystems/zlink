@@ -515,6 +515,26 @@ export class RawServiceMeshRuntime {
     }
   }
 
+  observeEndedAdmissionRemoved(
+    observer?: (nodeRoutingId: string, lifecycleGeneration: bigint) => void
+  ): void {
+    this.topology.observeEndedAdmissionRemoved(observer);
+  }
+
+  retireMissingManualPeerAdmissions(
+    isDescriptorMissingFromScan: (nodeRoutingId: string, lifecycleGeneration: bigint) => boolean
+  ): void {
+    if (
+      this.topology.retireMissingManualPeerAdmissions(
+        this.receiveStartSeq,
+        (rid) => this.expectedPeers.has(rid),
+        isDescriptorMissingFromScan
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
+  }
+
   connectPeerEndpoint(endpoint: string): void {
     this.requireStarted().connect(endpoint);
     this.endpointOnlyPeers.add(endpoint);

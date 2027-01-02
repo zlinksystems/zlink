@@ -54,7 +54,7 @@ export type ZLinkOwnerLeaseReadResult =
       readonly leaseExpiresAt: Date;
       readonly storeNow: Date;
     }
-  | { readonly kind: 'missing' };
+  | { readonly kind: 'missing'; readonly storeNow?: Date };
 
 export type ZLinkOwnerLeaseRenewed = Extract<
   ZLinkOwnerLeaseRenewResult,

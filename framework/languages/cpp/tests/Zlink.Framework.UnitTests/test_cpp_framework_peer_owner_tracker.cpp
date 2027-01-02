@@ -1909,3 +1909,80 @@ TEST (PeerOwnerTracker, RouteCache_EvictedExpiredSpotDoesNotReturnRetainedOnComm
     ASSERT_TRUE (observed_resolvers.resolve_actor_address ("actor-time").result ().value ());
     EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 2);
 }
+
+TEST (PeerOwnerTracker, GracefulReleaseRetainsInboundSourceUntilEndedAdmissionRemovedOrExpiry)
+{
+    in_memory_location_repository_t store;
+    std::atomic<std::int64_t> confirmed_sec{10};
+    peer_owner_tracker_t tracker (
+      store, [&confirmed_sec] (std::chrono::system_clock::time_point expires_at) {
+          return at_sec (confirmed_sec.load (std::memory_order_acquire)) >= expires_at;
+      });
+    std::atomic<bool> route_retained{true};
+    tracker.bind_route_retention (
+      "mesh-a", [&route_retained] (const std::vector<std::uint8_t> &, std::uint64_t) {
+          return route_retained.load (std::memory_order_acquire);
+      });
+
+    const auto desc = make_descriptor ("mesh-a", "peer-graceful", 1, "owner-g", 1);
+    const auto rid_bytes = desc.rid.to_bytes ();
+    const auto next_read = [&] { return owner_lease_read_order_t::begin (tracker.store_epoch ()); };
+    const auto always_connected = [] (const zlink::routing_id_t &, std::uint64_t) { return true; };
+
+    tracker.observe_descriptors ("mesh-a", next_read (), {desc}, always_connected);
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 1}, at_sec (50), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    auto auto_excluded = tracker.channel_exclusion ("mesh-a", rid_bytes, 1, true);
+    auto manual_excluded = tracker.channel_exclusion ("mesh-a", rid_bytes, 1, false);
+    EXPECT_FALSE (auto_excluded ());
+    EXPECT_FALSE (manual_excluded ());
+
+    // Missing with store_now < expires_at and retained route enters graceful release:
+    // inbound source stays usable, channel target selection excludes immediately.
+    tracker.on_owner_lease_read ("owner-g", next_read (), owner_lease_missing_t{at_sec (20)});
+    EXPECT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    EXPECT_TRUE (auto_excluded ());
+    EXPECT_TRUE (manual_excluded ());
+
+    // Ended-admission removal discards the gracefully-released value immediately.
+    tracker.on_ended_admission_removed ("mesh-a", rid_bytes, 1);
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    // Re-verify as non-graceful: ended-admission removal must NOT discard a non-graceful value.
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 1}, at_sec (50), at_sec (25)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    tracker.on_ended_admission_removed ("mesh-a", rid_bytes, 1);
+    EXPECT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    // Enter graceful release again, then advance confirmed Store time to ExpiresAt -> discards.
+    tracker.on_owner_lease_read ("owner-g", next_read (), owner_lease_missing_t{at_sec (30)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    confirmed_sec.store (50, std::memory_order_release);
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    // Missing with store_now >= expires_at discards immediately.
+    confirmed_sec.store (10, std::memory_order_release);
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 1}, at_sec (50), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    tracker.on_owner_lease_read ("owner-g", next_read (), owner_lease_missing_t{at_sec (50)});
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    // Missing with a different owner token (Found) discards immediately even with retained route.
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 1}, at_sec (50), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 2}, at_sec (80), at_sec (20)});
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    // Missing without a retained route discards immediately.
+    tracker.on_owner_lease_read ("owner-g", next_read (),
+                                 owner_lease_found_t{{"owner-g", 1}, at_sec (50), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+    route_retained.store (false, std::memory_order_release);
+    tracker.on_owner_lease_read ("owner-g", next_read (), owner_lease_missing_t{at_sec (20)});
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+}

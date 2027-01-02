@@ -760,9 +760,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     if (stopped.stop_requested ()
                         || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
                         co_return;
-                    if (!defer_missing)
+                    if (!defer_missing) {
                         _live_store->peer_owner_tracker ()->confirm_absence (loop.mesh_name,
                                                                              scan->read_identity);
+                        for (const auto &mesh_node : loop.mesh_nodes)
+                            mesh_node->retire_missing_manual_peer_admissions ();
+                    }
                     std::shared_ptr<const live_location_reader_t::mesh_sources_t> descriptors{
                       scan, &scan->sources};
                     std::vector<std::string> object_hosts;
@@ -815,9 +818,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                           stopped, [loop] (const auto &rid, auto generation) {
                               return loop->retains_admission (rid, generation);
                           });
-                        if (!defer_missing)
+                        if (!defer_missing) {
                             _live_store->peer_owner_tracker ()->confirm_absence (
                               loop->mesh_name, latest->read_identity);
+                            for (const auto &mesh_node : loop->mesh_nodes)
+                                mesh_node->retire_missing_manual_peer_admissions ();
+                        }
                         descriptors = {latest, &latest->sources};
                         loop->published_owner = owner;
                     }

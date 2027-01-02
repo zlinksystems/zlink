@@ -873,6 +873,18 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.runtime?.retireEndedAdmission(String(targetRid), lifecycleGeneration);
   }
 
+  setEndedAdmissionRemovedObserver(
+    observer?: (nodeRoutingId: string, lifecycleGeneration: bigint) => void
+  ): void {
+    this.runtime?.observeEndedAdmissionRemoved(observer);
+  }
+
+  retireMissingManualPeerAdmissions(
+    isDescriptorMissingFromScan: (nodeRoutingId: string, lifecycleGeneration: bigint) => boolean
+  ): void {
+    this.runtime?.retireMissingManualPeerAdmissions(isDescriptorMissingFromScan);
+  }
+
   sendToNode(
     targetRid: unknown,
     parts: MessageLike | readonly MessageLike[]

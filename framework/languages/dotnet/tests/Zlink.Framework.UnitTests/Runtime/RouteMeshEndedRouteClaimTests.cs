@@ -400,6 +400,12 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         await using var first = fixture.Connect();
         var generation = await fixture.AdmitAsync(first);
+        fixture.Node.SetPeerExpectation(
+            fixture.PeerRid,
+            fixture.PeerEndpoint,
+            ZLinkServiceSecurityIdentity.Plaintext,
+            Lifecycle
+        );
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
         owners.ObserveOwnerLease(
             descriptor.OwnerId,

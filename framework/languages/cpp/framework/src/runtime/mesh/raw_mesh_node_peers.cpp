@@ -613,6 +613,16 @@ void raw_mesh_node_owner_t::retire_ended_admission (
         signal_activity ();
 }
 
+void raw_mesh_node_owner_t::retire_missing_manual_peer_admissions ()
+{
+    auto [retired, notify] = _lane.run_sync (
+      [this] { return _topology.retire_missing_manual_peer_admissions_on_lane (); });
+    if (notify)
+        notify ();
+    if (retired)
+        signal_activity ();
+}
+
 std::function<void ()>
 raw_mesh_node_owner_t::forget_peer_owned (const std::vector<std::uint8_t> &node_routing_id,
                                           const std::string &endpoint)

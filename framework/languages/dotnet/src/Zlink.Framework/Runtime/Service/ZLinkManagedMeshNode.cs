@@ -108,6 +108,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal readonly Dictionary<RoutingId, Peer> _peersByRid;
     private readonly Dictionary<RoutingId, ZLinkMeshPeerExpectation> _peerExpectations = new();
     private readonly Dictionary<RoutingId, EndedAdmission> _endedAdmissions = new();
+    private readonly ConcurrentDictionary<(RoutingId, ulong), byte> _retainedRoutes = new();
     private readonly Dictionary<RoutingId, ulong> _withdrawnAdmittedLifecycles = new();
     private long _receiveStartSeq;
     private int _retiredEndedAdmissionCount;
@@ -753,17 +754,43 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         SignalChannelSelectionChangedUnderLock();
     }
 
+    internal bool RetainsAdmissionFast(RoutingId peerRid, ulong lifecycleGeneration) =>
+        !peerRid.IsEmpty
+        && lifecycleGeneration != 0
+        && _retainedRoutes.ContainsKey((peerRid, lifecycleGeneration));
+
+    private void SyncRetainedRouteUnderLock(RoutingId peerRid, ulong lifecycleGeneration)
+    {
+        if (peerRid.IsEmpty || lifecycleGeneration == 0)
+            return;
+        if (RetainsAdmissionUnderLock(peerRid, lifecycleGeneration))
+            _retainedRoutes[(peerRid, lifecycleGeneration)] = 0;
+        else
+            _retainedRoutes.TryRemove((peerRid, lifecycleGeneration), out _);
+    }
+
     private void SetEndedAdmissionUnderLock(RoutingId peerRid, EndedAdmission ended)
     {
-        var hadRetired =
-            _endedAdmissions.TryGetValue(peerRid, out var existing)
-            && existing.RetiredAfterReceiveSeq >= 0;
+        var hadExisting = _endedAdmissions.TryGetValue(peerRid, out var existing);
+        var hadRetired = hadExisting && existing.RetiredAfterReceiveSeq >= 0;
         var hasRetired = ended.RetiredAfterReceiveSeq >= 0;
         _endedAdmissions[peerRid] = ended;
         if (hasRetired && !hadRetired)
             Interlocked.Increment(ref _retiredEndedAdmissionCount);
         else if (!hasRetired && hadRetired)
             Interlocked.Decrement(ref _retiredEndedAdmissionCount);
+        SyncRetainedRouteUnderLock(peerRid, ended.LifecycleGeneration);
+        if (hadExisting && existing.LifecycleGeneration != ended.LifecycleGeneration)
+        {
+            var retainsExisting = RetainsAdmissionUnderLock(peerRid, existing.LifecycleGeneration);
+            SyncRetainedRouteUnderLock(peerRid, existing.LifecycleGeneration);
+            PeerOwnerValues?.PruneMissingDescriptorEntry(
+                _meshName,
+                peerRid,
+                existing.LifecycleGeneration,
+                retainsExisting
+            );
+        }
     }
 
     private bool RemoveEndedAdmissionUnderLock(RoutingId peerRid, out EndedAdmission removed)
@@ -772,6 +799,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return false;
         if (removed.RetiredAfterReceiveSeq >= 0)
             Interlocked.Decrement(ref _retiredEndedAdmissionCount);
+        var retainsAdmission = RetainsAdmissionUnderLock(peerRid, removed.LifecycleGeneration);
+        SyncRetainedRouteUnderLock(peerRid, removed.LifecycleGeneration);
+        PeerOwnerValues?.PruneMissingDescriptorEntry(
+            _meshName,
+            peerRid,
+            removed.LifecycleGeneration,
+            retainsAdmission
+        );
         return true;
     }
 
@@ -795,7 +830,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     private void ClearAllEndedAdmissionsUnderLock()
     {
         List<(RoutingId PeerRid, ulong LifecycleGeneration)>? cleared = null;
-        if (PeerOwnerValues is not null && _endedAdmissions.Count != 0)
+        if (_endedAdmissions.Count != 0)
         {
             cleared = new List<(RoutingId, ulong)>(_endedAdmissions.Count);
             foreach (var pair in _endedAdmissions)
@@ -808,8 +843,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             foreach (var (peerRid, lifecycle) in cleared)
             {
-                if (!RetainsAdmissionUnderLock(peerRid, lifecycle))
-                    PeerOwnerValues?.PruneMissingDescriptorEntry(_meshName, peerRid, lifecycle);
+                var retainsAdmission = RetainsAdmissionUnderLock(peerRid, lifecycle);
+                SyncRetainedRouteUnderLock(peerRid, lifecycle);
+                PeerOwnerValues?.PruneMissingDescriptorEntry(
+                    _meshName,
+                    peerRid,
+                    lifecycle,
+                    retainsAdmission
+                );
             }
         }
     }
@@ -863,15 +904,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             foreach (var peerRid in toRemove)
             {
                 if (RemoveEndedAdmissionUnderLock(peerRid, out var ended))
-                {
                     RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
-                    if (!RetainsAdmissionUnderLock(peerRid, ended.LifecycleGeneration))
-                        PeerOwnerValues?.PruneMissingDescriptorEntry(
-                            _meshName,
-                            peerRid,
-                            ended.LifecycleGeneration
-                        );
-                }
             }
         });
     }
@@ -892,12 +925,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             RemoveEndedAdmissionUnderLock(peerRid, out _);
             RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
-            if (!RetainsAdmissionUnderLock(peerRid, ended.LifecycleGeneration))
-                PeerOwnerValues?.PruneMissingDescriptorEntry(
-                    _meshName,
-                    peerRid,
-                    ended.LifecycleGeneration
-                );
         }
     }
 
@@ -12266,11 +12293,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         peer.State = peer.Admission is { RuntimeState: ZLinkFrameworkRuntimeState.Draining }
             ? MeshPeerState.Draining
             : MeshPeerState.Admitted;
-        RemoveEndedAdmissionUnderLock(peer.RoutingId, out _);
-        _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         // Admission enables probes; descriptor updates retain that liveness epoch.
         var startLiveness = !peer.Admitted || peer.Liveness is null;
         peer.Admitted = true;
+        SyncRetainedRouteUnderLock(peer.RoutingId, peer.LifecycleGeneration);
+        RemoveEndedAdmissionUnderLock(peer.RoutingId, out _);
+        _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         if (startLiveness)
         {
             peer.Liveness = new ZLinkServiceLiveness(
@@ -15557,7 +15585,57 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal void PruneMissingOwners() =>
         RunState(() =>
         {
-            PeerOwnerValues?.PruneMissingDescriptors(
+            if (PeerOwnerValues is not { } peerOwners)
+                return;
+            var markedEnded = false;
+            if (_endedAdmissions.Count != 0)
+            {
+                List<RoutingId>? toRetire = null;
+                foreach (var (peerRid, ended) in _endedAdmissions)
+                {
+                    if (
+                        !_peerExpectations.ContainsKey(peerRid)
+                        && ended.RetiredAfterReceiveSeq < 0
+                        && peerOwners.IsDescriptorMissingFromScan(
+                            _meshName,
+                            peerRid,
+                            ended.LifecycleGeneration
+                        )
+                    )
+                        (toRetire ??= []).Add(peerRid);
+                }
+                if (toRetire is not null)
+                {
+                    foreach (var peerRid in toRetire)
+                        markedEnded |= MarkEndedAdmissionRetiredUnderLock(peerRid);
+                }
+            }
+            foreach (var (peerRid, peer) in _peersByRid)
+            {
+                if (
+                    !_peerExpectations.ContainsKey(peerRid)
+                    && peer.Admitted
+                    && peer.RouteGeneration != 0
+                )
+                {
+                    if (
+                        peerOwners.IsDescriptorMissingFromScan(
+                            _meshName,
+                            peerRid,
+                            peer.LifecycleGeneration
+                        )
+                    )
+                        _withdrawnAdmittedLifecycles[peerRid] = peer.LifecycleGeneration;
+                    else if (
+                        _withdrawnAdmittedLifecycles.TryGetValue(peerRid, out var withdrawn)
+                        && withdrawn == peer.LifecycleGeneration
+                    )
+                        _withdrawnAdmittedLifecycles.Remove(peerRid);
+                }
+            }
+            if (markedEnded)
+                SignalReceiveOwner();
+            peerOwners.PruneMissingDescriptors(
                 _meshName,
                 (rid, generation) => RetainsAdmissionUnderLock(rid, generation)
             );
@@ -15593,8 +15671,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     }
 
     private bool IsPeerOwnerKnownInvalidUnderLock(RoutingId peerRid) =>
-        _peerExpectations.ContainsKey(peerRid)
-        && _peersByRid.TryGetValue(peerRid, out var peer)
+        _peersByRid.TryGetValue(peerRid, out var peer)
         && PeerOwnerValues?.IsTargetOwnerKnownInvalid(_meshName, peerRid, peer.LifecycleGeneration)
             == true;
 
@@ -16206,6 +16283,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
+        SyncRetainedRouteUnderLock(peer.RoutingId, peer.LifecycleGeneration);
         if (!RetainsAdmissionUnderLock(peer.RoutingId, peer.LifecycleGeneration))
             PeerOwnerValues?.PruneMissingDescriptorEntry(
                 _meshName,

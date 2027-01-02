@@ -71,6 +71,7 @@ struct verified_owner_t
     owner_token_t token;
     std::chrono::system_clock::time_point expires_at{};
     descriptor_ptr_t descriptor;
+    bool graceful_release = false;
 };
 
 struct peer_entry_t
@@ -181,26 +182,72 @@ struct peer_owner_tracker_t::context_t
         return !entry.removed && is_current_state (expected);
     }
 
-    // Checks expiry outside entry->mutex so store_time_reached never runs under a lock.
-    std::optional<verified_owner_t>
-    load_usable_verified (const std::shared_ptr<peer_entry_t> &entry) const
+    bool retains_route (const std::string &mesh_name,
+                        const std::vector<std::uint8_t> &rid,
+                        std::uint64_t node_generation) const
     {
-        std::optional<verified_owner_t> candidate;
+        route_retention_t fn;
         {
+            const std::lock_guard lock (config_mutex);
+            const auto found = route_retentions.find (mesh_name);
+            if (found != route_retentions.end ())
+                fn = found->second;
+        }
+        return !fn || fn (rid, node_generation);
+    }
+
+    bool has_retained_route_for_graceful_release (const std::string &mesh_name,
+                                                  const std::vector<std::uint8_t> &rid,
+                                                  std::uint64_t node_generation) const
+    {
+        route_retention_t fn;
+        {
+            const std::lock_guard lock (config_mutex);
+            const auto found = route_retentions.find (mesh_name);
+            if (found != route_retentions.end ())
+                fn = found->second;
+        }
+        return fn && fn (rid, node_generation);
+    }
+
+    // Checks expiry and route retention outside entry->mutex so callbacks never run under a lock.
+    std::optional<verified_owner_t>
+    load_usable_verified_for_inbound_source (const peer_key_t &key,
+                                             const std::shared_ptr<peer_entry_t> &entry) const
+    {
+        for (;;) {
+            std::optional<verified_owner_t> candidate;
+            {
+                const std::lock_guard lock (entry->mutex);
+                candidate = entry->verified;
+            }
+            if (!candidate)
+                return std::nullopt;
+            const bool expired = has_store_time_reached (candidate->expires_at);
+            const bool dropped =
+              expired
+              || (candidate->graceful_release
+                  && !retains_route (key.mesh_name, key.node_rid, key.node_generation));
+            if (!dropped)
+                return candidate;
             const std::lock_guard lock (entry->mutex);
-            candidate = entry->verified;
+            if (entry->verified && entry->verified->token == candidate->token
+                && entry->verified->expires_at == candidate->expires_at
+                && entry->verified->graceful_release == candidate->graceful_release) {
+                entry->verified.reset ();
+                return std::nullopt;
+            }
         }
-        if (!candidate)
+    }
+
+    std::optional<verified_owner_t>
+    load_usable_verified_for_target (const peer_key_t &key,
+                                     const std::shared_ptr<peer_entry_t> &entry) const
+    {
+        const auto candidate = load_usable_verified_for_inbound_source (key, entry);
+        if (!candidate || candidate->graceful_release)
             return std::nullopt;
-        if (!has_store_time_reached (candidate->expires_at))
-            return candidate;
-        const std::lock_guard lock (entry->mutex);
-        if (entry->verified && entry->verified->token == candidate->token
-            && entry->verified->expires_at == candidate->expires_at) {
-            entry->verified.reset ();
-            return std::nullopt;
-        }
-        return entry->verified;
+        return candidate;
     }
 
     // Must be called with state->map_mutex AND entry->mutex held (in that order).
@@ -232,12 +279,15 @@ struct peer_owner_tracker_t::context_t
     }
 
     // Must be called with entry->mutex held.
-    // `reached_expiry` is evaluated outside the mutex before calling when a Found lease is valid.
+    // `reached_expiry`, `has_retained_route`, and `existing_reached_expiry` are evaluated outside
+    // entry->mutex before calling.
     std::optional<verified_owner_t> apply_lease_locked (peer_entry_t &entry,
                                                         std::uint64_t sequence,
                                                         const owner_token_t &expected_token,
                                                         const owner_lease_read_result_t &result,
                                                         bool reached_expiry,
+                                                        bool has_retained_route,
+                                                        bool existing_reached_expiry,
                                                         bool *lease_token_mismatch = nullptr) const
     {
         if (lease_token_mismatch)
@@ -257,10 +307,23 @@ struct peer_owner_tracker_t::context_t
                 return std::nullopt;
             }
             if (found->lease_expires_at > found->store_now && !reached_expiry) {
-                verified_owner_t next{expected_token, found->lease_expires_at, entry.descriptor};
+                verified_owner_t next{expected_token, found->lease_expires_at, entry.descriptor,
+                                      false};
                 entry.verified = next;
                 return next;
             }
+            entry.verified.reset ();
+            return std::nullopt;
+        }
+        if (const auto *missing = std::get_if<owner_lease_missing_t> (&result);
+            missing && entry.verified && entry.verified->token == expected_token
+            && has_retained_route && !existing_reached_expiry
+            && missing->store_now != std::chrono::system_clock::time_point{}
+            && missing->store_now < entry.verified->expires_at) {
+            verified_owner_t next{expected_token, entry.verified->expires_at, entry.descriptor,
+                                  true};
+            entry.verified = next;
+            return next;
         }
         entry.verified.reset ();
         return std::nullopt;
@@ -273,11 +336,12 @@ struct peer_owner_tracker_t::context_t
     }
 
     void finish_validation (const store_state_ptr_t &expected_state,
+                            const peer_key_t &key,
                             const std::shared_ptr<peer_entry_t> &entry,
                             const completion_ptr_t &target,
                             std::exception_ptr failure) const
     {
-        const auto current = load_usable_verified (entry);
+        const auto current = load_usable_verified_for_inbound_source (key, entry);
         descriptor_ptr_t value;
         std::exception_ptr to_fail;
         {
@@ -332,7 +396,7 @@ struct peer_owner_tracker_t::context_t
               ctx->store->read_owner_lease (descriptor->owner_id));
         }
         catch (...) {
-            ctx->finish_validation (expected_state, entry, target, std::current_exception ());
+            ctx->finish_validation (expected_state, key, entry, target, std::current_exception ());
             return;
         }
         detail::observe_task_terminal (
@@ -340,7 +404,7 @@ struct peer_owner_tracker_t::context_t
           [pending, ctx, expected_state, key, entry, expected_token, lease_identity, target,
            allow_reread_on_mismatch] (const result_t<owner_lease_read_result_t> &result) {
               if (!result.has_value ()) {
-                  ctx->finish_validation (expected_state, entry, target, result.exception ());
+                  ctx->finish_validation (expected_state, key, entry, target, result.exception ());
                   return;
               }
               bool reread_descriptor = false;
@@ -352,13 +416,29 @@ struct peer_owner_tracker_t::context_t
               const bool response_token_mismatch =
                 found_lease != nullptr && !expected_token.matches (found_lease->token);
               const bool reached_expiry = ctx->lease_reached_expiry (result.value ());
+              bool has_retained_route = false;
+              bool existing_reached_expiry = false;
+              if (!found_lease) {
+                  std::optional<std::chrono::system_clock::time_point> existing_expires_at;
+                  {
+                      const std::lock_guard lock (entry->mutex);
+                      if (entry->verified)
+                          existing_expires_at = entry->verified->expires_at;
+                  }
+                  if (existing_expires_at) {
+                      has_retained_route = ctx->has_retained_route_for_graceful_release (
+                        key.mesh_name, key.node_rid, key.node_generation);
+                      existing_reached_expiry = ctx->has_store_time_reached (*existing_expires_at);
+                  }
+              }
               {
                   const std::lock_guard lock (entry->mutex);
                   if (ctx->is_current_entry (expected_state, *entry)) {
                       bool lease_token_mismatch = false;
-                      (void) ctx->apply_lease_locked (*entry, lease_identity.sequence,
-                                                      expected_token, result.value (),
-                                                      reached_expiry, &lease_token_mismatch);
+                      (void) ctx->apply_lease_locked (
+                        *entry, lease_identity.sequence, expected_token, result.value (),
+                        reached_expiry, has_retained_route, existing_reached_expiry,
+                        &lease_token_mismatch);
                       if (!entry->verified && allow_reread_on_mismatch) {
                           const bool descriptor_token_changed =
                             entry->descriptor && token_of (*entry->descriptor) != expected_token;
@@ -374,7 +454,7 @@ struct peer_owner_tracker_t::context_t
               } else if (reread_descriptor) {
                   find_and_verify (ctx, expected_state, key, entry, target, false);
               } else {
-                  ctx->finish_validation (expected_state, entry, target, {});
+                  ctx->finish_validation (expected_state, key, entry, target, {});
               }
           });
     }
@@ -393,19 +473,19 @@ struct peer_owner_tracker_t::context_t
               std::make_shared<task_t<descriptor_ptr_t>> (find_descriptor_coro (ctx->store, key));
         }
         catch (...) {
-            ctx->finish_validation (expected_state, entry, target, std::current_exception ());
+            ctx->finish_validation (expected_state, key, entry, target, std::current_exception ());
             return;
         }
         detail::observe_task_terminal (
           *pending, [pending, ctx, expected_state, key, entry, desc_identity, target,
                      allow_reread_on_mismatch] (const result_t<descriptor_ptr_t> &result) {
               if (!result.has_value ()) {
-                  ctx->finish_validation (expected_state, entry, target, result.exception ());
+                  ctx->finish_validation (expected_state, key, entry, target, result.exception ());
                   return;
               }
               const auto &found = result.value ();
               if (!found) {
-                  ctx->finish_validation (expected_state, entry, target, {});
+                  ctx->finish_validation (expected_state, key, entry, target, {});
                   return;
               }
               descriptor_ptr_t next_descriptor;
@@ -421,13 +501,14 @@ struct peer_owner_tracker_t::context_t
                           next_descriptor = entry->descriptor;
                   }
               }
-              if (current && !next_descriptor && !ctx->load_usable_verified (entry)) {
+              if (current && !next_descriptor
+                  && !ctx->load_usable_verified_for_inbound_source (key, entry)) {
                   const std::lock_guard lock (entry->mutex);
                   if (ctx->is_current_entry (expected_state, *entry))
                       next_descriptor = entry->descriptor;
               }
               if (!current || !next_descriptor) {
-                  ctx->finish_validation (expected_state, entry, target, {});
+                  ctx->finish_validation (expected_state, key, entry, target, {});
                   return;
               }
               verify_lease (ctx, expected_state, key, entry, next_descriptor, target,
@@ -437,11 +518,12 @@ struct peer_owner_tracker_t::context_t
 
     static void complete_if_still_current (const std::shared_ptr<context_t> &ctx,
                                            const store_state_ptr_t &expected_state,
+                                           const peer_key_t &key,
                                            const std::shared_ptr<peer_entry_t> &entry,
                                            const completion_ptr_t &expected_waiter,
                                            const owner_token_t &expected_token)
     {
-        const auto current = ctx->load_usable_verified (entry);
+        const auto current = ctx->load_usable_verified_for_inbound_source (key, entry);
         descriptor_ptr_t value;
         bool should_complete = false;
         {
@@ -478,7 +560,7 @@ struct peer_owner_tracker_t::context_t
             if (is_connected
                 && is_connected (zlink::routing_id_t::from (key.node_rid), key.node_generation))
                 continue;
-            const auto usable = load_usable_verified (entry);
+            const auto usable = load_usable_verified_for_target (key, entry);
             const std::lock_guard map_lock (expected_state->map_mutex);
             const auto found = expected_state->peers.find (key);
             if (found == expected_state->peers.end () || found->second != entry)
@@ -486,7 +568,9 @@ struct peer_owner_tracker_t::context_t
             const std::lock_guard entry_lock (entry->mutex);
             if (entry->applied_descriptor_seq > read_identity.sequence
                 || entry->applied_lease_seq > read_identity.sequence
-                || (!entry->missing && (usable || entry->verified)) || entry->in_flight) {
+                || (!entry->missing
+                    && (usable || (entry->verified && !entry->verified->graceful_release)))
+                || entry->in_flight) {
                 continue;
             }
             if (entry->descriptor)
@@ -505,6 +589,7 @@ struct peer_owner_tracker_t::context_t
     store_time_reached_t store_time_reached;
     local_lease_t local_lease;
     completion_executor_t completion_executor;
+    std::unordered_map<std::string, route_retention_t> route_retentions;
     mutable std::mutex state_mutex;
     store_state_ptr_t state;
 };
@@ -537,6 +622,26 @@ void peer_owner_tracker_t::configure_completion_executor (completion_executor_t 
 {
     const std::lock_guard lock (_ctx->config_mutex);
     _ctx->completion_executor = std::move (completion_executor);
+}
+
+void peer_owner_tracker_t::bind_route_retention (const std::string &mesh_name,
+                                                 route_retention_t retains)
+{
+    if (mesh_name.empty ())
+        return;
+    const std::lock_guard lock (_ctx->config_mutex);
+    if (retains)
+        _ctx->route_retentions.insert_or_assign (mesh_name, std::move (retains));
+    else
+        _ctx->route_retentions.erase (mesh_name);
+}
+
+void peer_owner_tracker_t::unbind_route_retention (const std::string &mesh_name)
+{
+    if (mesh_name.empty ())
+        return;
+    const std::lock_guard lock (_ctx->config_mutex);
+    _ctx->route_retentions.erase (mesh_name);
 }
 
 std::uint64_t peer_owner_tracker_t::store_epoch () const noexcept
@@ -611,7 +716,7 @@ peer_owner_tracker_t::cached (const std::string &mesh_name,
             return {};
         entry = found->second;
     }
-    const auto current = _ctx->load_usable_verified (entry);
+    const auto current = _ctx->load_usable_verified_for_inbound_source (key, entry);
     const std::lock_guard lock (entry->mutex);
     if (!_ctx->is_current_entry (state, *entry) || !current || !entry->verified
         || entry->verified->token != current->token)
@@ -622,9 +727,10 @@ peer_owner_tracker_t::cached (const std::string &mesh_name,
 std::function<bool ()>
 peer_owner_tracker_t::channel_exclusion (const std::string &mesh_name,
                                          const std::vector<std::uint8_t> &rid,
-                                         std::uint64_t generation) const
+                                         std::uint64_t generation,
+                                         bool check_missing) const
 {
-    return [ctx = _ctx, key = peer_key_t{mesh_name, rid, generation},
+    return [ctx = _ctx, key = peer_key_t{mesh_name, rid, generation}, check_missing,
             entry = std::shared_ptr<peer_entry_t>{}, reached = store_time_reached_t{},
             bound = std::optional<std::uint64_t>{}] () mutable {
         const auto revision = ctx->binding_revision.load (std::memory_order_acquire);
@@ -648,14 +754,59 @@ peer_owner_tracker_t::channel_exclusion (const std::string &mesh_name,
             const std::lock_guard lock (entry->mutex);
             if (entry->removed)
                 return false;
-            if (entry->missing)
+            if (check_missing && entry->missing)
                 return true;
             if (!entry->verified)
                 return entry->applied_lease_seq != 0;
+            if (entry->verified->graceful_release)
+                return true;
             expires = entry->verified->expires_at;
         }
         return reached && reached (expires);
     };
+}
+
+bool peer_owner_tracker_t::is_descriptor_missing_from_scan (const std::string &mesh_name,
+                                                            const std::vector<std::uint8_t> &rid,
+                                                            std::uint64_t node_generation) const
+{
+    if (mesh_name.empty () || rid.empty () || node_generation == 0)
+        return false;
+    const auto state = _ctx->current_state ();
+    const peer_key_t key{mesh_name, rid, node_generation};
+    std::shared_ptr<peer_entry_t> entry;
+    {
+        const std::lock_guard lock (state->map_mutex);
+        const auto found = state->peers.find (key);
+        if (found == state->peers.end ())
+            return false;
+        entry = found->second;
+    }
+    const std::lock_guard lock (entry->mutex);
+    return _ctx->is_current_entry (state, *entry) && entry->missing;
+}
+
+void peer_owner_tracker_t::on_ended_admission_removed (const std::string &mesh_name,
+                                                       const std::vector<std::uint8_t> &rid,
+                                                       std::uint64_t node_generation)
+{
+    if (mesh_name.empty () || rid.empty () || node_generation == 0)
+        return;
+    const auto state = _ctx->current_state ();
+    const peer_key_t key{mesh_name, rid, node_generation};
+    std::shared_ptr<peer_entry_t> entry;
+    {
+        const std::lock_guard lock (state->map_mutex);
+        const auto found = state->peers.find (key);
+        if (found == state->peers.end ())
+            return;
+        entry = found->second;
+    }
+    const std::lock_guard lock (entry->mutex);
+    if (_ctx->is_current_entry (state, *entry) && entry->verified
+        && entry->verified->graceful_release) {
+        entry->verified.reset ();
+    }
 }
 
 void peer_owner_tracker_t::prefetch (const std::string &mesh_name,
@@ -690,7 +841,7 @@ task_t<peer_owner_tracker_t::descriptor_ptr_t> peer_owner_tracker_t::resolve (
             }
             entry = slot;
         }
-        const auto current = _ctx->load_usable_verified (entry);
+        const auto current = _ctx->load_usable_verified_for_inbound_source (key, entry);
         completion_ptr_t existing;
         completion_ptr_t created;
         descriptor_ptr_t descriptor;
@@ -816,7 +967,7 @@ void peer_owner_tracker_t::on_owner_lease_read (
     const auto state = _ctx->current_state ();
     if (owner_id.empty () || read_identity.store_epoch != state->epoch)
         return;
-    std::vector<std::shared_ptr<peer_entry_t>> entries;
+    std::vector<std::pair<peer_key_t, std::shared_ptr<peer_entry_t>>> entries;
     {
         const std::lock_guard map_lock (state->map_mutex);
         const auto indexed = state->peers_by_owner.find (owner_id);
@@ -826,14 +977,30 @@ void peer_owner_tracker_t::on_owner_lease_read (
         for (const auto &key : indexed->second) {
             const auto found = state->peers.find (key);
             if (found != state->peers.end ())
-                entries.push_back (found->second);
+                entries.emplace_back (key, found->second);
         }
     }
     if (entries.empty ())
         return;
     const bool reached_expiry = _ctx->lease_reached_expiry (result);
+    const bool is_missing = std::holds_alternative<owner_lease_missing_t> (result);
     std::vector<std::function<void ()>> completions;
-    for (const auto &entry : entries) {
+    for (const auto &[key, entry] : entries) {
+        bool has_retained_route = false;
+        bool existing_reached_expiry = false;
+        if (is_missing) {
+            std::optional<std::chrono::system_clock::time_point> existing_expires_at;
+            {
+                const std::lock_guard lock (entry->mutex);
+                if (entry->verified)
+                    existing_expires_at = entry->verified->expires_at;
+            }
+            if (existing_expires_at) {
+                has_retained_route = _ctx->has_retained_route_for_graceful_release (
+                  key.mesh_name, key.node_rid, key.node_generation);
+                existing_reached_expiry = _ctx->has_store_time_reached (*existing_expires_at);
+            }
+        }
         completion_ptr_t waiter;
         std::optional<verified_owner_t> updated;
         {
@@ -842,15 +1009,15 @@ void peer_owner_tracker_t::on_owner_lease_read (
                 || entry->descriptor->owner_id != owner_id) {
                 continue;
             }
-            updated =
-              _ctx->apply_lease_locked (*entry, read_identity.sequence,
-                                        token_of (*entry->descriptor), result, reached_expiry);
+            updated = _ctx->apply_lease_locked (
+              *entry, read_identity.sequence, token_of (*entry->descriptor), result, reached_expiry,
+              has_retained_route, existing_reached_expiry);
             if (updated && entry->in_flight)
                 waiter = entry->in_flight;
         }
         if (waiter && updated) {
-            completions.push_back ([ctx = _ctx, state, entry, waiter, token = updated->token] {
-                context_t::complete_if_still_current (ctx, state, entry, waiter, token);
+            completions.push_back ([ctx = _ctx, state, key, entry, waiter, token = updated->token] {
+                context_t::complete_if_still_current (ctx, state, key, entry, waiter, token);
             });
         }
     }

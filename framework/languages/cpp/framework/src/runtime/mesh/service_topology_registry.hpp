@@ -166,6 +166,7 @@ class service_topology_registry_t
                                           service_liveness_registry_t *liveness_owner = nullptr,
                                           metric_provider_t provider = noop_metric_provider ());
 
+    ~service_topology_registry_t ();
     service_topology_registry_t (const service_topology_registry_t &) = delete;
     service_topology_registry_t &operator= (const service_topology_registry_t &) = delete;
 
@@ -256,6 +257,7 @@ class service_topology_registry_t
                                                  const std::vector<std::uint8_t> &node_routing_id);
     bool retire_ended_admission_on_lane (const std::vector<std::uint8_t> &node_routing_id,
                                          std::uint64_t lifecycle_generation = 0);
+    std::pair<bool, std::function<void ()>> retire_missing_manual_peer_admissions_on_lane ();
     std::uint64_t begin_receive () noexcept
     {
         return _receive_start_seq.fetch_add (1, std::memory_order_acq_rel) + 1;

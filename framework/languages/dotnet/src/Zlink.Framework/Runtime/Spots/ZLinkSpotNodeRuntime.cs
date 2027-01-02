@@ -33,6 +33,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private IDisposable? _manualConnectionAttachment;
     private bool _stopSourceDisposed;
     private ZLinkPeerOwnerValues? _peerOwnerValues;
+    private string? _peerOwnerMeshName;
     private Action? _peerOwnerPlanRefresh;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
@@ -180,7 +181,12 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 {
                     wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
+                    leases.PeerOwners.BindRouteRetention(
+                        spotChannelName,
+                        wrapper.NativeNode.RetainsAdmissionFast
+                    );
                     _peerOwnerValues = leases.PeerOwners;
+                    _peerOwnerMeshName = spotChannelName;
                     _peerOwnerPlanRefresh = wrapper.NativeNode.RefreshChannelSelectionPlans;
                     _peerOwnerValues.TargetEligibilityChanged += _peerOwnerPlanRefresh;
                 }
@@ -1064,7 +1070,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (_peerOwnerValues is { } peerOwnerValues && _peerOwnerPlanRefresh is { } refreshPlans)
         {
             peerOwnerValues.TargetEligibilityChanged -= refreshPlans;
+            if (_peerOwnerMeshName is { } peerOwnerMeshName)
+                peerOwnerValues.UnbindRouteRetention(peerOwnerMeshName);
             _peerOwnerValues = null;
+            _peerOwnerMeshName = null;
             _peerOwnerPlanRefresh = null;
         }
         failures.Capture(DetachManualConnections);

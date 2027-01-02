@@ -432,7 +432,7 @@ in_memory_location_repository_t::read_owner_lease (std::string owner_id,
             if (lease != _leases.end ())
                 _leases.erase (lease);
             _active_lease_generations.erase (owner_id);
-            return owner_lease_read_result_t{owner_lease_missing_t{}};
+            return owner_lease_read_result_t{owner_lease_missing_t{now}};
         }
         return owner_lease_read_result_t{owner_lease_found_t{
           {std::move (owner_id), generation->second}, lease->second.lease_expires_at, now}};

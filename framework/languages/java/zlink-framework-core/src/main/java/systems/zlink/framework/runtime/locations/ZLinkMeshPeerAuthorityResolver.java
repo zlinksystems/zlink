@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.ReadIdentity;
 
@@ -43,7 +44,19 @@ public final class ZLinkMeshPeerAuthorityResolver
     private final ZLinkLocationRepository store;
     private final Predicate<Instant> storeTimeReached;
     private final Executor completionExecutor;
+    private final ConcurrentHashMap<String, BiPredicate<RoutingId, Long>> routeRetentionByMesh =
+            new ConcurrentHashMap<>();
     private volatile StoreState state = new StoreState(0L);
+
+    public void bindRouteRetention(String meshName, BiPredicate<RoutingId, Long> retainsRoute) {
+        Objects.requireNonNull(meshName, "meshName");
+        Objects.requireNonNull(retainsRoute, "retainsRoute");
+        routeRetentionByMesh.put(meshName, retainsRoute);
+    }
+
+    public void unbindRouteRetention(String meshName) {
+        if (meshName != null) routeRetentionByMesh.remove(meshName);
+    }
 
     public ZLinkMeshPeerAuthorityResolver(ZLinkLocationRepository store) {
         this(store, expiresAt -> false, null, ZLinkExecutionSubmission.infrastructureExecutor());
@@ -207,19 +220,43 @@ public final class ZLinkMeshPeerAuthorityResolver
                         });
     }
 
+    public boolean isDescriptorMissingFromScan(String meshName, RoutingId rid, long generation) {
+        if (meshName == null || rid == null || generation == 0) return false;
+        StoreState current = state;
+        PeerEntry entry = current.peers().get(new Key(meshName, rid, generation));
+        if (entry == null) return false;
+        synchronized (entry) {
+            return isCurrentEntry(current, entry) && entry.missing;
+        }
+    }
+
+    @Override
+    public void onEndedAdmissionRemoved(
+            String meshName, RoutingId peerRid, long lifecycleGeneration) {
+        if (meshName == null || peerRid == null || lifecycleGeneration == 0) return;
+        StoreState current = state;
+        PeerEntry entry = current.peers().get(new Key(meshName, peerRid, lifecycleGeneration));
+        if (entry == null) return;
+        synchronized (entry) {
+            if (isCurrentEntry(current, entry)
+                    && entry.verified != null
+                    && entry.verified.gracefulRelease()) {
+                entry.verified = null;
+            }
+        }
+    }
+
     @Override
     public boolean excludesChannelTarget(String meshName, RoutingId rid, long generation) {
         StoreState current = state;
         PeerEntry entry = current.peers().get(new Key(meshName, rid, generation));
         if (entry == null) return false;
-        VerifiedOwner verified;
         synchronized (entry) {
             if (!isCurrentEntry(current, entry)) return false;
             if (entry.missing) return true;
-            verified = entry.verified;
-            if (verified == null) return entry.appliedLeaseSeq != 0;
+            VerifiedOwner verified = usableVerifiedForTarget(entry);
+            return verified == null && entry.appliedLeaseSeq != 0;
         }
-        return storeTimeReached.test(verified.expiresAt());
     }
 
     /** Applies descriptors read from any Store path to already-tracked entries only (§4.1). */
@@ -277,7 +314,11 @@ public final class ZLinkMeshPeerAuthorityResolver
                 }
                 updated =
                         applyLease(
-                                entry, readIdentity.sequence(), tokenOf(entry.descriptor), result);
+                                key,
+                                entry,
+                                readIdentity.sequence(),
+                                tokenOf(entry.descriptor),
+                                result);
                 if (updated != null && entry.inFlight != null) {
                     waiter = entry.inFlight;
                 }
@@ -317,7 +358,7 @@ public final class ZLinkMeshPeerAuthorityResolver
                     && entry.inFlight == expectedWaiter
                     && entry.descriptor != null
                     && expectedVerified.token().equals(tokenOf(entry.descriptor))) {
-                VerifiedOwner current = usableVerified(entry);
+                VerifiedOwner current = usableVerifiedForInboundSource(key, entry);
                 if (current != null && current.token().equals(expectedVerified.token())) {
                     entry.inFlight = null;
                     value = Optional.of(current.toFence(key));
@@ -347,7 +388,8 @@ public final class ZLinkMeshPeerAuthorityResolver
             if (fast != null
                     && !entry.removed
                     && state == currentState
-                    && !storeTimeReached.test(fast.expiresAt())) {
+                    && !storeTimeReached.test(fast.expiresAt())
+                    && retainsRoute(key)) {
                 return CompletableFuture.completedFuture(Optional.of(fast.toFence(key)));
             }
             CompletableFuture<Optional<PeerAuthorityFence>> existing;
@@ -355,7 +397,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             ZLinkMeshNodeDescriptor descriptor;
             synchronized (entry) {
                 if (!isCurrentEntry(currentState, entry)) continue;
-                VerifiedOwner current = usableVerified(entry);
+                VerifiedOwner current = usableVerifiedForInboundSource(key, entry);
                 if (current != null) {
                     return CompletableFuture.completedFuture(Optional.of(current.toFence(key)));
                 }
@@ -410,7 +452,8 @@ public final class ZLinkMeshPeerAuthorityResolver
                                     entry,
                                     descIdentity.sequence(),
                                     found.orElseThrow());
-                            if (usableVerified(entry) == null) nextDescriptor = entry.descriptor;
+                            if (usableVerifiedForInboundSource(key, entry) == null)
+                                nextDescriptor = entry.descriptor;
                         }
                     }
                     if (!current || nextDescriptor == null) {
@@ -453,8 +496,9 @@ public final class ZLinkMeshPeerAuthorityResolver
                     ZLinkMeshNodeDescriptor updatedDescriptor = null;
                     synchronized (entry) {
                         if (isCurrentEntry(currentState, entry)) {
-                            applyLease(entry, leaseIdentity.sequence(), expectedToken, result);
-                            if (usableVerified(entry) == null && allowRereadOnMismatch) {
+                            applyLease(key, entry, leaseIdentity.sequence(), expectedToken, result);
+                            if (usableVerifiedForInboundSource(key, entry) == null
+                                    && allowRereadOnMismatch) {
                                 boolean descriptorTokenChanged =
                                         entry.descriptor != null
                                                 && !tokenOf(entry.descriptor).equals(expectedToken);
@@ -505,6 +549,7 @@ public final class ZLinkMeshPeerAuthorityResolver
     }
 
     private VerifiedOwner applyLease(
+            Key key,
             PeerEntry entry,
             long sequence,
             OwnerToken expectedToken,
@@ -520,9 +565,23 @@ public final class ZLinkMeshPeerAuthorityResolver
                 && expectedToken.matches(found.token())
                 && found.leaseExpiresAt().isAfter(found.storeNow())
                 && !storeTimeReached.test(found.leaseExpiresAt())) {
-            VerifiedOwner next = new VerifiedOwner(expectedToken, found.leaseExpiresAt());
+            VerifiedOwner next = new VerifiedOwner(expectedToken, found.leaseExpiresAt(), false);
             entry.verified = next;
             return next;
+        }
+        if (result instanceof ZLinkOwnerLeaseMissing missing
+                && missing.storeNow() != null
+                && entry.verified != null
+                && entry.verified.token().equals(expectedToken)
+                && missing.storeNow().isBefore(entry.verified.expiresAt())
+                && !storeTimeReached.test(entry.verified.expiresAt())
+                && hasRetainedRouteForGracefulRelease(key)) {
+            entry.verified =
+                    entry.verified.gracefulRelease()
+                            ? entry.verified
+                            : new VerifiedOwner(
+                                    entry.verified.token(), entry.verified.expiresAt(), true);
+            return null;
         }
         entry.verified = null;
         return null;
@@ -539,7 +598,7 @@ public final class ZLinkMeshPeerAuthorityResolver
         synchronized (entry) {
             if (entry.inFlight == target) entry.inFlight = null;
             if (isCurrentEntry(currentState, entry)) {
-                VerifiedOwner current = usableVerified(entry);
+                VerifiedOwner current = usableVerifiedForInboundSource(key, entry);
                 if (current != null) value = Optional.of(current.toFence(key));
                 else if (failure != null) toFail = failure;
             }
@@ -572,7 +631,7 @@ public final class ZLinkMeshPeerAuthorityResolver
                                     if (existing.appliedDescriptorSeq > readIdentity.sequence()
                                             || existing.appliedLeaseSeq > readIdentity.sequence()
                                             || (!existing.missing
-                                                    && usableVerified(existing) != null)
+                                                    && usableVerifiedForTarget(existing) != null)
                                             || existing.inFlight != null) {
                                         return existing;
                                     }
@@ -587,13 +646,38 @@ public final class ZLinkMeshPeerAuthorityResolver
         }
     }
 
-    private VerifiedOwner usableVerified(PeerEntry entry) {
+    private VerifiedOwner usableVerifiedForTarget(PeerEntry entry) {
         VerifiedOwner current = entry.verified;
-        if (current != null && storeTimeReached.test(current.expiresAt())) {
+        if (current == null) return null;
+        if (storeTimeReached.test(current.expiresAt())) {
             entry.verified = null;
             return null;
         }
+        return current.gracefulRelease() ? null : current;
+    }
+
+    private VerifiedOwner usableVerifiedForInboundSource(Key key, PeerEntry entry) {
+        VerifiedOwner current = entry.verified;
+        if (current == null) return null;
+        if (storeTimeReached.test(current.expiresAt())) {
+            entry.verified = null;
+            return null;
+        }
+        if (!retainsRoute(key)) {
+            if (current.gracefulRelease()) entry.verified = null;
+            return null;
+        }
         return current;
+    }
+
+    private boolean retainsRoute(Key key) {
+        BiPredicate<RoutingId, Long> retains = routeRetentionByMesh.get(key.meshName());
+        return retains == null || retains.test(key.rid(), key.generation());
+    }
+
+    private boolean hasRetainedRouteForGracefulRelease(Key key) {
+        BiPredicate<RoutingId, Long> retains = routeRetentionByMesh.get(key.meshName());
+        return retains != null && retains.test(key.rid(), key.generation());
     }
 
     private CompletionStage<Optional<ZLinkMeshNodeDescriptor>> find(Key key, String continuation) {
@@ -658,7 +742,7 @@ public final class ZLinkMeshPeerAuthorityResolver
         }
     }
 
-    private record VerifiedOwner(OwnerToken token, Instant expiresAt) {
+    private record VerifiedOwner(OwnerToken token, Instant expiresAt, boolean gracefulRelease) {
         private PeerAuthorityFence toFence(Key key) {
             return new PeerAuthorityFence(
                     key.rid(), key.generation(), token.ownerId(), token.leaseGeneration());

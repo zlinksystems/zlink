@@ -113,6 +113,7 @@ struct owner_lease_found_t
 };
 struct owner_lease_missing_t
 {
+    std::chrono::system_clock::time_point store_now{};
 };
 using owner_lease_read_result_t = std::variant<owner_lease_found_t, owner_lease_missing_t>;
 
