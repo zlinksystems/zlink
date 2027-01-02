@@ -647,6 +647,15 @@ TEST (LocationStoreOnlyRelocation, MovesSpotWideUserSpotWithStateUsingLocationSt
     ASSERT_TRUE (wait_peers (source, 1));
     ASSERT_TRUE (wait_peers (target, 1));
 
+    // Consume the target's first reservation before restoring the incoming User Spot.
+    auto target_runtime =
+      fw::detail::spot_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (target_runtime);
+    ASSERT_TRUE (
+      target_runtime
+        ->get_or_create_spot_async (room_type, fw::spot_id_t ("prior-room"), zlink::message_t{})
+        .result ());
+
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})

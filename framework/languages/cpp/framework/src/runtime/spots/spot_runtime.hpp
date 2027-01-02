@@ -1074,6 +1074,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
     std::map<std::type_index, spot_actor_admission_callbacks_t> actor_admissions;
     std::weak_ptr<service::spot_t> native_spot;
+    bool has_reserved_native = false;
     struct discarded_membership_t
     {
         struct member_t
@@ -2186,6 +2187,10 @@ class spot_node_runtime_t
                                         std::stop_token cancellation);
     void end_relocation_activation_admissions (
       const std::vector<runtime::stateful::object_ref_t> &targets) noexcept;
+    struct spot_creation_reservation_t
+    {
+        std::uint64_t number;
+    };
     task_t<std::shared_ptr<local_spot_create_result_t>> create_spot_context (
       std::string spot_name,
       spot_id_t spot_id,
@@ -2198,7 +2203,7 @@ class spot_node_runtime_t
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
       std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
       std::string content_type = {},
-      bool admission_reserved = false);
+      spot_creation_reservation_t reservation = {});
     struct actor_join_state_snapshot_t
     {
         std::optional<spot_context_t> context;

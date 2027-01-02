@@ -505,6 +505,14 @@ TEST (ZLinkFrameworkSpotCloseConformance, FailedPreparationDrainsYieldedTimerAnd
         return std::make_shared<int> (1);
     };
     node->spot_lifecycles.emplace ("preparing", std::move (lifecycle));
+    auto native_spot = std::make_shared<runtime::host::spot_handle_t> (
+      nullptr, runtime::stateful::object_ref_t{runtime::stateful::object_kind_t::user_spot,
+                                               "failed-preparation-drain", 1, 1, "", ""});
+    node->lane
+      .run ([&] {
+          node->native_spots_by_id.insert_or_assign ("failed-preparation-drain", native_spot);
+      })
+      .get ();
     std::function<task_t<void> (bool)> terminal;
     auto created = spot_node_runtime_t (node).get_or_create_spot (
       "preparing", spot_id_t ("failed-preparation-drain"), {}, 1, {}, 1, &terminal);
@@ -575,7 +583,12 @@ TEST (ZLinkFrameworkSpotCloseConformance, FailedPreparationDrainsYieldedTimerAnd
         queue->drain ();
         state->spot_serial_executor->close ();
         node->worker_executor->drain ();
-        node->lane.run ([&] { node->spot_contexts_by_id.clear (); }).get ();
+        node->lane
+          .run ([&] {
+              node->spot_contexts_by_id.clear ();
+              node->native_spots_by_id.clear ();
+          })
+          .get ();
     });
     timer_runtime_t::post_fire_count (state, running, {}, 1);
     timer_runtime_t::post_fire_count (state, pending, {}, 1);
