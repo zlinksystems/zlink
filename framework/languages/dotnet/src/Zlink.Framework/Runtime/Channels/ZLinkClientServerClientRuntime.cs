@@ -1943,9 +1943,52 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         return new ValueTask<IReadOnlyList<Message>>(operation.Task);
     }
 
+    private interface IBackpressuredDeadlineTarget
+    {
+        bool IsPending { get; }
+        void Fail(Exception error);
+    }
+
+    private sealed class BackpressuredDeadlineSlot : ZLinkRequestDeadlineIndex.IDeadlineEntry
+    {
+        private readonly long _deadline;
+        private IBackpressuredDeadlineTarget? _target;
+
+        internal BackpressuredDeadlineSlot(long deadline, IBackpressuredDeadlineTarget target)
+        {
+            _deadline = deadline;
+            _target = target;
+        }
+
+        public long Deadline => _deadline;
+        long IZLinkDeadlineEntry<ZLinkRequestDeadlineIndex.IDeadlineEntry>.AbsoluteDeadline =>
+            _deadline;
+        public ZLinkRequestDeadlineIndex.IDeadlineEntry? DeadlineNext { get; set; }
+        public ZLinkRequestDeadlineIndex.IDeadlineEntry? DeadlinePrevious { get; set; }
+
+        public bool IsPending
+        {
+            get
+            {
+                var target = Volatile.Read(ref _target);
+                return target is not null && target.IsPending;
+            }
+        }
+
+        public void PublishTerminalAuthority() { }
+
+        public void Fail(Exception error)
+        {
+            var target = Volatile.Read(ref _target);
+            target?.Fail(error);
+        }
+
+        internal void Detach() => Volatile.Write(ref _target, null);
+    }
+
     private sealed class BackpressuredRequestOperation<TDecoder, TReply>
         : TaskCompletionSource<TReply>,
-            ZLinkRequestDeadlineIndex.IDeadlineEntry,
+            IBackpressuredDeadlineTarget,
             IBackpressuredRequestNode,
             IThreadPoolWorkItem
         where TDecoder : struct, IReplyDecoder<TReply>
@@ -1965,7 +2008,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         private readonly TDecoder _decoder;
         private readonly ZLinkChannelRequestTerminalTrace? _terminal;
         private readonly ExecutionContext? _callerContext;
-        private readonly long _deadline;
+        private readonly BackpressuredDeadlineSlot _deadlineSlot;
 
         private CancellationTokenRegistration _cancelRegistration;
         private int _state;
@@ -1984,11 +2027,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         public IBackpressuredRequestNode? ActiveNext { get; set; }
         public bool InActiveList { get; set; }
 
-        public long Deadline => _deadline;
-        long IZLinkDeadlineEntry<ZLinkRequestDeadlineIndex.IDeadlineEntry>.AbsoluteDeadline =>
-            _deadline;
-        public ZLinkRequestDeadlineIndex.IDeadlineEntry? DeadlineNext { get; set; }
-        public ZLinkRequestDeadlineIndex.IDeadlineEntry? DeadlinePrevious { get; set; }
         public bool IsPending => Volatile.Read(ref _state) != StateTerminal;
 
         internal Task? AdmittedTask => _admittedSource?.Task;
@@ -2021,10 +2059,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
                 : null;
             _callerContext = CaptureNonDefaultExecutionContext();
-            _deadline = runtime._requestDeadlines.ComputeDeadline(timeout);
+            _deadlineSlot = new BackpressuredDeadlineSlot(
+                runtime._requestDeadlines.ComputeDeadline(timeout),
+                this
+            );
         }
-
-        public void PublishTerminalAuthority() { }
 
         public void FailForShutdown() =>
             Fail(
@@ -2081,9 +2120,14 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
             }
 
+            if (!IsPending)
+                return;
+
             try
             {
-                _deadlineRegistration = _runtime._requestDeadlines.RegisterExternalAsync(this);
+                _deadlineRegistration = _runtime._requestDeadlines.RegisterExternalAsync(
+                    _deadlineSlot
+                );
             }
             catch (ObjectDisposedException)
             {
@@ -2476,6 +2520,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         private void CleanupOnTerminal(bool wasAdmitted)
         {
+            _deadlineSlot.Detach();
             if (_cancellationToken.CanBeCanceled)
             {
                 CancellationTokenRegistration registration;
