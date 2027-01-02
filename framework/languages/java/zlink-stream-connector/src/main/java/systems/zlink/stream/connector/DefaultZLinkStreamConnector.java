@@ -96,7 +96,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
         this(options, timeouts, clock, admissionJitterMillis, null);
     }
 
-    private DefaultZLinkStreamConnector(
+    DefaultZLinkStreamConnector(
             ZLinkStreamConnectorOptions options,
             ScheduledExecutorService timeouts,
             LongSupplier clock,

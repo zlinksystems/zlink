@@ -48,6 +48,7 @@ final class ZLinkStreamConnectionLifecycle {
     //  Guarded by connectionAttemptLock. Set once by the first close; every
     //  later close returns it.
     private CompletableFuture<Void> closeResult;
+    private ScheduledFuture<?> reconnectTimer;
 
     ZLinkStreamConnectionLifecycle(
             ZLinkStreamConnectorConfiguration configuration,
@@ -118,6 +119,10 @@ final class ZLinkStreamConnectionLifecycle {
             }
             closeResult = result = new CompletableFuture<>();
             current = detachConnectionLocked();
+            if (reconnectTimer != null) {
+                reconnectTimer.cancel(false);
+                reconnectTimer = null;
+            }
             attempt = connectionAttempt;
             connectionAttempt = null;
             stateChanged = setStateLocked(ZLinkStreamConnectionState.CLOSED);
@@ -621,50 +626,49 @@ final class ZLinkStreamConnectionLifecycle {
      */
     private CompletableFuture<Void> reconnectAttemptStage(int attempt, Duration base) {
         CompletableFuture<Void> result = new CompletableFuture<>();
-        Duration delay = ZLinkStreamReconnectDelay.jittered(base);
-        timeouts.schedule(
-                () -> {
-                    if (state == ZLinkStreamConnectionState.CLOSED) {
-                        result.completeExceptionally(
-                                ZLinkStreamException.disconnected("connector is closed"));
-                        return;
-                    }
-                    connectOnceStage()
-                            .whenComplete(
-                                    (ignored, ex) -> {
-                                        if (ex == null) {
-                                            result.complete(null);
-                                            return;
-                                        }
-                                        if (reconnectAttemptsExhausted(attempt)) {
-                                            //  Spec 32 6: when the attempts run out the state
-                                            //  becomes Disconnected and the disconnect handler
-                                            // runs.
-                                            //  The handler already ran once when the transport was
-                                            //  lost; this second call is what tells a client that
-                                            //  watched the connector go to Reconnecting that the
-                                            //  connection is not coming back.
-                                            transitionTo(ZLinkStreamConnectionState.DISCONNECTED);
-                                            disconnectedNotifier.accept(
-                                                    ZLinkStreamCloseReason.TRANSPORT_ERROR);
-                                            result.completeExceptionally(ex);
-                                            return;
-                                        }
-                                        reconnectAttemptStage(attempt + 1, nextReconnectDelay(base))
-                                                .whenComplete(
-                                                        (retryIgnored, retryEx) -> {
-                                                            if (retryEx == null) {
-                                                                result.complete(null);
-                                                            } else {
-                                                                result.completeExceptionally(
-                                                                        retryEx);
-                                                            }
-                                                        });
-                                    });
-                },
-                delay.toMillis(),
-                TimeUnit.MILLISECONDS);
+        scheduleReconnect(attempt, base, result);
         return result;
+    }
+
+    private void scheduleReconnect(int attempt, Duration base, CompletableFuture<Void> result) {
+        Duration delay = ZLinkStreamReconnectDelay.jittered(base);
+        synchronized (connectionAttemptLock) {
+            if (state != ZLinkStreamConnectionState.CLOSED) {
+                reconnectTimer =
+                        timeouts.schedule(
+                                () -> runReconnect(attempt, base, result),
+                                delay.toMillis(),
+                                TimeUnit.MILLISECONDS);
+                return;
+            }
+        }
+        result.completeExceptionally(ZLinkStreamException.disconnected("connector is closed"));
+    }
+
+    private void runReconnect(int attempt, Duration base, CompletableFuture<Void> result) {
+        synchronized (connectionAttemptLock) {
+            reconnectTimer = null;
+        }
+        if (state == ZLinkStreamConnectionState.CLOSED) {
+            result.completeExceptionally(ZLinkStreamException.disconnected("connector is closed"));
+            return;
+        }
+        connectOnceStage()
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                result.complete(null);
+                            } else if (reconnectAttemptsExhausted(attempt)) {
+                                // Only the attempt that committed the transition owns the notice.
+                                if (transitionTo(ZLinkStreamConnectionState.DISCONNECTED)) {
+                                    disconnectedNotifier.accept(
+                                            ZLinkStreamCloseReason.TRANSPORT_ERROR);
+                                }
+                                result.completeExceptionally(failure);
+                            } else {
+                                scheduleReconnect(attempt + 1, nextReconnectDelay(base), result);
+                            }
+                        });
     }
 
     private Duration nextReconnectDelay(Duration currentBase) {
@@ -749,15 +753,15 @@ final class ZLinkStreamConnectionLifecycle {
         return true;
     }
 
-    private void transitionTo(ZLinkStreamConnectionState next) {
+    private boolean transitionTo(ZLinkStreamConnectionState next) {
         boolean changed;
         synchronized (connectionAttemptLock) {
             changed = setStateLocked(next);
         }
-        if (!changed) {
-            return;
+        if (changed) {
+            notifyStateHandlers(next);
         }
-        notifyStateHandlers(next);
+        return changed;
     }
 
     private boolean setStateLocked(ZLinkStreamConnectionState next) {
