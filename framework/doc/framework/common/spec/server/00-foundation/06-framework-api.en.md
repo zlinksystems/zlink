@@ -918,7 +918,7 @@ follows the issuance range of [lifecycle generation](02-glossary.en.md#lifecycle
 The Framework issues the Entry Spot ID as a new UUID v4 for each lifecycle, so the Store doesn't
 judge its conflicts ([Transport RID and Spot ID Policy §6.3](../02-channel-transport/04-network-listener-identity.en.md#63-entry-spot-id)). If a caller specifies the
 reserved format `<prefix>-entry-<lowercase-canonical-uuid-v4>` as a User/Instance Spot ID,
-it's rejected as a startup configuration error before starting a Store operation or factory.
+it's rejected with `InvalidOperation` before starting a Store operation or factory.
 Instance Spot uses an actor-free lifecycle and can't register an Actor handler, Actor
 membership, or Logical Multicast subscription.
 
