@@ -619,16 +619,23 @@ select-one은 Store를 다시 읽지 않는다. [§5.1](#51-실행권을-판정�
 [Session·Actor binding §4](../04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)의 bind가 그런 경우다.
 
 - Peer admission이 끝났을 때 그 peer의 값이 없으면 바로 이 절의 검증을 시작한다. Admission은 그 검증을 기다리지 않는다.
-- **기억한 값이 있으면 message 때문에 Store를 읽거나 진행 중인 읽기를 기다리지 않는다.** 기억한 값은 지금 이어진 peer와 mesh, Node RID,
-  lifecycle generation이 모두 같을 때만 쓴다.
+- **기억한 값이 있으면 message 때문에 Store를 읽거나 진행 중인 읽기를 기다리지 않는다.** 기억한 값은 message를 받은 route의 peer와 mesh,
+  Node RID, lifecycle generation이 모두 같을 때만 쓴다. 그 route는 지금 이어진 peer의 route이거나 그 RID의
+  [종료된 admitted generation](../02-channel-transport/05-transport-liveness.ko.md#ended-admitted-generation)이어야 한다.
 - `PollingInterval`마다 하는 descriptor 확인이 이어진 모든 peer의 descriptor와 owner lease를 검증하고, 성공하면 기억한 `ExpiresAt`을 새로
   고친다. Automatic discovery를 쓰지 않는 수동 연결도 같다. 그래서 한동안 message가 없던 peer의 `ExpiresAt`도 오래되지 않는다.
 - 기억한 값은 다음 경우에만 버린다. 지난 시간이나 통신 실패로는 버리지 않는다. Store가 멈춘 동안에도 이어진 node 사이의 message를
   [§5](#5-store-장애-중-실행권과-새-작업-수용)의 표대로 처리하기 위해서다.
   - §5.1의 확인한 Store 시각이 `ExpiresAt`에 닿았다.
-  - Store의 확정 응답이 그 lease를 `Missing`이나 다른 token이라고 했다.
+  - Store의 확정 응답이 그 lease를 다른 token이라고 했거나, `Missing`이라고 했고 아래의 정상 반납이 아니다.
   - 읽은 descriptor의 owner token이 기억한 값과 다르다. 이때는 새 token의 lease를 검증하기 전이라도 이전 값을 새 request와 bind에 쓰지 않는다.
   - §5.1대로 Store가 바뀐 것을 알았다.
+- **정상 종료한 peer가 종료 전에 보내 Core가 이미 받아 둔 message는 끝까지 처리한다.** 기억한 값이 있는 동안 그 owner lease를 exact
+  read한 결과가 `Missing`이고, 그 응답의 `StoreNow`가 기억한 `ExpiresAt`보다 앞이면 peer가 lease를 정상 반납한 것으로 본다. 그 peer는 새 대상
+  선택에서 바로 제외한다. 이미 admission을 마친 RouteMesh route에서 받은 record의 source를 확인할 때만 기억한 값을 계속 쓰고, 다음 중 먼저
+  일어나는 때에 버린다. 이미 버린 값은 늦게 도착한 응답으로 되살리지 않는다.
+  - 위의 나머지 경우 가운데 하나가 일어났다. 곧 확인한 Store 시각이 `ExpiresAt`에 닿았거나, 다른 token을 읽었거나, Store가 바뀐 것을 알았다.
+  - 그 peer의 [종료된 admitted generation](../02-channel-transport/05-transport-liveness.ko.md#ended-admitted-generation) 기록을 지웠다.
 - 값을 버려도 이미 수락한 request에 기록한 source 정보는 바꾸지 않는다. 기존 binding의 fence는
   [Session·Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)를 따른다.
 - 기억한 값이 없으면 message는 그 peer의 검증을 시작하거나, 이미 진행 중이면 그 검증을 함께 기다린다. 다른 peer의 message는 기다리지 않는다.
@@ -2297,6 +2304,12 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   옛 `ExpiresAt`과 새 `ExpiresAt` 사이로 나아간 뒤 Store가 멈춘다. 그 peer의 request는 실행된다.
 - 다른 Store ID의 소식으로는 기억한 owner 값을 버리지 않는다. 같은 Store ID의 소식이나 직접 받은 응답이 기억한 `ExpiresAt`에 닿으면 그 값을 쓰지
   않는다. 그 뒤의 request는 다시 검증해 성공하면 수락하고, 실패하면 `Unavailable`로 끝낸다.
+- Peer가 request와 one-way를 보낸 뒤 정상 종료해 owner lease를 반납했고, 받는 host가 그 message를 처리하기 전에 lease의 `Missing`을 읽는다. 두
+  message는 각각 한 번 실행된다. 연결이 이미 끊긴 뒤에 처리해도 같다. 그 peer는 `Missing`을 읽은 뒤의 새 대상 선택에서 제외된다. 자동으로
+  연결한 peer와 수동으로 연결한 peer가 같다.
+- 위와 같은 순서에서 message를 처리하기 전에 확인한 Store 시각이 기억한 `ExpiresAt`에 닿거나, 다른 token을 읽거나, Store가 바뀐 것을 알면 그
+  값을 쓰지 않는다. 같은 RID의 새 route가 admission을 마친 뒤에는 이전 generation의 값을 쓰지 않는다. 값을 버린 뒤 늦게 도착한 `Missing` 응답은
+  그 값을 되살리지 않는다.
 - 검증한 값이 없는 peer의 request는 Store를 읽지 못하면 `Unavailable`이다. 같은 peer의 동시 request는 읽기 하나를 함께 기다리고, 그동안 다른
   peer의 request는 처리된다.
 - 새 token의 descriptor를 본 뒤 그 lease 읽기가 늦어지면, 그동안 이전 값으로 bind를 수락하거나 새 control을 제출하지 않는다. RID가 같고 lifecycle이

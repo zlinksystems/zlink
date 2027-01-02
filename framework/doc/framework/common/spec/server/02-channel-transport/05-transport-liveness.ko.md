@@ -352,7 +352,8 @@ Peer가 descriptor를 철회하기 전에 보낸 record를 Core가 이미 받아
 의도 제거에서는 그 record를 모두 전달한 뒤에 기록을 지운다. Descriptor가 없는 peer의 연결 의도는 이 기록이 지워진 뒤에
 제거하며, 전달을 기다리지 않고 바로 제거하는 경우는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md#71-peer-연결)이
 정한다. Framework가 수신을 미뤄 Core에서 읽지
-않은 것은 반환할 record가 없는 것으로 보지 않는다.
+않은 것은 반환할 record가 없는 것으로 보지 않는다. 정상 종료한 peer가 owner lease를 반납한 뒤 이 record의 source를 확인하는 기준은
+[Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)이 정한다.
 
 만료 peer의 물리 disconnect가 실패해도 runtime은 그 peer의 로컬 admission과 pending
 operation 정리 및 통지를 완료하고, 같은 tick의 나머지 만료 peer를 처리한다. `NOT_FOUND`는
