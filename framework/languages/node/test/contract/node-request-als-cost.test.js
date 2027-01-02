@@ -80,11 +80,14 @@ function observeAls() {
     return originalPropagate.call(this, resource, trigger, type);
   };
   const hook = createHook({
-    init(_id, type) {
+    init(_id, type, _trigger, resource) {
       if (!active || inspecting) return;
       inspecting = true;
       try {
         active.resources[type] = (active.resources[type] ?? 0) + 1;
+        if (type === 'PROMISE' && !promisePropagates.has(resource)) {
+          promisePropagates.set(resource, 0);
+        }
         for (const storage of flowStores) {
           if (storage.getStore() !== undefined) {
             active.flowResources++;
@@ -106,7 +109,7 @@ function observeAls() {
     stop() {
       if (active) {
         active.frameworkPromiseResources = promisePropagates.size;
-        active.frameworkPropagatesPerPromise = [...new Set(promisePropagates.values())];
+        active.frameworkPropagatesPerPromise = [...new Set(promisePropagates.values())].sort((a, b) => a - b);
       }
       active = undefined;
       promisePropagates.clear();
@@ -210,5 +213,123 @@ test('public requests skip diagnostics ALS at Off and preserve flow at Normal', 
   } finally {
     observer.restore();
     observation.close();
+  }
+});
+
+async function waitUntil(predicate, timeoutMs = 4_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for condition.');
+}
+
+async function clientServerPair(mode, filters) {
+  const internal = require('../../packages/framework/dist/internal');
+  class Ping {
+    constructor(n) {
+      this.n = n;
+    }
+  }
+  const srvReg = internal.createFrameworkRegistration({
+    dispatch: { diagnostics: { messageFlow: mode } },
+    ...(filters === undefined ? {} : { filters }),
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-als', weight: 100 },
+        requestHandlers: [{ packetName: 'Ping', handler: { handle: (req) => ({ pong: req.n }) } }]
+      }
+    }
+  });
+  const srvHost = new internal.ZLinkFrameworkRuntimeHost({ registration: srvReg });
+  await srvHost.start();
+  const ep = srvHost.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
+
+  const cliReg = internal.createFrameworkRegistration({
+    dispatch: { diagnostics: { messageFlow: mode } },
+    channels: { orders: { client: { manualConnections: [ep] } } }
+  });
+  const cliHost = new internal.ZLinkFrameworkRuntimeHost({ registration: cliReg });
+  await cliHost.start();
+  const client = new internal.DefaultZLinkRouteClient(
+    cliReg,
+    cliHost.routeTransport,
+    undefined,
+    cliHost.channelTransport
+  );
+  await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').isReady === true);
+  return {
+    request(n) {
+      return client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+    },
+    async close() {
+      await cliHost.stop();
+      await srvHost.stop();
+    }
+  };
+}
+
+test('filterless ClientServer Channel skips permit ALS at Off ([0]) and keeps flow at Normal ([1])', async (t) => {
+  const observer = observeAls();
+  try {
+    for (const mode of ['off', 'normal']) {
+      const pair = await clientServerPair(mode);
+      try {
+        assert.deepEqual(await pair.request(0), { pong: 0 });
+        const row = observer.start();
+        for (let index = 1; index <= REQUEST_COUNT; index++) {
+          assert.deepEqual(await pair.request(index), { pong: index });
+        }
+        observer.stop();
+        assert.equal(row.permitEnter, 0, 'filterless Channel must not enter permit ALS');
+        assert.equal(row.permitRestore, 0, 'filterless Channel must not restore permit ALS');
+        assert.ok(row.resources.PROMISE > 0, 'async_hooks observes actual request resources');
+        t.diagnostic(JSON.stringify({ surface: 'clientserver-filterless', mode, ...row }));
+        if (mode === 'off') {
+          assertOff(row);
+          assert.deepEqual(
+            row.frameworkPropagatesPerPromise,
+            [0],
+            'Off filterless Channel propagates 0 Framework ALS stores per promise'
+          );
+        } else {
+          assert.ok(row.flowRun > 0, 'Normal observes enabled diagnostics ALS');
+          assert.ok(row.flowResources > 0, 'Normal sees actual flow propagation');
+          assert.deepEqual(
+            row.frameworkPropagatesPerPromise,
+            [1],
+            'Normal filterless Channel keeps 1 Framework flow propagation per promise'
+          );
+        }
+      } finally {
+        observer.stop();
+        await pair.close();
+      }
+    }
+
+    // Filtered ClientServer Channel keeps permit ALS scope.
+    class PassFilter {
+      async invoke(_context, next) {
+        await next();
+      }
+    }
+    const filteredPair = await clientServerPair('off', [PassFilter]);
+    try {
+      assert.deepEqual(await filteredPair.request(0), { pong: 0 });
+      const row = observer.start();
+      for (let index = 1; index <= REQUEST_COUNT; index++) {
+        assert.deepEqual(await filteredPair.request(index), { pong: index });
+      }
+      observer.stop();
+      assert.equal(row.permitEnter, REQUEST_COUNT, 'filtered Channel keeps permit ALS enter');
+      assert.equal(row.permitRestore, REQUEST_COUNT, 'filtered Channel keeps permit ALS restore');
+      assert.deepEqual(row.frameworkPropagatesPerPromise, [1]);
+    } finally {
+      observer.stop();
+      await filteredPair.close();
+    }
+  } finally {
+    observer.restore();
   }
 });

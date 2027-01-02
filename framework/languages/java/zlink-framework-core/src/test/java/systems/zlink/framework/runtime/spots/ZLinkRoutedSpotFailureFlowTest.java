@@ -22,7 +22,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
@@ -202,7 +202,7 @@ final class ZLinkRoutedSpotFailureFlowTest {
         Fixture() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.DETAILED);
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             options.addRouteMesh(MESH)
                     .listen("inproc://" + spotId)
                     .objects()

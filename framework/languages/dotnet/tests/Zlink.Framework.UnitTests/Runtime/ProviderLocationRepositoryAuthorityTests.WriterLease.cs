@@ -150,7 +150,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     /// <summary>Two hosts on one Store, one of which publishes a placement target.</summary>
     private sealed class WriterLeaseFixture
     {
-        private readonly ZLinkInMemoryProviderLocationStore _store = new();
+        private readonly ZLinkInMemoryLocationStore _store = new();
         private ZLinkObjectReservationRequest? _request;
 
         private WriterLeaseFixture()

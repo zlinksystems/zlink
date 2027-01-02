@@ -641,7 +641,7 @@ final class ZLinkChannelBlockingSubmissionTest {
                             sockets,
                             Duration.ofSeconds(5),
                             ZLinkFrameworkMultipartView.owned(requestPayload),
-                            Optional.of("packet"),
+                            "packet",
                             null,
                             "application/json",
                             null,

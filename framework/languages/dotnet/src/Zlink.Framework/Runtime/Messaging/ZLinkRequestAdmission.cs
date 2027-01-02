@@ -59,7 +59,7 @@ internal sealed class ZLinkRequestAdmission
         }
     }
 
-    private bool TryFail(Exception failure)
+    internal bool TryFail(Exception failure)
     {
         if (
             ObserveCompletion() is not TaskCompletionSource pending

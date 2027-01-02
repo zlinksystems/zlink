@@ -28,7 +28,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory;
 
 import java.util.concurrent.CompletionStage;
@@ -159,7 +159,7 @@ class SpringLocationStoreRegistrationTest {
         var context = new AnnotationConfigApplicationContext();
         context.registerBean(
                 ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         context.registerBean(ZLinkLocationStore.class, () -> store);
         context.registerBean(
                 ZLinkFrameworkConfigurer.class,
@@ -180,7 +180,7 @@ class SpringLocationStoreRegistrationTest {
     @Component
     static class CountingStore implements ZLinkLocationStore, AutoCloseable {
         private final AtomicInteger closes;
-        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
 
         CountingStore() {
             this(new AtomicInteger());

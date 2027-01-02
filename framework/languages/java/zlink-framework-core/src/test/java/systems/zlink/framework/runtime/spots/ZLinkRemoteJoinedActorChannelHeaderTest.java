@@ -33,7 +33,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -96,7 +96,7 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
 
     private void assertRemoteJoinedActorPacket(boolean request, DelayedSubmissions spotSubmissions)
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var wire = new CompletableFuture<List<byte[]>>();
         var calls = new ConcurrentLinkedQueue<String>();
         var sourceMesh = new AtomicReference<ZLinkInternalMeshNode>();
@@ -259,7 +259,7 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            ZLinkInMemoryLocationStore locations, String targetEndpoint) {
+            ZLinkInMemoryLocationRepository locations, String targetEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

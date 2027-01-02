@@ -90,12 +90,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private static readonly ZLinkStoreKey Raw =
             ZLinkProviderLocationRepository.AuthorityMetaKey(Authority);
 
-        private readonly ZLinkInMemoryProviderLocationStore _store;
+        private readonly ZLinkInMemoryLocationStore _store;
         private readonly ZLinkLocationRuntime _runtime;
 
         private IsolatedRecord()
         {
-            _store = new(Time);
+            _store = new(new StoreWallClockTimeProvider(Time));
             Repository = new(_store, Time, ShortReleaseWait);
             // The lease outlives a wall clock that jumps by the release wait.
             _runtime = new(

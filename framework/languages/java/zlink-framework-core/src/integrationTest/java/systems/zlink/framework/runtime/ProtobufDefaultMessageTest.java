@@ -27,7 +27,7 @@ import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -117,7 +117,7 @@ final class ProtobufDefaultMessageTest {
 
     @Test
     void sameNodeJoinReply() throws Exception {
-        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true)) {
+        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationRepository(), null, true)) {
             createActor(node);
             createRoom(node);
             requestJoin(node);
@@ -200,7 +200,7 @@ final class ProtobufDefaultMessageTest {
 
     private static ZLinkFrameworkRuntime start(
             RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String peerEndpoint,
             boolean hostsRoom) {
         var options = new DefaultZLinkFrameworkOptions();
@@ -230,7 +230,7 @@ final class ProtobufDefaultMessageTest {
         private final ZLinkFrameworkRuntime room;
 
         private TwoNodes() throws Exception {
-            var locations = new ZLinkInMemoryLocationStore();
+            var locations = new ZLinkInMemoryLocationRepository();
             actor = start(ACTOR_NODE, locations, null, false);
             ZLinkFrameworkRuntime started = null;
             try {

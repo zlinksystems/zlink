@@ -35,6 +35,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
@@ -79,8 +80,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -190,7 +190,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     @Test
     void markerlessActorInventoryUsesSourceAuthorityWhenTargetProjectionChanges() {
-        var provider = new ZLinkInMemoryProviderLocationStore(STORE_CLOCK);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        STORE_CLOCK);
         Fixture fixture =
                 fixture(
                         new CountingEndpoint() {
@@ -703,7 +705,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     Fixture standaloneAuthorityFixture(boolean inMemoryAuthority) {
         ZLinkLocationRepository locations =
                 inMemoryAuthority
-                        ? new ZLinkInMemoryLocationStore(STORE_CLOCK)
+                        ? new ZLinkInMemoryLocationRepository(STORE_CLOCK)
                         : markerlessLocations(new CopyOnWriteArrayList<>());
         return markerlessFixture(new CountingEndpoint(), locations);
     }
@@ -746,7 +748,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     private static ZLinkLocationRepository markerlessLocations(List<String> accesses) {
-        var delegate = new ZLinkInMemoryProviderLocationStore(STORE_CLOCK);
+        var delegate =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        STORE_CLOCK);
         var store =
                 (ZLinkLocationStore)
                         Proxy.newProxyInstance(
@@ -1081,7 +1085,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var unavailable = new java.util.concurrent.atomic.AtomicBoolean();
         var storeRead = new CompletableFuture<Void>();
         var releaseRead = new CompletableFuture<Void>();
-        var delegate = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var delegate = new ZLinkInMemoryLocationRepository(STORE_CLOCK);
         var deadline = new java.util.concurrent.TimeoutException("source prepare deadline");
         var locations =
                 (ZLinkLocationRepository)
@@ -1705,8 +1709,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-a";
         String authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
-        var locations =
-                new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        var locations = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         ZLinkLocationOwnerToken sourceOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -2918,7 +2921,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @ParameterizedTest
     @ValueSource(strings = {"same", "failure", "missing", "changed"})
     void targetAuthorityFollowsRelocationFlowSectionNine(String observation) throws Exception {
-        var base = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var base = new ZLinkInMemoryLocationRepository(STORE_CLOCK);
         var next = fixture();
         capture(next);
         var current = new AtomicReference<ZLinkLocationRepository>(base);
@@ -3418,7 +3421,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 routeDeadlines,
                 targetAdmissionSealed,
                 decorateSource,
-                new ZLinkInMemoryLocationStore(STORE_CLOCK));
+                new ZLinkInMemoryLocationRepository(STORE_CLOCK));
     }
 
     private Fixture fixture(

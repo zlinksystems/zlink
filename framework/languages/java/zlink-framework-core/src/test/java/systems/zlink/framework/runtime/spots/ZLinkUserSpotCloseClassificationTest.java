@@ -33,7 +33,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -136,7 +136,7 @@ final class ZLinkUserSpotCloseClassificationTest {
         final ZLinkFrameworkRuntime runtime;
 
         Harness() {
-            ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+            ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
             store = new RewritingStore(inner, spotId);
             repository = new ZLinkProviderLocationRepository(store);
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();

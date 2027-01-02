@@ -3422,7 +3422,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Authority_relocation_moves_owner_and_active_allocation_in_one_cas()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("source-owner", TimeSpan.FromMinutes(1))
         );
@@ -3541,7 +3541,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Creation_abort_and_delete_release_exact_capacity_bucket()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("capacity-owner", TimeSpan.FromMinutes(1))
         );
@@ -3612,7 +3612,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Placement_capacity_usage_continues_across_descriptor_lifecycle()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("lifecycle-capacity-owner", TimeSpan.FromMinutes(1))
         );
@@ -3698,7 +3698,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Creation_admission_checks_stable_type_and_capacity_limits()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("bounded-owner", TimeSpan.FromMinutes(1))
         );
@@ -3754,7 +3754,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Descriptor_renew_requires_exact_fence_revision_and_immutable_fields()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("descriptor-owner", TimeSpan.FromMinutes(1))
         );
@@ -3813,7 +3813,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Aggregate_prepare_is_idempotent_only_for_exact_canonical_request()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("aggregate-source", TimeSpan.FromMinutes(1))
         );
@@ -4006,7 +4006,7 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task Aggregate_preserve_normalization_accepts_only_zero_capacity_delta()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("aggregate-owner", TimeSpan.FromMinutes(1))
         );

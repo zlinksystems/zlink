@@ -319,7 +319,7 @@ public sealed partial class SpotRelocationSettlementTests
     {
         private readonly string _spotId = $"settlement-{Guid.NewGuid():N}";
         private readonly RelocationBehaviorTrace _trace = new();
-        private readonly ZLinkInMemoryProviderLocationStore _store = new();
+        private readonly ZLinkInMemoryLocationStore _store = new();
         private readonly TaskCompletionSource _targetWriteEntered = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );

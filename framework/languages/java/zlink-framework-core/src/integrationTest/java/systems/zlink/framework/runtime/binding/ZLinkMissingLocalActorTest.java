@@ -23,7 +23,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.*;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.*;
@@ -257,7 +257,7 @@ final class ZLinkMissingLocalActorTest {
 
         Fixture(LongSupplier nanoTime) throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            var store = new ZLinkInMemoryLocationStore();
+            var store = new ZLinkInMemoryLocationRepository();
             options.addLocationStore(
                     new ZLinkLocationStore() {
                         public CompletionStage<ZLinkStoreReadResult> read(

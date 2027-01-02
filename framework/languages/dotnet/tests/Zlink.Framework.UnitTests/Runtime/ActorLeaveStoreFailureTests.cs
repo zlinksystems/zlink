@@ -304,7 +304,7 @@ public sealed class ActorLeaveStoreFailureTests
 
         public static async Task<Scene> StartAsync(ZLinkUserSpotExecutionMode mode)
         {
-            var store = new FaultStore(new ZLinkInMemoryProviderLocationStore());
+            var store = new FaultStore(new ZLinkInMemoryLocationStore());
             var probe = new LeaveProbe();
             var builder = Host.CreateApplicationBuilder();
             builder.Services.AddSingleton(probe);

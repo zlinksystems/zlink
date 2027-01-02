@@ -14,7 +14,7 @@ public sealed class FanoutSubscriptionTests
     public async Task AutomaticSubscribers_StartNextHandlerBeforePriorTerminal()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var probe = new FanoutConcurrencyProbe();
         using var first = CreateConcurrencyHost(store, probe, time, publisher: true);
         using var second = CreateConcurrencyHost(store, probe, time, publisher: true);
@@ -58,7 +58,7 @@ public sealed class FanoutSubscriptionTests
     }
 
     private static IHost CreateConcurrencyHost(
-        ZLinkInMemoryProviderLocationStore store,
+        ZLinkInMemoryLocationStore store,
         FanoutConcurrencyProbe probe,
         TimeProvider time,
         bool publisher
@@ -263,7 +263,7 @@ public sealed class FanoutSubscriptionTests
             "after-3",
         ];
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var gate = new FanoutFilterGate();
         var probe = new FanoutSubscriptionProbe(events[^1]);
         using var publisher = CreateStoreHost(
@@ -497,7 +497,7 @@ public sealed class FanoutSubscriptionTests
     }
 
     private static IHost CreateStoreHost(
-        ZLinkInMemoryProviderLocationStore store,
+        ZLinkInMemoryLocationStore store,
         TimeProvider time,
         Action<IZLinkFrameworkOptions> configure,
         Action<IServiceCollection>? configureServices = null

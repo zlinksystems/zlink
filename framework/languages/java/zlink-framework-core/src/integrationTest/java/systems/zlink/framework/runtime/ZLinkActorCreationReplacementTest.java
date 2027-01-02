@@ -22,7 +22,7 @@ import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
@@ -149,7 +149,7 @@ final class ZLinkActorCreationReplacementTest {
     }
 
     private static final class ReplacementStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final Queue<ZLinkFrameworkException> failActorWrites =
                 new ConcurrentLinkedQueue<>();
 

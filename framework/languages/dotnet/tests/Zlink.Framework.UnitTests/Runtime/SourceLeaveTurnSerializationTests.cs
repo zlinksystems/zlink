@@ -192,7 +192,7 @@ public sealed class SourceLeaveTurnSerializationTests
         internal static async Task<Scene> StartAsync()
         {
             var time = new ControllableTimeProvider();
-            var store = new ZLinkInMemoryProviderLocationStore(time);
+            var store = new ZLinkInMemoryLocationStore(time);
             var probe = new SerializationProbe();
             var builder = Host.CreateApplicationBuilder();
             builder.Services.AddSingleton(probe);

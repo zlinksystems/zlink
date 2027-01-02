@@ -24,7 +24,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
@@ -118,7 +118,7 @@ final class ZLinkUserSpotClosingGetOrCreateTest {
     }
 
     private static final class DeleteResponseStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         private final boolean hold;
         final CompletableFuture<Void> deleted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseResponse = new CompletableFuture<>();

@@ -49,7 +49,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         const string marker = "saved";
         var actorId = $"captured-reply-{Guid.NewGuid():N}";
         var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var terminalGate = new CapturedReplyTerminalGate(locations, actorKey.Value);
         var repository = new ZLinkProviderLocationRepository(locations);
 

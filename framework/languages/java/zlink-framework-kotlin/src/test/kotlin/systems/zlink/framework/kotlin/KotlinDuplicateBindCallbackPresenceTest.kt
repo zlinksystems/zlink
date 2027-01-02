@@ -33,7 +33,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag
@@ -96,7 +96,7 @@ class KotlinDuplicateBindCallbackPresenceTest {
     fun replacementBindDoesNotWaitForPreviousSessionDisconnectTurn() {
         Zlink.version()
         val runId = UUID.randomUUID().toString()
-        val locations = ZLinkInMemoryLocationStore()
+        val locations = ZLinkInMemoryLocationRepository()
         val actorOptions = DefaultZLinkFrameworkOptions()
         actorOptions.addLocationStore(locations)
         val actorMesh = actorOptions.addRouteMesh(MESH)

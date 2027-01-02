@@ -35,7 +35,7 @@ public sealed class BoundSessionCloseOrderTests
         builder.Services.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = options
                 .AddRouteMesh("token-bind")
                 .Listen("tcp://127.0.0.1:0")
@@ -151,7 +151,7 @@ public sealed class BoundSessionCloseOrderTests
         builder.Services.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = options
                 .AddRouteMesh("token-nodes")
                 .Listen("tcp://127.0.0.1:0")
@@ -296,7 +296,7 @@ public sealed class BoundSessionCloseOrderTests
         {
             o.DisableImplicitHandlerAutoRegistration();
             o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            o.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = o.AddRouteMesh("disconnect")
                 .Listen("tcp://127.0.0.1:0")
                 .Objects()
@@ -482,7 +482,7 @@ public sealed class BoundSessionCloseOrderTests
         {
             o.DisableImplicitHandlerAutoRegistration();
             o.ConfigureInboundDispatch().MaxQueuedApplicationJobs = limit;
-            o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            o.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = o.AddRouteMesh("disconnect")
                 .Listen("tcp://127.0.0.1:0")
                 .Objects()

@@ -88,7 +88,7 @@ public sealed class AutoConnectRejectionTests
         ZLinkAutoConnectReconciler Reconciler,
         PeerResolver Resolver,
         IReadOnlyList<ZLinkMeshNodeDescriptor> Peers,
-        ZLinkInMemoryLocationStore Store,
+        ZLinkInMemoryLocationRepository Store,
         BusySpotNode Node,
         AuditRuntimeFailureReporter Errors
     )
@@ -96,7 +96,7 @@ public sealed class AutoConnectRejectionTests
         internal static async Task<Fixture> CreateAsync()
         {
             var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.FromHours(1) };
-            var store = new ZLinkInMemoryLocationStore();
+            var store = new ZLinkInMemoryLocationRepository();
             var runtime = new ZLinkLocationRuntime(options, store);
             await runtime.RenewOwnerLeaseOnceAsync();
             var node = DispatchProxy.Create<IZLinkBackendSpotNode, BusySpotNode>();

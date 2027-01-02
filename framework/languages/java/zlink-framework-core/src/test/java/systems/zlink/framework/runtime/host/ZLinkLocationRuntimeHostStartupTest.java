@@ -29,6 +29,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -40,7 +41,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
@@ -77,7 +77,7 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ZLinkLocationRuntimeHostStartupTest {
     @Test
     void malformedOwnerCounterEndsStartupWithDataLost() throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         store.write(
                         new ZLinkStoreWriteRequest(
                                 List.of(),
@@ -434,8 +434,7 @@ final class ZLinkLocationRuntimeHostStartupTest {
     }
 
     private static final class PendingStartupStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final CountDownLatch claimStarted = new CountDownLatch(1);
         private final CountDownLatch released = new CountDownLatch(1);
         private final AtomicInteger confirmationReads = new AtomicInteger();
@@ -493,7 +492,7 @@ final class ZLinkLocationRuntimeHostStartupTest {
     }
 
     private static final class RecoveringLocationStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner;
+        private final ZLinkInMemoryLocationStore inner;
         private final ZLinkProviderLocationRepository repository;
         private final AtomicBoolean available = new AtomicBoolean();
         private final AtomicInteger failedRequests = new AtomicInteger();
@@ -506,7 +505,9 @@ final class ZLinkLocationRuntimeHostStartupTest {
         }
 
         RecoveringLocationStore(Clock clock, boolean available) {
-            inner = new ZLinkInMemoryProviderLocationStore(clock);
+            inner =
+                    systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                            clock);
             repository = new ZLinkProviderLocationRepository(inner);
             this.available.set(available);
         }
