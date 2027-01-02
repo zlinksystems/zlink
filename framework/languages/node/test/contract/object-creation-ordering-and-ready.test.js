@@ -10,6 +10,7 @@ const {
 } = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
+  InstanceReadyDrain,
   ZLinkInstanceActivationAuthority
 } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
 const {
@@ -622,7 +623,11 @@ test('Location runtime §5.1: same-ID User Spot recreates while discarded Spot t
   }
 });
 
-async function cancelInstanceReady(blockRead) {
+async function instanceReadyAttempt(blockRead, draining = false) {
+  const readyDrain = new InstanceReadyDrain();
+  const retrying = deferred();
+  const resume = deferred();
+  let writes = 0;
   const shutdown = new AbortController();
   const reading = deferred();
   let held = true;
@@ -682,12 +687,22 @@ async function cancelInstanceReady(blockRead) {
     },
     async commit(_request, signal) {
       observedSignal = signal;
-      shutdown.abort(new Error('host stop deadline'));
+      if (draining) {
+        if (++writes === 1) {
+          shutdown.abort(new Error('stop admission'));
+          return { kind: 'stale' };
+        }
+        retrying.resolve(signal);
+        await resume.promise;
+      } else {
+        readyDrain.expire(new Error('host stop deadline'));
+      }
       signal?.throwIfAborted();
       return { kind: 'committed', ready: readySnapshot };
     },
     async readAuthority(_key, signal) {
       readAuthorityCalls += 1;
+      if (draining) return creatingSnapshot;
       if (blockRead) {
         reading.resolve(signal);
         return new Promise(() => {});
@@ -708,7 +723,8 @@ async function cancelInstanceReady(blockRead) {
         lose = undefined;
       };
     },
-    shutdownSignal: shutdown.signal
+    shutdownSignal: shutdown.signal,
+    readyDrain
   });
   const target = {
     stableType: 'room',
@@ -728,17 +744,56 @@ async function cancelInstanceReady(blockRead) {
   return {
     committed,
     reading: reading.promise,
+    readyDrain,
+    retrying: retrying.promise,
+    resume: () => resume.resolve(),
     lose: () => lose(),
     check() {
-      assert.equal(observedSignal, shutdown.signal);
+      assert.equal(observedSignal, readyDrain.signal);
       assert.equal(readAuthorityCalls, 1);
       assert.equal(lose, undefined);
     }
   };
 }
 
+test(
+  'Instance Ready can finish while the host drains admitted work',
+  { timeout: 3000 },
+  async () => {
+    const attempt = await instanceReadyAttempt(false, true);
+    const signal = await attempt.retrying;
+    assert.equal(signal.aborted, false);
+    let drained = false;
+    const drain = attempt.readyDrain.drain().then(() => {
+      drained = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(drained, false);
+    attempt.resume();
+    assert.equal((await attempt.committed).kind, 'committed');
+    await drain;
+    attempt.check();
+  }
+);
+
+test(
+  'Instance Ready leaves drain at the host deadline even with a silent retry',
+  { timeout: 3000 },
+  async () => {
+    const attempt = await instanceReadyAttempt(false, true);
+    const signal = await attempt.retrying;
+    const drain = attempt.readyDrain.drain();
+    const rejected = assert.rejects(attempt.committed, /Instance activation commit failed: stale/);
+    attempt.readyDrain.expire();
+    await Promise.all([drain, rejected]);
+    assert.equal(signal.aborted, true);
+    attempt.resume();
+    attempt.check();
+  }
+);
+
 test('Instance Spot confirms a Ready write when cancellation follows its application', async () => {
-  const attempt = await cancelInstanceReady(false);
+  const attempt = await instanceReadyAttempt(false);
   assert.equal((await attempt.committed).kind, 'committed');
   attempt.check();
 });
@@ -752,7 +807,7 @@ for (const end of ['deadline', 'lease loss']) {
         DEFAULT_CREATION_CLEANUP_TIMEOUT_MS
       } = require('../../packages/framework/dist/runtime/host/object-operation-deadline');
       t.mock.timers.enable({ apis: ['setTimeout'] });
-      const attempt = await cancelInstanceReady(true);
+      const attempt = await instanceReadyAttempt(true);
       const rejected = assert.rejects(attempt.committed, /Ready commit Store operation failed/);
       const signal = await attempt.reading;
       assert.equal(signal.aborted, false);

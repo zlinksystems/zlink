@@ -50,12 +50,36 @@ interface PendingReservation {
   readonly owner: ZLinkLocationOwnerToken;
 }
 
+/** Host relocation §14: a submitted Ready may settle after admission closes. */
+export class InstanceReadyDrain {
+  private readonly stop = new AbortController();
+  private readonly pending = new Set<Promise<unknown>>();
+
+  get signal(): AbortSignal {
+    return this.stop.signal;
+  }
+
+  track<T>(attempt: Promise<T>): Promise<T> {
+    this.pending.add(attempt);
+    return attempt.finally(() => this.pending.delete(attempt));
+  }
+
+  async drain(): Promise<void> {
+    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
+  }
+
+  expire(reason?: unknown): void {
+    this.stop.abort(reason);
+  }
+}
+
 export interface ZLinkInstanceActivationAuthorityOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly meshName: string;
   readonly ownerAdmissionOpen?: () => boolean;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
   readonly shutdownSignal?: AbortSignal;
+  readonly readyDrain?: InstanceReadyDrain;
   readonly subscribeLeaseEnded?: (onEnded: () => void) => () => void;
   readonly tracker?: ZLinkUnconfirmedReservationTracker;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
@@ -289,6 +313,22 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     reservation: ServiceInstanceActivationReservation,
     spot: ServiceSpotState
   ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }> {
+    const drain = this.options.readyDrain;
+    const write = this.commitReady(
+      target,
+      reservation,
+      spot,
+      drain?.signal ?? this.options.shutdownSignal
+    );
+    return drain === undefined ? write : drain.track(write);
+  }
+
+  private async commitReady(
+    target: ServiceInstanceActivationTarget,
+    reservation: ServiceInstanceActivationReservation,
+    spot: ServiceSpotState,
+    stopSignal?: AbortSignal
+  ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }> {
     const { creating, owner } = this.requirePending(reservation);
     requireCommitIdentity(target, reservation, creating, spot, this.options.meshName);
     const readyPayload = encodeServiceInstanceAuthorityPayload({
@@ -304,13 +344,12 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const key = authorityKey(target.targetSpotId);
     let failure: Error = new Error('Instance activation commit lost its reservation.');
     let cancelledWrite = false;
-    const ownsLive = () =>
-      sameOwner(this.options.owner(), owner) && !this.options.shutdownSignal?.aborted;
+    const ownsLive = () => sameOwner(this.options.owner(), owner) && !stopSignal?.aborted;
     const stop = createTargetSettlementStopSignal(
       ownsLive,
       this.options.subscribeLeaseEnded,
       undefined,
-      this.options.shutdownSignal
+      stopSignal
     );
     const settled = await settleTargetCreationWithKey({
       store: this.options.store,
@@ -330,14 +369,14 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
               target: this.creationTarget(target, owner),
               readyPayload
             },
-            this.options.shutdownSignal
+            stopSignal
           );
           if (result.kind !== 'committed' && result.kind !== 'alreadyCommitted') {
             failure = new Error(`Instance activation commit failed: ${result.kind}.`);
           }
           return result;
         } catch (error) {
-          cancelledWrite = this.options.shutdownSignal?.aborted === true;
+          cancelledWrite = stopSignal?.aborted === true;
           failure =
             error instanceof ZLinkFrameworkException
               ? error

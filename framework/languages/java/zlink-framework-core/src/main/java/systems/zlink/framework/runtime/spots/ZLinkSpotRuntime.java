@@ -280,6 +280,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     final ZLinkSpotRelocationReplyRoutes relocationReplyRoutes =
             new ZLinkSpotRelocationReplyRoutes();
     private final ZLinkSpotOutboundScope outboundScope = new ZLinkSpotOutboundScope();
+    private final Set<CompletableFuture<Void>> instanceReadyWaits = ConcurrentHashMap.newKeySet();
+    private volatile boolean instanceReadyStopped;
     private volatile boolean closing;
     volatile boolean draining;
     private volatile boolean relocating;
@@ -2422,6 +2424,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             CompletionStage<Throwable> forced, BooleanSupplier stopReached) {
         relocationStopReached = stopReached;
         forced.thenRun(this::endRelocationInitializations);
+        forced.thenRun(this::stopInstanceReady);
+    }
+
+    /** Spot close waits for activation terminals before the Location runtime stops (§14). */
+    public void stopInstanceReady() {
+        instanceReadyStopped = true;
+        instanceReadyWaits.forEach(wait -> wait.complete(null));
     }
 
     private void endRelocationInitializations() {
@@ -4795,12 +4804,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // Host relocation §14: caller deadline does not cancel submitted Ready; only host shutdown
         // stop deadline requests cancellation, and an indeterminate outcome is re-checked via §10.
         ZLinkStoreCancellation shutdownStop =
-                creation.right() != null
-                        ? creation.right()::isHostShutdownStopReached
-                        : (userSpotLocationRuntime != null
-                                ? userSpotLocationRuntime.shutdownStopCancellation()
-                                : () -> false);
+                () ->
+                        instanceReadyStopped
+                                || relocationStopReached.getAsBoolean()
+                                || (creation.right() != null
+                                        && creation.right().isHostShutdownStopReached());
         var lastFailure = new AtomicReference<Throwable>();
+        var stop = new CompletableFuture<Void>();
+        if (creation.right() != null) {
+            creation.right().lostSignal().thenRun(() -> stop.complete(null));
+        }
+        instanceReadyWaits.add(stop);
         return ZLinkTargetReservation.settle(
                         store,
                         reservation,
@@ -4809,7 +4823,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 !shutdownStop.isCancellationRequested()
                                         && (creation.right() == null
                                                 || creation.right().isHeld(creation.owner())),
-                        creation.right() == null ? null : creation.right().lostSignal(),
+                        stop,
                         current ->
                                 CompletableFuture.completedFuture(null)
                                         .thenCompose(
@@ -4825,6 +4839,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             return result == ZLinkObjectCommitResult.COMMITTED
                                     || result == ZLinkObjectCommitResult.ALREADY_COMMITTED;
                         })
+                .whenComplete((result, failure) -> instanceReadyWaits.remove(stop))
                 .thenApply(
                         settled -> {
                             ZLinkAuthoritySnapshot confirmed;

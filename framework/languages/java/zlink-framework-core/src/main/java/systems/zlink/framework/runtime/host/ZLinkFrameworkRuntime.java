@@ -652,6 +652,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             ZLinkSpotRuntime spots = spotSubsystem.spots();
             if (spots != null) {
                 spots.setCallAdmission(() -> admitCall());
+                hostStop.directDeadlineElapsed.thenRun(spots::stopInstanceReady);
                 spots.bindRelocationShutdown(
                         hostStop.forced(),
                         () -> {
