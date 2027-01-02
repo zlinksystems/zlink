@@ -19,6 +19,31 @@ public sealed class InstanceSpotActivationTests
 {
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(5);
 
+    [Fact]
+    public async Task Initial_authority_read_preserves_the_request_error()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var reads = 0;
+        host.Store.BeforeAuthorityRead = () =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromException(
+                new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Store unavailable")
+            );
+        };
+        var failure = await Assert.ThrowsAsync<ZLinkInstanceSpotActivationTarget.MaterializationFailure>(
+            () => host.Arrive("a").WaitAsync(TestTimeouts.Hang)
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            Assert.IsType<ZLinkFrameworkException>(failure.InnerException).Kind
+        );
+        Assert.Equal(1, reads);
+        host.Store.BeforeAuthorityRead = null;
+        await AssertOkAsync(host.Arrive("b"));
+        Assert.Equal(["b"], host.Handled);
+    }
+
     [Theory]
     [InlineData(false, SpotCloseHost.InstanceType, ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData(false, "another-type", ZLinkFrameworkErrorKind.TypeMismatch)]

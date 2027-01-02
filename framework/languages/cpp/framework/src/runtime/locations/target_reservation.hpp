@@ -272,6 +272,13 @@ struct target_settle_result_t
     }
 };
 
+// Location runtime §7, §10. A lost delete reply requires a read before another write.
+// A newer version belongs to its current owner even if the SpotId was reused.
+task_t<void> release_uncommitted_spot (std::shared_ptr<location_repository_t> store,
+                                       target_reservation_ops_t ops,
+                                       authority_key_t key,
+                                       authority_snapshot_t ready);
+
 struct target_settle_context_t
 {
     target_reservation_ops_t ops;

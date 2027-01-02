@@ -1714,6 +1714,7 @@ has passed, it doesn't submit again or start the factory.
   reads the authority again and decides the same way, because the earlier submission may have taken effect late.
 - If the record is another reservation or another owner's, it follows the losing-`Reserve` result below.
 - A read failure and the deadline follow the existing error and completion rules.
+  If the target cannot read the authority and therefore cannot start the first request, it replies with a channel envelope containing `Unavailable` and the error message, as in the third row above. It has not confirmed that there is no reservation, so it does not use `routeNotConnected`.
 
 **A reservation that takes effect after the deadline, or after an answer from the table above, is deleted by the target that
 submitted it.** A write already submitted can still take effect afterwards, so reading `Missing` once doesn't settle it. The target keeps the `reservationId` whose

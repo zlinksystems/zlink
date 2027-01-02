@@ -361,6 +361,7 @@ export class ZLinkSpotActivationRegistry {
         },
         discard: () => {
           if (entry.state === 'discarded') return entry.activation;
+          const wasPublished = entry.state === 'published';
           entry.state = 'discarded';
           if (this.pending.get(key) === entry) {
             this.pending.delete(key);
@@ -368,7 +369,11 @@ export class ZLinkSpotActivationRegistry {
           if (this.stagedAttempts.get(key) === entry) {
             this.stagedAttempts.delete(key);
           }
-          if (entry.activation !== undefined && this.activations.get(key) === entry.activation) {
+          if (
+            !wasPublished &&
+            entry.activation !== undefined &&
+            this.activations.get(key) === entry.activation
+          ) {
             this.activations.delete(key);
             this.failedClose.delete(key);
             this.recordPopulation(entry.activation, -1);

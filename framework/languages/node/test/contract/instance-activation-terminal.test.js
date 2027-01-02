@@ -444,6 +444,92 @@ test('Location runtime §7.1 (3)', async () => {
   }
 });
 
+for (const phase of ['read', 'release', 'refresh']) {
+  test(`Location runtime §7.1 channel completion during ${phase}`, async (t) => {
+    const { fixture, SPOT } = require('./fixtures/instance-activation-host');
+    const {
+      decodeMultipartParts
+    } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+    const f = await fixture(t, true);
+    const host = await f.start('target', 'owner');
+    if (phase !== 'read') {
+      const record = host.record();
+      await host.authority.reserve(record.target, record.deadlineUnixMs);
+      assert.equal((await f.read()).allocation.state, 'reserved');
+    }
+    const failure = new framework.ZLinkFrameworkException(
+      framework.ZLinkFrameworkErrorKind.Unavailable,
+      'Store unavailable'
+    );
+    const read = f.store.readAuthority.bind(f.store);
+    let reads = 0;
+    let releases = 0;
+    f.store.readAuthority = async (...args) => {
+      reads++;
+      if (reads === 1 && phase === 'read') throw failure;
+      if (reads === 2 && phase === 'refresh') throw failure;
+      return read(...args);
+    };
+    f.store.releaseEndedReservation = async () => {
+      releases++;
+      if (phase === 'release') throw failure;
+      return false;
+    };
+    const selected = [];
+    const transport = new framework.ZLinkHostSpotAddressTransport({
+      resolver: () => ({ resolve: async () => undefined }),
+      routed: {},
+      meshNames: () => ['mesh'],
+      meshNode: () => ({
+        instanceSpotPlacementTypes: () => ['room'],
+        selectObjectPlacement() {
+          const targetNodeRid = selected.length === 0 ? 'target' : 'other';
+          selected.push(targetNodeRid);
+          return {
+            kind: 'selected',
+            target: { targetNodeRid, targetNodeGeneration: 1n, descriptorVersion: '1' }
+          };
+        },
+        async requestToMissingInstanceSpot(target, encoded) {
+          assert.equal(target.targetNodeRid, 'target');
+          const replies = [];
+          await host.runtime.continueMissingInstanceActivation(
+            { sourceRoutingId: 'source', sourceNodeGeneration: 1n },
+            host.record(SPOT, 'room', 'request'),
+            encodeMultipartPayload(
+              encoded.map((part) => ZLinkBufferMessage.retainPayload(ZLinkBufferMessage.from(part)))
+            ),
+            (...args) => replies.push(args)
+          );
+          assert.equal(replies.length, 1);
+          const [terminalResult, failureCode, body] = replies[0];
+          return {
+            terminalResult,
+            failureCode,
+            parts: body ? decodeMultipartParts(body.payload, ZLinkBufferMessage.fromOwned) : []
+          };
+        }
+      }),
+      completions: () => ({ submit: (operation) => operation() }),
+      defaultRequestTimeoutMs: 5000
+    });
+    class Query {}
+    await assert.rejects(
+      transport.requestToSpotAddress(SPOT, new Query(), {
+        instanceSpot: true,
+        instanceSpotType: 'room'
+      }),
+      { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
+    );
+    assert.deepEqual(selected, ['target']);
+    assert.equal(reads, phase === 'refresh' ? 2 : 1);
+    assert.equal(releases, phase === 'read' ? 0 : 1);
+    assert.equal(host.factories, 0);
+    if (phase === 'read') assert.equal((await f.read()).kind, 'missing');
+    else assert.equal((await f.read()).allocation.state, 'reserved');
+  });
+}
+
 test('a first request rechecks capacity at the target before the factory runs', async (t) => {
   const { fixture, SPOT } = require('./fixtures/instance-activation-host');
   const f = await fixture(t, true, { spotLimit: 1 });

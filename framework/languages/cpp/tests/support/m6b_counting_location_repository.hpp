@@ -13,7 +13,7 @@
 
 namespace zlink::framework::test::m6b
 {
-class counting_location_repository_t final
+class counting_location_repository_t
     : public zlink::framework::runtime::in_memory_location_repository_t
 {
   public:

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Configuration;
 using Microsoft.Extensions.Logging;
@@ -333,7 +334,8 @@ public sealed partial class ClientServerChannelRuntimeTests
     [Fact]
     public async Task BackpressuredRequest_Races_CompleteOnceWithZeroLeakedState()
     {
-        // Pair 1: Cancel vs Reply
+        // Pair 1: Cancel vs Reply (overlapping via Barrier, reply Message disposed once)
+        for (var i = 0; i < 16; i++)
         {
             using var errors = new ZLinkRuntimeErrorSink();
             using var caller = new CancellationTokenSource();
@@ -364,9 +366,10 @@ public sealed partial class ClientServerChannelRuntimeTests
                 caller.Token,
                 CancellationToken.None,
                 submission,
-                new RecordingReplyDecoder(_ =>
+                new RecordingReplyDecoder(parts =>
                 {
                     Interlocked.Increment(ref decodeCount);
+                    ZLinkMessageParts.DisposeAll(parts);
                     return "ok";
                 })
             );
@@ -374,6 +377,7 @@ public sealed partial class ClientServerChannelRuntimeTests
             admitted.SetResult();
             await req.Admitted.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
 
+            var raceMessage = new Message(4);
             using var barrier = new Barrier(2);
             var t1 = Task.Run(() =>
             {
@@ -383,7 +387,7 @@ public sealed partial class ClientServerChannelRuntimeTests
             var t2 = Task.Run(() =>
             {
                 barrier.SignalAndWait();
-                reply.TrySetResult(Array.Empty<Message>());
+                reply.TrySetResult([raceMessage]);
             });
             await Task.WhenAll(t1, t2);
 
@@ -398,6 +402,10 @@ public sealed partial class ClientServerChannelRuntimeTests
                 Assert.Equal(0, decodeCount);
             }
 
+            await WaitForFlowConditionAsync(
+                () => MessageTestAssertions.IsDisposed(raceMessage),
+                TimeSpan.FromSeconds(2)
+            );
             Assert.Equal(0, client.ActiveDeadlineCount);
             await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
         }
@@ -1080,6 +1088,326 @@ public sealed partial class ClientServerChannelRuntimeTests
                 || (err is AggregateException agg && agg.InnerExceptions.All(static inner => inner is ObjectDisposedException)))
         {
             // Expected because the test intentionally closed the internal state lane early.
+        }
+    }
+
+    private readonly struct ObjectReplyDecoder(
+        Func<IReadOnlyList<Message>, object> decode
+    ) : ZLinkClientServerClientRuntime.IReplyDecoder<object>
+    {
+        public object Decode(IReadOnlyList<Message> replyParts) => decode(replyParts);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequest_NormalCompletion_ReleasesReplyAndOperationBeforeDeadlineSweep()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var callerCts = new CancellationTokenSource();
+        var time = new ControllableTimeProvider();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
+        );
+
+        var (replyRef, stateRef) = await RunCompletedBackpressuredRequestForGcAsync(
+            client,
+            callerCts.Token
+        );
+
+        // Fake clock has not advanced, so the 256 ms deadline index sweep has not run.
+        await WaitForCollectedAsync(replyRef, stateRef);
+        Assert.False(replyRef.IsAlive);
+        Assert.False(stateRef.IsAlive);
+        GC.KeepAlive(client);
+        GC.KeepAlive(callerCts);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<(WeakReference ReplyRef, WeakReference StateRef)> RunCompletedBackpressuredRequestForGcAsync(
+        ZLinkClientServerClientRuntime client,
+        CancellationToken callerToken
+    )
+    {
+        var decoderSentinel = new object();
+        var replySentinel = new object();
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            callerToken
+        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var req = client.StartBackpressuredRequest<ObjectReplyDecoder, object>(
+            admitted.Task,
+            reply.Task,
+            TimeSpan.FromSeconds(30),
+            callerToken,
+            CancellationToken.None,
+            submission,
+            new ObjectReplyDecoder(parts =>
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                GC.KeepAlive(decoderSentinel);
+                return replySentinel;
+            })
+        );
+
+        // Ensures RegisterExternalAsync has committed on the deadline lane.
+        Assert.Equal(1, client.ActiveDeadlineCount);
+
+        admitted.SetResult();
+        await req.Admitted.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        reply.SetResult(Array.Empty<Message>());
+
+        var result = await req.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Same(replySentinel, result);
+        Assert.Equal(0, client.ActiveDeadlineCount);
+        await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        return (new WeakReference(replySentinel), new WeakReference(decoderSentinel));
+    }
+
+    [Fact]
+    public async Task BackpressuredRequest_Canceled_ReleasesOperationBeforeDeadlineSweep()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var callerCts = new CancellationTokenSource();
+        var time = new ControllableTimeProvider();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
+        );
+
+        var stateRef = await RunCanceledBackpressuredRequestForGcAsync(client, callerCts);
+
+        await WaitForCollectedAsync(stateRef);
+        Assert.False(stateRef.IsAlive);
+        GC.KeepAlive(client);
+        GC.KeepAlive(callerCts);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> RunCanceledBackpressuredRequestForGcAsync(
+        ZLinkClientServerClientRuntime client,
+        CancellationTokenSource callerCts
+    )
+    {
+        var decoderSentinel = new object();
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            callerCts.Token
+        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var req = client.StartBackpressuredRequest<ObjectReplyDecoder, object>(
+            admitted.Task,
+            reply.Task,
+            TimeSpan.FromSeconds(30),
+            callerCts.Token,
+            CancellationToken.None,
+            submission,
+            new ObjectReplyDecoder(parts =>
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                return decoderSentinel;
+            })
+        );
+
+        Assert.Equal(1, client.ActiveDeadlineCount);
+        callerCts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            req.AsTask().WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        admitted.TrySetCanceled();
+        reply.TrySetCanceled();
+        Assert.Equal(0, client.ActiveDeadlineCount);
+        await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        return new WeakReference(decoderSentinel);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequest_DeadlineExpired_ReleasesOperation()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var callerCts = new CancellationTokenSource();
+        var time = new ControllableTimeProvider();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
+        );
+
+        var stateRef = await RunExpiredBackpressuredRequestForGcAsync(
+            client,
+            time,
+            callerCts.Token
+        );
+
+        await WaitForCollectedAsync(stateRef);
+        Assert.False(stateRef.IsAlive);
+        GC.KeepAlive(client);
+        GC.KeepAlive(callerCts);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> RunExpiredBackpressuredRequestForGcAsync(
+        ZLinkClientServerClientRuntime client,
+        ControllableTimeProvider time,
+        CancellationToken callerToken
+    )
+    {
+        var decoderSentinel = new object();
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            callerToken
+        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var req = client.StartBackpressuredRequest<ObjectReplyDecoder, object>(
+            admitted.Task,
+            reply.Task,
+            TimeSpan.FromMilliseconds(50),
+            callerToken,
+            CancellationToken.None,
+            submission,
+            new ObjectReplyDecoder(parts =>
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                return decoderSentinel;
+            })
+        );
+
+        Assert.Equal(1, client.ActiveDeadlineCount);
+        time.AdvanceMonotonic(TimeSpan.FromMilliseconds(100));
+
+        var err = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            req.AsTask().WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, err.Kind);
+        admitted.TrySetCanceled();
+        reply.TrySetCanceled();
+        Assert.Equal(0, client.ActiveDeadlineCount);
+        await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        return new WeakReference(decoderSentinel);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequest_Shutdown_ReleasesOperationBeforeDeadlineSweep()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var stopCts = new CancellationTokenSource();
+        using var callerCts = new CancellationTokenSource();
+        var time = new ControllableTimeProvider();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            stopCts.Token,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
+        );
+
+        var stateRef = await RunShutdownBackpressuredRequestForGcAsync(
+            client,
+            stopCts,
+            callerCts.Token
+        );
+
+        await WaitForCollectedAsync(stateRef);
+        Assert.False(stateRef.IsAlive);
+        GC.KeepAlive(client);
+        GC.KeepAlive(stopCts);
+        GC.KeepAlive(callerCts);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> RunShutdownBackpressuredRequestForGcAsync(
+        ZLinkClientServerClientRuntime client,
+        CancellationTokenSource stopCts,
+        CancellationToken callerToken
+    )
+    {
+        var decoderSentinel = new object();
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            callerToken
+        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var req = client.StartBackpressuredRequest<ObjectReplyDecoder, object>(
+            admitted.Task,
+            reply.Task,
+            TimeSpan.FromSeconds(30),
+            callerToken,
+            CancellationToken.None,
+            submission,
+            new ObjectReplyDecoder(parts =>
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                return decoderSentinel;
+            })
+        );
+
+        Assert.Equal(1, client.ActiveDeadlineCount);
+        stopCts.Cancel();
+
+        var err = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            req.AsTask().WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, err.Kind);
+        admitted.TrySetCanceled();
+        reply.TrySetCanceled();
+        Assert.Equal(0, client.ActiveDeadlineCount);
+        await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        return new WeakReference(decoderSentinel);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task WaitForCollectedAsync(params WeakReference[] references)
+    {
+        var deadline = Environment.TickCount64 + 10_000;
+        while (true)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            if (references.All(static r => !r.IsAlive) || Environment.TickCount64 >= deadline)
+                return;
+            await Task.Delay(5);
         }
     }
 

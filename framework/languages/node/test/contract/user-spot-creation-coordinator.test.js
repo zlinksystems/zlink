@@ -3,7 +3,10 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
-const { ZLinkFrameworkRuntimeState, ZLinkSpotCreateState } = require('../../packages/framework/dist');
+const {
+  ZLinkFrameworkRuntimeState,
+  ZLinkSpotCreateState
+} = require('../../packages/framework/dist');
 const {
   ZLinkUserSpotCreationCoordinator
 } = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
@@ -183,7 +186,11 @@ for (const failure of ['exception', 'timeout']) {
       targetHost: targetHost(),
       store: {
         async reserve() {
-          return { kind: 'reserved', reservationId: 'reservation-1', creating: authority('reserved') };
+          return {
+            kind: 'reserved',
+            reservationId: 'reservation-1',
+            creating: authority('reserved')
+          };
         },
         async readAuthority() {
           return authority('reserved');
@@ -237,7 +244,11 @@ test('User Spot non-committed Ready result aborts publication, discards, and per
     targetHost: targetHost(),
     store: {
       async reserve() {
-        return { kind: 'reserved', reservationId: authorityRow.pendingCreation.reservationId, creating: authorityRow };
+        return {
+          kind: 'reserved',
+          reservationId: authorityRow.pendingCreation.reservationId,
+          creating: authorityRow
+        };
       },
       async readAuthority() {
         return authorityRow;
@@ -307,3 +318,131 @@ test('User Spot non-committed Ready result aborts publication, discards, and per
   assert.equal(publicationAborts, 1);
   assert.equal(discarded, 1);
 });
+
+const {
+  ZLinkUnconfirmedReservationTracker
+} = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
+
+for (const mode of ['direct', 'readback', 'renewal', 'successor', 'lease', 'timeout', 'version']) {
+  test(`User Spot releases only its own generation (${mode})`, async (t) => {
+    let row;
+    let attempts = 0;
+    const tracker = new ZLinkUnconfirmedReservationTracker();
+    let registered;
+    const release = tracker.releaseReady.bind(tracker);
+    tracker.releaseReady = (...args) => (registered = release(...args));
+    const deadline = new AbortController();
+    if (mode === 'timeout')
+      t.mock.method(AbortSignal, 'timeout', () => deadline.signal, { times: 1 });
+    let aborted = false;
+    const host = targetHost();
+    const events = [];
+    const store = {
+      async reserve() {
+        assert.equal(row?.kind ?? 'missing', 'missing');
+        row = authority('reserved');
+        return {
+          kind: 'reserved',
+          reservationId: row.pendingCreation.reservationId,
+          creating: row
+        };
+      },
+      async completeCreation({ completion }) {
+        row = authority('active');
+        this.envelope = completion.terminal.terminalEnvelope;
+        return mode === 'readback' ? { kind: 'stale' } : { kind: 'created', ready: row };
+      },
+      async readCreationTerminal() {
+        return { kind: 'found', terminalEnvelope: this.envelope };
+      },
+      async readAuthority() {
+        return row;
+      },
+      async compareExchangeAuthority(key, version, mutation, signal) {
+        events.push('delete');
+        assert.deepEqual(version, row.storeVersion);
+        assert.equal(mutation.kind, 'delete');
+        if (++attempts === 1 && mode === 'renewal') throw new Error('offline');
+        if (attempts === 1 && mode === 'timeout') {
+          return new Promise((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                reject(signal.reason);
+              },
+              { once: true }
+            );
+            deadline.abort();
+          });
+        }
+        if (attempts === 1 && mode === 'lease') throw new Error('offline');
+        if (attempts === 1 && mode === 'version') {
+          row = { ...row, storeVersion: { value: 'updated' } };
+          return { kind: 'stale' };
+        }
+        if (mode === 'successor') {
+          row = { ...row, objectGeneration: 2n, storeVersion: { value: 'next' } };
+          return { kind: 'stale' };
+        }
+        row = { kind: 'missing' };
+        return { kind: 'deleted' };
+      }
+    };
+    const coordinator = new ZLinkUserSpotCreationCoordinator({
+      targetHost: host,
+      store,
+      reservationTracker: tracker,
+      ownerLeaseRenewTimeoutMs: 20,
+      forgetReadyRoute() {
+        events.push('forget');
+      }
+    });
+    const original = new Error('publication');
+    const create = (id, publish) =>
+      coordinator.handleRemoteCreate(
+        record(id),
+        requestPayload,
+        async () =>
+          local({
+            publish,
+            abort() {
+              events.push('abort');
+            }
+          }),
+        async () => {
+          events.push('discard');
+        },
+        new AbortController().signal
+      );
+    await assert.rejects(
+      create(1n, async () => {
+        throw original;
+      }),
+      (error) => error === original
+    );
+    assert.ok(registered);
+    await registered;
+    if (mode === 'timeout') assert.equal(aborted, true);
+    if (['renewal', 'timeout', 'lease', 'version'].includes(mode)) assert.equal(tracker.size, 1);
+    await tracker.settleOnRenewal(
+      store,
+      mode === 'lease' ? () => ({ ownerId: 'owner', leaseGeneration: 4n }) : host().owner
+    );
+    assert.equal(events[0], 'abort');
+    assert.ok(events.includes('discard') && events.indexOf('discard') < events.indexOf('delete'));
+    assert.ok(events.includes('forget'));
+    assert.equal(tracker.size, 0);
+    if (mode === 'lease') {
+      assert.equal(attempts, 1);
+      assert.equal(row.kind, 'snapshot');
+    } else if (mode === 'successor') {
+      assert.equal(row.objectGeneration, 2n);
+      assert.equal(attempts, 1);
+    } else {
+      assert.equal(row.kind, 'missing');
+      await create(2n, async () => {});
+      assert.equal(row.allocation.state, 'active');
+    }
+  });
+}

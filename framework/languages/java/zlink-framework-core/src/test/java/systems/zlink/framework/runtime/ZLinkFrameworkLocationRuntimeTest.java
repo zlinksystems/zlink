@@ -11,7 +11,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
-import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -60,13 +60,64 @@ class ZLinkFrameworkLocationRuntimeTest {
 
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new MinimalBackend())) {
-            assertThrows(
-                    ZLinkConfigurationException.class,
-                    () ->
-                            runtime.spotManager()
-                                    .getOrCreate(
-                                            "host-entry-00000000-0000-4000-8000-000000000001",
-                                            "room"));
+            String suffix = "-entry-00000000-0000-4000-8000-000000000001";
+            for (String prefix : List.of("host", "a".repeat(64), "a-entry-b")) {
+                var error =
+                        assertThrows(
+                                ZLinkFrameworkException.class,
+                                () -> runtime.spotManager().getOrCreate(prefix + suffix, "room"));
+                assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, error.kind());
+            }
+            for (String id :
+                    List.of(
+                            suffix,
+                            "a".repeat(65) + suffix,
+                            "a/b" + suffix,
+                            "a\nb" + suffix,
+                            "host" + suffix + "\n",
+                            "host-entry-00000000-0000-3000-8000-000000000001",
+                            "host-entry-00000000-0000-4000-A000-000000000001")) {
+                runtime.spotManager().getOrCreate(id, "room");
+            }
+        }
+    }
+
+    @Test
+    void instanceSpotRejectsReservedEntrySpotIdBeforeLookup() throws Exception {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
+        var mesh =
+                options.addRouteMesh("reserved-game")
+                        .setRoutingIdPrefix("reserved-node")
+                        .listen("inproc://reserved-instance-spot");
+        mesh.channelName("reserved-game").server();
+        mesh.objects()
+                .server()
+                .addSpotFactory(
+                        "location-spot",
+                        LocationSpot.class,
+                        factory -> factory.disableRelocation());
+
+        try (ZLinkFrameworkRuntime runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHost(
+                        options, new ZLinkJavaBackendAdapterFactory())) {
+            String id = "host-entry-00000000-0000-4000-8000-000000000001";
+            var calls = ZLinkFrameworkRuntimeTestAccess.spots(runtime).instanceSpotCalls();
+            var instanceError =
+                    assertThrows(
+                            ZLinkFrameworkException.class,
+                            () ->
+                                    calls.send(
+                                            id,
+                                            "room",
+                                            null,
+                                            null,
+                                            java.util.Optional.empty(),
+                                            "",
+                                            java.util.Map.of(),
+                                            Long.MAX_VALUE,
+                                            null));
+            assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, instanceError.kind());
         }
     }
 

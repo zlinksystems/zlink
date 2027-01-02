@@ -1,3 +1,4 @@
+import { requireCallerAssignableSpotId } from '../spots/caller-spot-id';
 import { waitForAuthorityChange } from '../locations/authority-observation';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
@@ -675,6 +676,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     signal?: AbortSignal,
     call?: ZLinkSpotAddressCallOptions
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined> {
+    if (call?.instanceSpot === true) requireCallerAssignableSpotId(String(spotId));
     const resolver = this.options.resolver();
     if (resolver === undefined) {
       throw createInternalFrameworkException(

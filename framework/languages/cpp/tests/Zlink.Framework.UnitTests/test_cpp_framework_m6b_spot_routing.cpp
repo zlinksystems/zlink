@@ -70,6 +70,20 @@ void verify_spot_id_contract ()
     assert (detail::is_framework_entry_spot_id (entry));
     assert (entry != detail::new_entry_spot_id ("server"));
 
+    const std::string suffix = "-entry-00000000-0000-4000-8000-000000000001";
+    assert (detail::is_framework_entry_spot_id ("host" + suffix));
+    assert (detail::is_framework_entry_spot_id (std::string (64, 'a') + suffix));
+    assert (detail::is_framework_entry_spot_id ("a-entry-b" + suffix));
+    assert (!detail::is_framework_entry_spot_id (suffix));
+    assert (!detail::is_framework_entry_spot_id (std::string (65, 'a') + suffix));
+    assert (!detail::is_framework_entry_spot_id ("a/b" + suffix));
+    assert (!detail::is_framework_entry_spot_id ("a\nb" + suffix));
+    assert (!detail::is_framework_entry_spot_id ("host" + suffix + "\n"));
+    assert (
+      !detail::is_framework_entry_spot_id ("host-entry-00000000-0000-3000-8000-000000000001"));
+    assert (
+      !detail::is_framework_entry_spot_id ("host-entry-00000000-0000-4000-A000-000000000001"));
+
     assert (!detail::valid_spot_id (""));
     assert (!detail::valid_spot_id (std::string (256, 'x')));
     assert (!detail::valid_spot_id (std::string ("\xc3\x28", 2)));

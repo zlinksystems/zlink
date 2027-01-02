@@ -202,19 +202,47 @@ public sealed class JoinCallbackSendTests
     [Fact]
     public async Task Source_settlement_after_target_commit_and_destroy_has_no_public_failure()
     {
-        var trace = new RelocationBehaviorTrace();
+        var actorId = $"join-deleted-target-{Guid.NewGuid():N}";
+        var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var storeKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authorityKey);
+        var trace = new RelocationBehaviorTrace { ActorId = actorId };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
+        var transport = new CanonicalRelocationTransportProbe(trace);
+        transport.ReleasePrepareCall.SetResult();
+        transport.ReleaseCutoverSend.SetResult();
+        var readAllowed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var missingObserved = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var innerStore = new ZLinkInMemoryLocationStore();
+        var sourceStore = new RecordingLocationStore(innerStore, trace)
+        {
+            BeforeReadAsync = (key, token) =>
+                key == storeKey && transport.CutoverSendStarted.Task.IsCompleted
+                    ? new ValueTask(readAllowed.Task.WaitAsync(token))
+                    : ValueTask.CompletedTask,
+        };
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
-            store,
+            sourceStore,
             registerTargetSpot: false,
-            pollingInterval: TimeSpan.FromSeconds(1)
+            pollingInterval: TimeSpan.FromSeconds(1),
+            canonicalTransportProbe: transport
         );
-        var actorId = $"join-deleted-target-{Guid.NewGuid():N}";
+        var sourceRepository = Assert.IsType<ZLinkProviderLocationRepository>(
+            source.Runtime.Registration.Locations.ResolveStore()
+        );
+        sourceRepository.AuthorityObservedAsync = (key, version) =>
+        {
+            if (key == authorityKey && version is null && readAllowed.Task.IsCompleted)
+                missingObserved.TrySetResult();
+            return ValueTask.CompletedTask;
+        };
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
             await source
                 .Services.GetRequiredService<IZLinkActorManager>()
@@ -227,8 +255,9 @@ public sealed class JoinCallbackSendTests
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
-            store,
-            registerTargetSpot: true
+            innerStore,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport
         );
         var spot = await source
             .Services.GetRequiredService<IZLinkSpotManager>()
@@ -239,38 +268,48 @@ public sealed class JoinCallbackSendTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.NotEqual(created.Actor.NodeRid, spot.Spot.NodeRid);
-        _ = await source
-            .Services.GetRequiredService<IZLinkActorClient>()
-            .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
-            .Async<BehaviorAck>();
-        await trace.WaitAsync("publicJoinCompleted");
-        await trace.WaitAsync("targetLifecycleCompleted");
-        Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
-        await Task.WhenAll(
-                targetState.Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None),
-                targetState.Handoff.TargetActivation
-            )
-            .WaitAsync(TimeSpan.FromSeconds(5));
-        _ = await target.Runtime.JoinActorEntrySpotAsync(
-            Assert.IsType<BehaviorActor>(targetState.Actor),
-            ZLinkMessage.Empty,
-            operationId: null,
-            CancellationToken.None
-        );
-        var manager = target.Services.GetRequiredService<IZLinkActorManager>();
-        var current = Assert.NotNull(await manager.FindAsync(actorId));
-        Assert.True(await manager.DestroyAsync(current));
-        await ActorDestroyTerminal.WaitAsync(targetState);
-        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
-            await target
-                .Runtime.Registration.Locations.ResolveStore()!
-                .ReadAuthorityAsync(ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId))
-        );
-        var barrier = sourceState.ReserveHandoffRestoreBarrier();
-        using var drained = await barrier.ClaimAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-        var completion = Assert.Single(trace.JoinCompletions);
-        Assert.Equal("target", completion.Node);
-        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
+        try
+        {
+            _ = await source
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
+                .Async<BehaviorAck>();
+            await transport.CutoverSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var settled = sourceState.Handoff.WaitForSourceCompletionAsync(CancellationToken.None);
+            await trace.WaitAsync("publicJoinCompleted");
+            await trace.WaitAsync("targetLifecycleCompleted");
+            Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
+            await Task.WhenAll(
+                    targetState.Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None),
+                    targetState.Handoff.TargetActivation
+                )
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await target.Runtime.JoinActorEntrySpotAsync(
+                Assert.IsType<BehaviorActor>(targetState.Actor),
+                ZLinkMessage.Empty,
+                operationId: null,
+                CancellationToken.None
+            );
+            var manager = target.Services.GetRequiredService<IZLinkActorManager>();
+            var current = Assert.NotNull(await manager.FindAsync(actorId));
+            Assert.True(await manager.DestroyAsync(current));
+            await ActorDestroyTerminal.WaitAsync(targetState);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await target
+                    .Runtime.Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(authorityKey)
+            );
+            readAllowed.SetResult();
+            await missingObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await settled.WaitAsync(TimeSpan.FromSeconds(5));
+            var completion = Assert.Single(trace.JoinCompletions);
+            Assert.Equal("target", completion.Node);
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
+        }
+        finally
+        {
+            readAllowed.TrySetResult();
+        }
     }
 
     [Theory]
@@ -426,7 +465,11 @@ public sealed class JoinCallbackSendTests
             }
             else
             {
+                var firstPoll = TimeSpan.FromMilliseconds(10);
+                var pollScheduled = clock.WaitForNextTimerAsync(firstPoll);
                 transport.ReleaseCutoverSend.SetResult();
+                await pollScheduled.WaitAsync(TimeSpan.FromSeconds(5));
+                clock.AdvanceMonotonic(firstPoll);
                 await trace.WaitAsync("publicJoinCompleted");
                 await trace.WaitAsync("targetLifecycleCompleted");
                 Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
@@ -456,7 +499,9 @@ public sealed class JoinCallbackSendTests
                 );
                 if (notice == "late")
                 {
-                    var waitingForEvidence = clock.WaitForNextTimerAsync(restoreTimeout);
+                    var waitingForEvidence = clock.WaitForNextTimerAsync(
+                        restoreTimeout - firstPoll
+                    );
                     readAllowed.SetResult();
                     await missingObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     await waitingForEvidence.WaitAsync(TimeSpan.FromSeconds(5));

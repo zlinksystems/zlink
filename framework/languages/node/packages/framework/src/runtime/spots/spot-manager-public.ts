@@ -1,3 +1,4 @@
+import { requireCallerAssignableSpotId } from './caller-spot-id';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { creationPreparationError } from '../creation-preparation-error';
 import { randomUUID } from 'node:crypto';
@@ -69,6 +70,7 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
   }
 
   getOrCreate(spotId: SpotId, spotType: string): ZLinkSpotGetOrCreateCall {
+    requireCallerAssignableSpotId(String(spotId));
     return this.call(spotId, spotType, false);
   }
 

@@ -592,7 +592,12 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 timeout
             );
             sourceStore.HoldReads(sourceState.TaskRunner.ShutdownToken);
+            // The source polls for the commit on the same clock as the Join deadline.
+            var firstPoll = TimeSpan.FromMilliseconds(10);
+            var scheduled = sourceTimers.WaitForNextTimerAsync(firstPoll);
             transport.ReleaseCutoverSend.SetResult();
+            await scheduled.WaitAsync(timeout);
+            sourceTimers.AdvanceTimers(firstPoll);
 
             await trace.WaitAsync("publicJoinCompleted");
             var targetCompletion = Assert.Single(trace.JoinCompletions);
@@ -654,6 +659,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Interlocked.Add(ref _utcOffsetTicks, timeout.Ticks);
             return _timers.AdvanceMonotonicAndFireTimerAsync(timeout, timeout);
         }
+
+        internal Task WaitForNextTimerAsync(TimeSpan delay) => _timers.WaitForNextTimerAsync(delay);
 
         internal void AdvanceTimers(TimeSpan elapsed) => _timers.AdvanceMonotonic(elapsed);
 
