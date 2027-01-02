@@ -39,6 +39,10 @@ public sealed class StatefulWireSchemaConformanceTests
             Assert.Equal((WireCommand)commandId, record.Command);
             Assert.Equal(new MeshOperationId(2, 3), record.OperationId);
             Assert.Equal(commandId is 22 or 25 ? 1UL : 0, record.Correlation);
+            Assert.Equal(
+                vector.Name == "actorRequest-deadline" ? 1_735_689_600_000UL : 0UL,
+                record.DeadlineUnixMs
+            );
             Assert.Equal(RoutingId.From("dst"), record.TargetNodeRid);
             Assert.Equal(0, record.MessageFollowHopCount);
             Assert.Equal(
