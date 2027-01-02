@@ -92,152 +92,194 @@ function remoteRecord(spotId, low) {
   };
 }
 
-test('User Spot cancel during onCreate returns immediately and allows immediate recreate without Failed terminal', async () => {
-  const spotId = 'cancel-recreate-spot';
-  const firstEntered = createDeferred();
-  const firstRelease = createDeferred();
-  const firstDisposed = createDeferred();
-  let releaseCount = 0;
-  let createCalls = 0;
-  let closeCalls = 0;
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} = require('../../packages/framework/dist');
+const {
+  ZLinkUnconfirmedReservationTracker
+} = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
 
-  class BlockingCreateSpot {
-    async onCreate() {
-      createCalls += 1;
-      const callIndex = createCalls;
-      if (callIndex === 1) {
-        firstEntered.resolve();
-        await firstRelease.promise;
-      }
-      return { accepted: true };
-    }
-    async onClose() {
-      closeCalls += 1;
-    }
-  }
+for (const lostReply of [false, true]) {
+  test(
+    lostReply
+      ? 'User Spot continued after lost Reserve reply survives renewal until deadline and allows immediate recreate'
+      : 'User Spot cancel during onCreate returns immediately and allows immediate recreate without Failed terminal',
+    async () => {
+      const spotId = 'cancel-recreate-spot';
+      const firstEntered = createDeferred();
+      const firstRelease = createDeferred();
+      const firstDisposed = createDeferred();
+      let releaseCount = 0;
+      let createCalls = 0;
+      let closeCalls = 0;
 
-  const spotManager = new framework.DefaultZLinkSpotManager({
-    detachedTaskRunner: makeDetachedRunner(),
-    spotFactories: [BlockingCreateSpot],
-    locationLifecycle: {
-      trackExecution() {},
-      bindSpotExecution() {},
-      forgetExecution() {},
-      async releaseSpot() {
-        releaseCount += 1;
-      }
-    },
-    createNativeSpot: () => ({
-      lifecycleGeneration: BigInt(createCalls + 1),
-      dispose() {
-        firstDisposed.resolve();
-      },
-      onMessage() {
-        return () => {};
-      }
-    })
-  });
-
-  let currentGeneration = 0n;
-  let currentAuthority = { kind: 'missing' };
-  let abortCount = 0;
-  let failedCompletions = 0;
-
-  const coordinator = new ZLinkUserSpotCreationCoordinator({
-    targetHost: () => ({
-      meshName: 'play',
-      nodeRid: 'target',
-      nodeGeneration: 4n,
-      owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
-      state: () => ZLinkFrameworkRuntimeState.Serving,
-      canHostSpot: () => true
-    }),
-    store: {
-      async reserve() {
-        currentGeneration += 1n;
-        const reservationId = 'res-' + String(currentGeneration);
-        currentAuthority = authority(spotId, 'reserved', reservationId, currentGeneration);
-        return { kind: 'reserved', reservationId, creating: currentAuthority };
-      },
-      async readAuthority() {
-        return currentAuthority;
-      },
-      async completeCreation(args) {
-        if (args.completion.kind === 'failed') {
-          failedCompletions += 1;
-          currentAuthority = { kind: 'missing' };
-          return { kind: 'failed' };
+      class BlockingCreateSpot {
+        async onCreate() {
+          createCalls += 1;
+          const callIndex = createCalls;
+          if (callIndex === 1) {
+            firstEntered.resolve();
+            await firstRelease.promise;
+          }
+          return { accepted: true };
         }
-        currentAuthority = authority(spotId, 'active', '', currentGeneration);
-        return {
-          kind: 'created',
-          ready: currentAuthority,
-          terminal: { terminalEnvelope: args.completion.terminal.terminalEnvelope }
-        };
-      },
-      async readCreationTerminal() {
-        return { kind: 'missing' };
-      },
-      async abort() {
-        abortCount += 1;
-        currentAuthority = { kind: 'missing' };
-        return { kind: 'aborted' };
+        async onClose() {
+          closeCalls += 1;
+        }
       }
-    },
-    leaseTracker: {
-      async isOwnerTokenLive() {
-        return true;
-      }
-    },
-    target: async () => assert.fail('remote create does not select target')
-  });
 
-  const runCreate = (low, signal) => {
-    const creation = spotManager.beginUserSpotCreation('play', spotId);
-    return coordinator.handleRemoteCreate(
-      remoteRecord(spotId, low),
-      Buffer.from('{}'),
-      async (_payload, auth, createSignal) =>
-        creation.materialize(
-          BlockingCreateSpot,
-          {},
-          {
-            stableType: 'room',
-            objectGeneration: auth.objectGeneration,
-            authorityOwnerGeneration: auth.authorityOwnerGeneration
+      const spotManager = new framework.DefaultZLinkSpotManager({
+        detachedTaskRunner: makeDetachedRunner(),
+        spotFactories: [BlockingCreateSpot],
+        locationLifecycle: {
+          trackExecution() {},
+          bindSpotExecution() {},
+          forgetExecution() {},
+          async releaseSpot() {
+            releaseCount += 1;
+          }
+        },
+        createNativeSpot: () => ({
+          lifecycleGeneration: BigInt(createCalls + 1),
+          dispose() {
+            firstDisposed.resolve();
           },
-          createSignal
-        ),
-      async (cleanupSignal) => {
-        await creation.discard(cleanupSignal);
-      },
-      signal
-    );
-  };
+          onMessage() {
+            return () => {};
+          }
+        })
+      });
 
-  const controller1 = new AbortController();
-  const attempt1 = runCreate(1n, controller1.signal);
-  await firstEntered.promise;
-  controller1.abort(new Error('caller-1-cancelled'));
+      let currentGeneration = 0n;
+      let currentAuthority = { kind: 'missing' };
+      let abortCount = 0;
+      let failedCompletions = 0;
 
-  // Caller 1 must return immediately even though firstRelease has not resolved yet.
-  await assert.rejects(attempt1, /caller-1-cancelled/);
-  assert.equal(abortCount, 1);
-  assert.equal(failedCompletions, 0);
+      const tracker = new ZLinkUnconfirmedReservationTracker();
+      const owner = { ownerId: 'owner', leaseGeneration: 3n };
+      let serving = true;
+      const store = {
+        async reserve(request) {
+          assert.equal(currentAuthority.kind, 'missing');
+          request.onReserving();
+          currentGeneration += 1n;
+          const reservationId = request.reservationId;
+          currentAuthority = authority(spotId, 'reserved', reservationId, currentGeneration);
+          if (lostReply && currentGeneration === 1n)
+            throw new ZLinkFrameworkException(
+              ZLinkFrameworkErrorKind.Unavailable,
+              'lost Reserve reply'
+            );
+          return { kind: 'reserved', reservationId, creating: currentAuthority };
+        },
+        async readAuthority() {
+          return currentAuthority;
+        },
+        async completeCreation(args) {
+          if (args.completion.kind === 'failed') {
+            failedCompletions += 1;
+            currentAuthority = { kind: 'missing' };
+            return { kind: 'failed' };
+          }
+          currentAuthority = authority(spotId, 'active', '', currentGeneration);
+          return {
+            kind: 'created',
+            ready: currentAuthority,
+            terminal: { terminalEnvelope: args.completion.terminal.terminalEnvelope }
+          };
+        },
+        async readCreationTerminal() {
+          return { kind: 'missing' };
+        },
+        async abort() {
+          abortCount += 1;
+          currentAuthority = { kind: 'missing' };
+          return { kind: 'aborted' };
+        }
+      };
+      const coordinator = new ZLinkUserSpotCreationCoordinator({
+        reservationTracker: tracker,
+        targetHost: () => ({
+          meshName: 'play',
+          nodeRid: 'target',
+          nodeGeneration: 4n,
+          owner: () => owner,
+          state: () =>
+            serving ? ZLinkFrameworkRuntimeState.Serving : ZLinkFrameworkRuntimeState.Error,
+          canHostSpot: () => true
+        }),
+        store,
+        leaseTracker: {
+          async isOwnerTokenLive() {
+            return true;
+          }
+        },
+        target: async () => assert.fail('remote create does not select target')
+      });
 
-  // Immediately recreate the same spotId while attempt 1's callback is still blocked.
-  const attempt2 = await runCreate(2n, new AbortController().signal);
-  assert.equal(attempt2.result.state, ZLinkSpotCreateState.Created);
-  assert.equal(failedCompletions, 0);
-  assert.notEqual(await spotManager.find('play', spotId), null);
+      const renew = () => tracker.settleOnRenewal(store, () => owner);
+      const runCreate = (low, signal) => {
+        const creation = spotManager.beginUserSpotCreation('play', spotId);
+        return coordinator.handleRemoteCreate(
+          remoteRecord(spotId, low),
+          Buffer.from('{}'),
+          async (_payload, auth, createSignal) =>
+            creation.materialize(
+              BlockingCreateSpot,
+              {},
+              {
+                stableType: 'room',
+                objectGeneration: auth.objectGeneration,
+                authorityOwnerGeneration: auth.authorityOwnerGeneration
+              },
+              createSignal
+            ),
+          async (cleanupSignal) => {
+            await creation.discard(cleanupSignal);
+          },
+          signal
+        );
+      };
 
-  // Let attempt 1's blocked callback finish; it must not tear down attempt 2's active Spot.
-  firstRelease.resolve();
-  await firstDisposed.promise;
-  assert.notEqual(await spotManager.find('play', spotId), null);
-  assert.equal(closeCalls, 0);
-  assert.equal(releaseCount, 0);
-});
+      const controller1 = new AbortController();
+      const attempt1 = runCreate(1n, controller1.signal);
+      await firstEntered.promise;
+      if (lostReply) {
+        await renew();
+        assert.equal(abortCount, 0);
+        assert.equal(currentAuthority.allocation.state, 'reserved');
+        // A stopped target cannot settle the reservation directly at the deadline.
+        serving = false;
+        controller1.abort(new DOMException('deadline elapsed', 'TimeoutError'));
+        await assert.rejects(attempt1, /unconfirmed|unavailable|deadline|outcome/i);
+        assert.equal(abortCount, 0);
+        serving = true;
+        await renew();
+        assert.equal(tracker.size, 0);
+      } else {
+        controller1.abort(new Error('caller-1-cancelled'));
+        await assert.rejects(attempt1, /caller-1-cancelled/);
+      }
+
+      assert.equal(abortCount, 1);
+      assert.equal(failedCompletions, 0);
+
+      // Immediately recreate the same spotId while attempt 1's callback is still blocked.
+      const attempt2 = await runCreate(2n, new AbortController().signal);
+      assert.equal(attempt2.result.state, ZLinkSpotCreateState.Created);
+      assert.equal(failedCompletions, 0);
+      assert.notEqual(await spotManager.find('play', spotId), null);
+
+      // Let attempt 1's blocked callback finish; it must not tear down attempt 2's active Spot.
+      firstRelease.resolve();
+      await firstDisposed.promise;
+      assert.notEqual(await spotManager.find('play', spotId), null);
+      assert.equal(closeCalls, 0);
+      assert.equal(releaseCount, 0);
+    }
+  );
+}
 
 test('Owner lease loss during async provider instantiation hides Spot, skips callbacks, and allows later creation', async () => {
   const spotId = 'lease-lost-spot';

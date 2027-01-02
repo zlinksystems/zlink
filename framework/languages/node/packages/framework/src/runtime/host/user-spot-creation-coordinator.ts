@@ -655,181 +655,252 @@ export class ZLinkUserSpotCreationCoordinator {
 
     const creating = reserved.creating;
     const reservationId = reserved.reservationId;
-    const spot: SpotRef = {
-      spotId: record.spotId as RoutingId,
-      objectGeneration: creating.objectGeneration,
-      meshName: creating.allocation.descriptor.meshName,
-      nodeRid: creating.allocation.descriptor.rid
-    };
-    const leaseSignal = createTargetSettlementStopSignal(
-      ownsLive,
-      host.subscribeLeaseEnded,
-      signal,
-      host.shutdownSignal
-    );
-    let local: ZLinkLocalSpotCreateResult | undefined;
-    let invokingApplication = false;
-    const encodeReply = this.options.encodeRemoteReply;
-    let cleanupPromise: Promise<void> | undefined;
-    const cleanupOnce = (candidate?: ZLinkLocalSpotCreateResult): Promise<void> => {
-      const targetLocal = candidate ?? local;
-      if (targetLocal === undefined && discard === undefined) return Promise.resolve();
-      cleanupPromise ??= (async () => {
-        const controller = new AbortController();
-        const timeoutMs =
-          this.options.cleanupTimeoutMs ??
-          zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs;
-        const timer = setTimeout(
-          () => controller.abort(new Error('User Spot cleanup timed out')),
-          timeoutMs
-        );
-        try {
-          try {
-            await awaitWithAbort(
-              Promise.resolve(targetLocal?.publication?.abort(controller.signal)),
-              controller.signal
-            );
-          } finally {
-            if (discard !== undefined) {
-              await awaitWithAbort(discard(controller.signal), controller.signal);
-            }
-          }
-        } finally {
-          clearTimeout(timer);
-        }
-      })();
-      return cleanupPromise;
-    };
-    // Once settlement has picked the outcome, disposal can only add a diagnostic.
-    const cleanupAfterSettlement = async () => {
-      try {
-        await cleanupOnce(local);
-      } catch (error) {
-        this.options.reportCleanupError?.(error);
-      }
-    };
-    const abortReservation = (recordFailure: boolean) =>
-      settleTargetCreationWithKey({
-        store: this.options.store,
-        authorityKey,
-        initialAuthority: creating,
-        reservationId,
-        operation,
+    try {
+      const spot: SpotRef = {
+        spotId: record.spotId as RoutingId,
+        objectGeneration: creating.objectGeneration,
+        meshName: creating.allocation.descriptor.meshName,
+        nodeRid: creating.allocation.descriptor.rid
+      };
+      const leaseSignal = createTargetSettlementStopSignal(
         ownsLive,
-        leaseLost: leaseSignal.signal,
-        submit: async (
-          authority
-        ): Promise<
-          | Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>
-          | Awaited<ReturnType<ZLinkObjectCreationStore['abort']>>
-        > =>
-          recordFailure
-            ? this.options.store.completeCreation({
-                key,
-                reservationId,
-                expectedStoreVersion: authority.storeVersion.value,
-                target,
-                completion: {
-                  kind: 'failed',
-                  terminal: {
-                    operation,
-                    terminalEnvelope: SPOT_CREATE_FAILED_TERMINAL,
-                    operationDeadline: new Date(Number(record.deadlineUnixMs))
+        host.subscribeLeaseEnded,
+        signal,
+        host.shutdownSignal
+      );
+      let local: ZLinkLocalSpotCreateResult | undefined;
+      let invokingApplication = false;
+      const encodeReply = this.options.encodeRemoteReply;
+      let cleanupPromise: Promise<void> | undefined;
+      const cleanupOnce = (candidate?: ZLinkLocalSpotCreateResult): Promise<void> => {
+        const targetLocal = candidate ?? local;
+        if (targetLocal === undefined && discard === undefined) return Promise.resolve();
+        cleanupPromise ??= (async () => {
+          const controller = new AbortController();
+          const timeoutMs =
+            this.options.cleanupTimeoutMs ??
+            zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs;
+          const timer = setTimeout(
+            () => controller.abort(new Error('User Spot cleanup timed out')),
+            timeoutMs
+          );
+          try {
+            try {
+              await awaitWithAbort(
+                Promise.resolve(targetLocal?.publication?.abort(controller.signal)),
+                controller.signal
+              );
+            } finally {
+              if (discard !== undefined) {
+                await awaitWithAbort(discard(controller.signal), controller.signal);
+              }
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        })();
+        return cleanupPromise;
+      };
+      // Once settlement has picked the outcome, disposal can only add a diagnostic.
+      const cleanupAfterSettlement = async () => {
+        try {
+          await cleanupOnce(local);
+        } catch (error) {
+          this.options.reportCleanupError?.(error);
+        }
+      };
+      const abortReservation = (recordFailure: boolean) =>
+        settleTargetCreationWithKey({
+          store: this.options.store,
+          authorityKey,
+          initialAuthority: creating,
+          reservationId,
+          operation,
+          ownsLive,
+          leaseLost: leaseSignal.signal,
+          submit: async (
+            authority
+          ): Promise<
+            | Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>
+            | Awaited<ReturnType<ZLinkObjectCreationStore['abort']>>
+          > =>
+            recordFailure
+              ? this.options.store.completeCreation({
+                  key,
+                  reservationId,
+                  expectedStoreVersion: authority.storeVersion.value,
+                  target,
+                  completion: {
+                    kind: 'failed',
+                    terminal: {
+                      operation,
+                      terminalEnvelope: SPOT_CREATE_FAILED_TERMINAL,
+                      operationDeadline: new Date(Number(record.deadlineUnixMs))
+                    }
                   }
-                }
-              })
-            : this.options.store.abort({
-                key,
-                reservationId,
-                expectedStoreVersion: authority.storeVersion.value,
-                target
-              }),
-        isApplied: (res) => (recordFailure ? res.kind === 'failed' : res.kind !== 'stale')
-      }).finally(() => leaseSignal.dispose());
-    // Local disposal must not prevent the Store from settling the reservation.
-    const settleAfterCleanup = async (recordFailure: boolean) => {
+                })
+              : this.options.store.abort({
+                  key,
+                  reservationId,
+                  expectedStoreVersion: authority.storeVersion.value,
+                  target
+                }),
+          isApplied: (res) => (recordFailure ? res.kind === 'failed' : res.kind !== 'stale')
+        }).finally(() => leaseSignal.dispose());
+      // Local disposal must not prevent the Store from settling the reservation.
+      const settleAfterCleanup = async (recordFailure: boolean) => {
+        try {
+          await cleanupOnce(local);
+        } catch (error) {
+          const settled = await abortReservation(recordFailure);
+          if (settled.kind === 'applied' || settled.kind === 'terminalFound') {
+            tracker?.finishReservation(reservationId);
+          }
+          // The caller must still receive its original cancellation reason.
+          if (signal?.aborted === true) {
+            this.options.reportCleanupError?.(error);
+            throw signal.reason ?? error;
+          }
+          throw error;
+        }
+        return abortReservation(recordFailure);
+      };
       try {
-        await cleanupOnce(local);
+        signal?.throwIfAborted();
+        const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+          await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+        }
+        signal?.throwIfAborted();
+        invokingApplication = true;
+        const materializing = materialize(
+          requestPayload,
+          creating,
+          signal ?? new AbortController().signal
+        );
+        const observed = materializing.then(
+          async (materialized) => {
+            local = materialized;
+            if (signal?.aborted === true) {
+              await cleanupOnce(materialized);
+            }
+            return materialized;
+          },
+          async (err: unknown) => {
+            if (signal?.aborted === true) {
+              await cleanupOnce();
+            }
+            throw err;
+          }
+        );
+        // Prevent unhandled rejection if materialize rejects after caller cancellation.
+        observed.catch(() => undefined);
+        local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
+        invokingApplication = false;
+        signal?.throwIfAborted();
+        if (
+          local.state !== ZLinkSpotCreateState.Rejected &&
+          BigInt(Date.now()) >= record.deadlineUnixMs
+        ) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+            'User Spot creation deadline elapsed before Ready commit.',
+            true
+          );
+        }
       } catch (error) {
-        const settled = await abortReservation(recordFailure);
-        if (settled.kind === 'applied' || settled.kind === 'terminalFound') {
+        const recordFailure =
+          invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
+        // If materialize already finished (including same-turn cancel), clean up local publication
+        // before aborting the Store reservation. If materialize is still running, release the Store
+        // reservation immediately and let observed clean up the late result once it finishes.
+        const settled =
+          local === undefined && signal?.aborted === true
+            ? await abortReservation(false)
+            : await settleAfterCleanup(recordFailure);
+
+        if (settled.kind === 'leaseEnded') {
+          throw new TargetOutcomeUnconfirmedError();
+        }
+        if (settled.kind === 'terminalFound') {
+          tracker?.finishReservation(reservationId);
+          return this.replayCreation(record, settled.terminalEnvelope);
+        }
+        if (settled.kind === 'applied') {
           tracker?.finishReservation(reservationId);
         }
-        // The caller must still receive its original cancellation reason.
-        if (signal?.aborted === true) {
-          this.options.reportCleanupError?.(error);
-          throw signal.reason ?? error;
+        if (signal?.aborted === true) throw signal.reason ?? error;
+        if (recordFailure) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
+            `User Spot creation failed: ${error instanceof Error ? error.message : String(error)}`,
+            false,
+            error
+          );
         }
         throw error;
       }
-      return abortReservation(recordFailure);
-    };
-    try {
-      signal?.throwIfAborted();
-      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
-      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      }
-      signal?.throwIfAborted();
-      invokingApplication = true;
-      const materializing = materialize(
-        requestPayload,
-        creating,
-        signal ?? new AbortController().signal
-      );
-      const observed = materializing.then(
-        async (materialized) => {
-          local = materialized;
-          if (signal?.aborted === true) {
-            await cleanupOnce(materialized);
-          }
-          return materialized;
-        },
-        async (err: unknown) => {
-          if (signal?.aborted === true) {
-            await cleanupOnce();
-          }
-          throw err;
-        }
-      );
-      // Prevent unhandled rejection if materialize rejects after caller cancellation.
-      observed.catch(() => undefined);
-      local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
-      invokingApplication = false;
-      signal?.throwIfAborted();
-      if (
-        local.state !== ZLinkSpotCreateState.Rejected &&
-        BigInt(Date.now()) >= record.deadlineUnixMs
-      ) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          'User Spot creation deadline elapsed before Ready commit.',
-          true
-        );
-      }
-    } catch (error) {
-      const recordFailure =
-        invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
-      // If materialize already finished (including same-turn cancel), clean up local publication
-      // before aborting the Store reservation. If materialize is still running, release the Store
-      // reservation immediately and let observed clean up the late result once it finishes.
-      const settled =
-        local === undefined && signal?.aborted === true
-          ? await abortReservation(false)
-          : await settleAfterCleanup(recordFailure);
 
-      if (settled.kind === 'leaseEnded') {
-        throw new TargetOutcomeUnconfirmedError();
+      const isRejected = local.state === ZLinkSpotCreateState.Rejected;
+      if (local.reply !== undefined && encodeReply === undefined) {
+        const settled = await settleAfterCleanup(false);
+
+        if (settled.kind === 'leaseEnded') {
+          throw new TargetOutcomeUnconfirmedError();
+        }
+        if (settled.kind === 'terminalFound') {
+          tracker?.finishReservation(reservationId);
+          return this.replayCreation(record, settled.terminalEnvelope);
+        }
+        if (settled.kind === 'applied') {
+          tracker?.finishReservation(reservationId);
+        }
+        throw new ZLinkConfigurationException('User Spot creation reply encoder is missing.');
       }
-      if (settled.kind === 'terminalFound') {
+      let encodedReply: Buffer | undefined;
+      let terminalEnvelope: Buffer;
+      try {
+        encodedReply =
+          local.reply === undefined ? undefined : Buffer.from(encodeReply!(local.reply));
+        terminalEnvelope = encodeCreationOperationTerminal({
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none,
+          creation: {
+            createResult: isRejected ? 'rejected' : 'created',
+            actor: { actorId: record.spotId, objectGeneration: creating.objectGeneration }
+          },
+          ...(encodedReply === undefined
+            ? {}
+            : {
+                applicationPayload: {
+                  packetName: 'ZLinkFrameworkUserSpotReply',
+                  contentType: 'application/octet-stream',
+                  payload: Buffer.from(encodedReply)
+                }
+              })
+        });
+        if (terminalEnvelope.byteLength > CREATION_TERMINAL_ENVELOPE_MAX_BYTES) {
+          throw new RangeError(
+            `Creation terminal envelope must not exceed ${CREATION_TERMINAL_ENVELOPE_MAX_BYTES} bytes.`
+          );
+        }
+      } catch (error) {
+        const settled = await settleAfterCleanup(true);
+
+        if (settled.kind === 'leaseEnded') {
+          throw new TargetOutcomeUnconfirmedError();
+        }
+        if (settled.kind === 'reservationEnded') {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.SpotMoving,
+            'User Spot creation reservation ended before settlement.'
+          );
+        }
+        if (settled.kind === 'terminalFound') {
+          tracker?.finishReservation(reservationId);
+          return this.replayCreation(record, settled.terminalEnvelope);
+        }
         tracker?.finishReservation(reservationId);
-        return this.replayCreation(record, settled.terminalEnvelope);
-      }
-      if (settled.kind === 'applied') {
-        tracker?.finishReservation(reservationId);
-      }
-      if (signal?.aborted === true) throw signal.reason ?? error;
-      if (recordFailure) {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
           `User Spot creation failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -837,182 +908,116 @@ export class ZLinkUserSpotCreationCoordinator {
           error
         );
       }
-      throw error;
-    }
+      const completionPayload = isRejected
+        ? {
+            kind: 'rejected' as const,
+            terminal: {
+              operation,
+              terminalEnvelope,
+              operationDeadline: new Date(Number(record.deadlineUnixMs))
+            }
+          }
+        : {
+            kind: 'created' as const,
+            readyPayload: encodeServiceUserSpotAuthorityPayload({
+              state: 'ready',
+              stableType: record.stableType,
+              spotId: record.spotId,
+              ownerId: creating.ownerId,
+              ownerLeaseGeneration: creating.ownerLeaseGeneration,
+              ownerMeshName: creating.allocation.descriptor.meshName,
+              ownerNodeRid: String(creating.allocation.descriptor.rid),
+              ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration
+            }),
+            terminal: {
+              operation,
+              terminalEnvelope,
+              operationDeadline: new Date(Number(record.deadlineUnixMs))
+            }
+          };
 
-    const isRejected = local.state === ZLinkSpotCreateState.Rejected;
-    if (local.reply !== undefined && encodeReply === undefined) {
-      const settled = await settleAfterCleanup(false);
+      let settled;
+      try {
+        settled = await settleTargetCreationWithKey({
+          store: this.options.store,
+          authorityKey,
+          initialAuthority: creating,
+          reservationId,
+          operation,
+          ownsLive,
+          leaseLost: leaseSignal.signal,
+          submit: (authority) =>
+            this.options.store.completeCreation({
+              key,
+              reservationId,
+              expectedStoreVersion: authority.storeVersion.value,
+              target,
+              completion: completionPayload
+            }),
+          isApplied: (res) => res.kind === (isRejected ? 'rejected' : 'created')
+        });
+      } catch (error) {
+        await cleanupAfterSettlement();
+        throw error;
+      } finally {
+        leaseSignal.dispose();
+      }
 
       if (settled.kind === 'leaseEnded') {
-        throw new TargetOutcomeUnconfirmedError();
-      }
-      if (settled.kind === 'terminalFound') {
-        tracker?.finishReservation(reservationId);
-        return this.replayCreation(record, settled.terminalEnvelope);
-      }
-      if (settled.kind === 'applied') {
-        tracker?.finishReservation(reservationId);
-      }
-      throw new ZLinkConfigurationException('User Spot creation reply encoder is missing.');
-    }
-    let encodedReply: Buffer | undefined;
-    let terminalEnvelope: Buffer;
-    try {
-      encodedReply = local.reply === undefined ? undefined : Buffer.from(encodeReply!(local.reply));
-      terminalEnvelope = encodeCreationOperationTerminal({
-        terminalResult: RequestResult.Ok,
-        failureCode: ServiceWireFrameworkErrorCode.none,
-        creation: {
-          createResult: isRejected ? 'rejected' : 'created',
-          actor: { actorId: record.spotId, objectGeneration: creating.objectGeneration }
-        },
-        ...(encodedReply === undefined
-          ? {}
-          : {
-              applicationPayload: {
-                packetName: 'ZLinkFrameworkUserSpotReply',
-                contentType: 'application/octet-stream',
-                payload: Buffer.from(encodedReply)
-              }
-            })
-      });
-      if (terminalEnvelope.byteLength > CREATION_TERMINAL_ENVELOPE_MAX_BYTES) {
-        throw new RangeError(
-          `Creation terminal envelope must not exceed ${CREATION_TERMINAL_ENVELOPE_MAX_BYTES} bytes.`
-        );
-      }
-    } catch (error) {
-      const settled = await settleAfterCleanup(true);
-
-      if (settled.kind === 'leaseEnded') {
+        await cleanupAfterSettlement();
         throw new TargetOutcomeUnconfirmedError();
       }
       if (settled.kind === 'reservationEnded') {
+        await cleanupAfterSettlement();
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotMoving,
           'User Spot creation reservation ended before settlement.'
         );
       }
+      tracker?.finishReservation(reservationId);
       if (settled.kind === 'terminalFound') {
-        tracker?.finishReservation(reservationId);
+        const matchesOwnCreated =
+          !isRejected && Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
+        if (matchesOwnCreated) {
+          const ready = settled.authority;
+          if (ready.kind === 'snapshot' && ready.objectGeneration === creating.objectGeneration) {
+            this.options.publishReadyRoute?.(
+              ready.allocation.descriptor.meshName,
+              readySpotRoute(record.spotId, ready),
+              ready
+            );
+            await local.publication?.publish();
+            return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
+          }
+        }
+        await cleanupAfterSettlement();
         return this.replayCreation(record, settled.terminalEnvelope);
       }
-      tracker?.finishReservation(reservationId);
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
-        `User Spot creation failed: ${error instanceof Error ? error.message : String(error)}`,
-        false,
-        error
-      );
-    }
-    const completionPayload = isRejected
-      ? {
-          kind: 'rejected' as const,
-          terminal: {
-            operation,
-            terminalEnvelope,
-            operationDeadline: new Date(Number(record.deadlineUnixMs))
-          }
-        }
-      : {
-          kind: 'created' as const,
-          readyPayload: encodeServiceUserSpotAuthorityPayload({
-            state: 'ready',
-            stableType: record.stableType,
-            spotId: record.spotId,
-            ownerId: creating.ownerId,
-            ownerLeaseGeneration: creating.ownerLeaseGeneration,
-            ownerMeshName: creating.allocation.descriptor.meshName,
-            ownerNodeRid: String(creating.allocation.descriptor.rid),
-            ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration
-          }),
-          terminal: {
-            operation,
-            terminalEnvelope,
-            operationDeadline: new Date(Number(record.deadlineUnixMs))
-          }
-        };
 
-    let settled;
-    try {
-      settled = await settleTargetCreationWithKey({
-        store: this.options.store,
-        authorityKey,
-        initialAuthority: creating,
-        reservationId,
-        operation,
-        ownsLive,
-        leaseLost: leaseSignal.signal,
-        submit: (authority) =>
-          this.options.store.completeCreation({
-            key,
-            reservationId,
-            expectedStoreVersion: authority.storeVersion.value,
-            target,
-            completion: completionPayload
-          }),
-        isApplied: (res) => res.kind === (isRejected ? 'rejected' : 'created')
-      });
-    } catch (error) {
-      await cleanupAfterSettlement();
-      throw error;
-    } finally {
-      leaseSignal.dispose();
-    }
-
-    if (settled.kind === 'leaseEnded') {
-      await cleanupAfterSettlement();
-      throw new TargetOutcomeUnconfirmedError();
-    }
-    if (settled.kind === 'reservationEnded') {
-      await cleanupAfterSettlement();
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotMoving,
-        'User Spot creation reservation ended before settlement.'
-      );
-    }
-    tracker?.finishReservation(reservationId);
-    if (settled.kind === 'terminalFound') {
-      const matchesOwnCreated =
-        !isRejected && Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
-      if (matchesOwnCreated) {
-        const ready = settled.authority;
-        if (ready.kind === 'snapshot' && ready.objectGeneration === creating.objectGeneration) {
-          this.options.publishReadyRoute?.(
-            ready.allocation.descriptor.meshName,
-            readySpotRoute(record.spotId, ready),
-            ready
-          );
-          await local.publication?.publish();
-          return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
-        }
+      // settled.kind === 'applied'
+      if (isRejected) {
+        await cleanupAfterSettlement();
+        return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
       }
-      await cleanupAfterSettlement();
-      return this.replayCreation(record, settled.terminalEnvelope);
+      const ready = settled.value.kind === 'created' ? settled.value.ready : creating;
+      const readySpot: SpotRef = {
+        ...spot,
+        objectGeneration: ready.objectGeneration
+      };
+      this.options.publishReadyRoute?.(
+        ready.allocation.descriptor.meshName,
+        readySpotRoute(record.spotId, ready),
+        ready
+      );
+      await local.publication?.publish();
+      return {
+        result: { spot: readySpot, state: local.state, reply: local.reply },
+        spot: readySpot,
+        encodedReply
+      };
+    } finally {
+      tracker?.releaseUnconfirmedReservation(reservationId);
     }
-
-    // settled.kind === 'applied'
-    if (isRejected) {
-      await cleanupAfterSettlement();
-      return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
-    }
-    const ready = settled.value.kind === 'created' ? settled.value.ready : creating;
-    const readySpot: SpotRef = {
-      ...spot,
-      objectGeneration: ready.objectGeneration
-    };
-    this.options.publishReadyRoute?.(
-      ready.allocation.descriptor.meshName,
-      readySpotRoute(record.spotId, ready),
-      ready
-    );
-    await local.publication?.publish();
-    return {
-      result: { spot: readySpot, state: local.state, reply: local.reply },
-      spot: readySpot,
-      encodedReply
-    };
   }
 
   private replayCreation(
