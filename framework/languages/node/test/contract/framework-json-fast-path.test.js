@@ -458,8 +458,6 @@ test('single-pass stringify observes dynamic prototype toJSON additions and larg
   assert.throws(() => nodeJson.stringifyFrameworkJsonV1(bigCycle), TypeError);
 });
 
-
-
 test('utf8 single-pass encoder matches JSON.stringify and stringifyFrameworkJsonV1 bytes across all edge cases', () => {
   const allControls = Array.from({ length: 0x20 }, (_, c) => String.fromCharCode(c)).join('');
   const specials = [
@@ -596,13 +594,10 @@ test('utf8 single-pass encoder matches JSON.stringify and stringifyFrameworkJson
     name: 'TypeError',
     message: /custom toJSON/
   });
-  assert.throws(
-    () => nodeJson.withBorrowedFrameworkJsonV1Utf8(withToJson, undefined, () => {}),
-    {
-      name: 'TypeError',
-      message: /custom toJSON/
-    }
-  );
+  assert.throws(() => nodeJson.withBorrowedFrameworkJsonV1Utf8(withToJson, undefined, () => {}), {
+    name: 'TypeError',
+    message: /custom toJSON/
+  });
 
   const shallowCycle = {};
   shallowCycle.self = shallowCycle;
@@ -715,4 +710,391 @@ test('utf8 single-pass encoder handles re-entrant getters, mutating getters, shr
     assert.deepEqual(Buffer.from(afterError), Buffer.from('{"ok":"recovered"}', 'utf8'));
     assert.equal(afterError.buffer.byteLength, 65_536);
   });
+});
+
+test('compact-length and schema fast paths match scanner results and errors on valid and malformed inputs', () => {
+  const protoOpts = { rejectPropertyName: isPrototypeKey };
+  const schema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      id: Object.freeze({ type: 'int32' }),
+      count: Object.freeze({ type: 'uint32' }),
+      big: Object.freeze({ type: 'int64' }),
+      ubig: Object.freeze({ type: 'uint64' }),
+      raw: Object.freeze({ type: 'bytes' }),
+      mode: Object.freeze({ type: 'enum', names: Object.freeze(['FAST', 'SAFE']) }),
+      note: Object.freeze({ type: 'nullable', value: Object.freeze({ type: 'string' }) }),
+      tags: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+      meta: Object.freeze({ type: 'record', values: Object.freeze({ type: 'int32' }) })
+    }),
+    required: Object.freeze(['id']),
+    additionalProperties: false
+  });
+  const looseSchema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      id: Object.freeze({ type: 'int32' }),
+      raw: Object.freeze({ type: 'bytes' }),
+      big: Object.freeze({ type: 'int64' })
+    }),
+    required: Object.freeze(['id'])
+  });
+
+  function capture(codec, text, opts, s) {
+    try {
+      return { ok: true, value: codec.parseFrameworkJsonV1(text, opts, s) };
+    } catch (error) {
+      return { ok: false, name: error.name, message: error.message };
+    }
+  }
+
+  const validCases = [
+    // Compact integers (including boundaries 999, 1000, -999, -1000, -0, scientific, floats)
+    [
+      '{"id":0,"a":9,"b":99,"c":999,"d":1000,"e":12345,"f":-9,"g":-99,"h":-999,"i":-1000,"j":-12345}',
+      protoOpts,
+      undefined
+    ],
+    ['{"z":-0,"f":1.25,"s":1e3,"big":1000000000}', protoOpts, undefined],
+    // Multi-byte UTF-8, emoji surrogate pairs, and large payloads
+    [JSON.stringify({ text: '한글😀☃é', payload: 'A'.repeat(65536) }), protoOpts, undefined],
+    // Escapes with colons and quotes
+    [String.raw`{"a":"x:y\"z\\","b":"\u0041\n\t","c":[true,false,null,{}]}`, protoOpts, undefined],
+    // Pretty-printed JSON with whitespace
+    ['{ "id" : 1 , "arr" : [ 1 , 2 , 3 ] }', protoOpts, undefined],
+    // Schema-validated compact, escaped, and unknown-property stripping
+    [
+      '{"id":42,"count":7,"big":"-9223372036854775808","ubig":"18446744073709551615","raw":"AQID","mode":"FAST","note":null,"tags":["a","b"],"meta":{"k":1}}',
+      protoOpts,
+      schema
+    ],
+    ['{"raw":"AQID","extra":1,"id":5,"big":"123","extra2":"drop"}', protoOpts, looseSchema],
+    [String.raw`{"\u0069d":7,"raw":"AQID","big":"9"}`, protoOpts, looseSchema]
+  ];
+
+  const invalidCases = [
+    // UTF-8 BOM
+    ['\ufeff{"id":1}', protoOpts, undefined],
+    ['\ufeff{"id":1}', protoOpts, schema],
+    // Duplicate keys (plain, nested, escaped alias, scientific-length trick, empty key)
+    ['{"a":1,"a":2}', protoOpts, undefined],
+    ['{"a":1,"a":1e3}', protoOpts, undefined],
+    ['{"a":1,"a":1e9}', protoOpts, undefined],
+    ['{"a":1,"a":1.5}', protoOpts, undefined],
+    ['{"a":1,"a":12345}', protoOpts, undefined],
+    ['{"":1,"":2}', protoOpts, undefined],
+    ['{"outer":{"k":1,"k":2}}', protoOpts, undefined],
+    ['{"arr":[{"k":1,"k":2}]}', protoOpts, undefined],
+    [String.raw`{"id":1,"\u0069d":2}`, protoOpts, schema],
+    ['{"id":1,"id":2}', protoOpts, schema],
+    // Forbidden prototype keys (top-level, nested, escaped, with and without schema)
+    ['{"__proto__":1}', protoOpts, undefined],
+    ['{"prototype":1}', protoOpts, undefined],
+    ['{"constructor":1}', protoOpts, undefined],
+    ['{"nested":{"__proto__":1}}', protoOpts, undefined],
+    ['{"arr":[{"constructor":1}]}', protoOpts, undefined],
+    ['{"a":1000,"__proto__":1}', protoOpts, undefined],
+    [String.raw`{"\u005f_proto__":1}`, protoOpts, undefined],
+    ['{"id":1,"__proto__":1}', protoOpts, schema],
+    ['{"id":1,"constructor":1}', protoOpts, schema],
+    // Non-finite numbers
+    ['{"a":1e309}', protoOpts, undefined],
+    ['{"a":1000,"b":-1e309}', protoOpts, undefined],
+    ['{"id":1,"x":1e309}', protoOpts, schema],
+    // Invalid escapes and syntax errors
+    ['{"a":"bad\\x"}', protoOpts, undefined],
+    ['{"a":"unterminated', protoOpts, undefined],
+    ['{"a":1} trailing', protoOpts, undefined],
+    ['{"a":1,}', protoOpts, undefined],
+    ['{"bad\nkey":1}', protoOpts, undefined],
+    // Schema type, range, base64, required, and additionalProperties errors
+    ['{}', protoOpts, schema],
+    ['{"id":"not-int"}', protoOpts, schema],
+    ['{"id":2147483648}', protoOpts, schema],
+    ['{"id":1,"count":-1}', protoOpts, schema],
+    ['{"id":1,"big":"01"}', protoOpts, schema],
+    ['{"id":1,"ubig":"18446744073709551616"}', protoOpts, schema],
+    ['{"id":1,"raw":"AB=="}', protoOpts, schema],
+    ['{"id":1,"mode":"UNKNOWN"}', protoOpts, schema],
+    ['{"id":1,"tags":[123]}', protoOpts, schema],
+    ['{"id":1,"meta":{"k":"bad"}}', protoOpts, schema],
+    ['{"id":1,"unknown":true}', protoOpts, schema]
+  ];
+
+  for (const [, codec] of codecs) {
+    for (const [text, opts, s] of [...validCases, ...invalidCases]) {
+      const fastResult = capture(codec, text, opts, s);
+      // Boxed String bypasses the typeof === 'string' fast path and runs JsonPropertyScanner.
+      const scannerResult = capture(codec, new String(text), opts, s);
+      assert.deepEqual(fastResult, scannerResult, `Mismatch for input: ${text.slice(0, 80)}`);
+    }
+  }
+});
+
+test('UTF-8 encoder matches JSON.stringify bytes for Korean, emoji, lone surrogates, controls and escapes', () => {
+  const controlChars = Array.from({ length: 0x20 }, (_, code) => String.fromCharCode(code)).join(
+    ''
+  );
+  const samples = [
+    // Short (<48) Korean, emoji, lone surrogates, controls, escapes, and DEL (0x7f)
+    { k: '한글 테스트', 한글키: '값' },
+    { emoji: '😀🎉👨‍👩‍👧‍👦', '🔑': '🚀' },
+    { loneHigh: '\ud800', loneLow: '\udfff', mixed: 'a\ud800b\udfffc', '\ud800key': 'v' },
+    { ctrl: controlChars, esc: 'quote"slash\\del\x7f', 'k"\\\n': 'v\t\r\b\f' },
+    // Medium (48..16384): exercises speculative UTF-8 write + SWAR ASCII scan
+    {
+      cleanAscii: 'a'.repeat(128),
+      cleanWithDel: 'a'.repeat(60) + '\x7f' + 'b'.repeat(60),
+      korean: '한글'.repeat(40),
+      emoji: '😀🎉'.repeat(30),
+      loneStart: '\ud800' + 'a'.repeat(64),
+      loneMid: 'a'.repeat(33) + '\udfff' + 'b'.repeat(33),
+      loneEnd: 'a'.repeat(64) + '\ud800',
+      ['longKey_' + 'x'.repeat(60)]: 'ok',
+      ['longEscKey_' + 'x'.repeat(50) + '"']: 'ok'
+    },
+    // Long (>16384, UTF8_DIRECT_SPECULATIVE_LIMIT): exercises byteLengthUtf8 + SWAR scan
+    {
+      cleanLong: 'z'.repeat(20_000),
+      koreanLong: '가'.repeat(10_000),
+      emojiLong: '😀'.repeat(10_000),
+      loneLong: 'a'.repeat(10_000) + '\ud800' + 'b'.repeat(10_000),
+      escLong: 'a'.repeat(10_000) + '\\' + 'b'.repeat(10_000)
+    }
+  ];
+
+  // Exercise every SWAR alignment offset (0..7) and tail offset for control/quote/backslash
+  for (const ch of ['\x00', '\x01', '\x1f', '"', '\\']) {
+    for (const offset of [0, 1, 2, 3, 4, 5, 6, 7, 56, 57, 58, 59, 60, 61, 62, 63]) {
+      const s = 'a'.repeat(offset) + ch + 'b'.repeat(64 - offset);
+      samples.push({ offset, s });
+    }
+    // Also at unaligned head/tail in >16KiB string
+    samples.push({ bigHead: 'a'.repeat(3) + ch + 'b'.repeat(17_000) });
+    samples.push({ bigTail: 'a'.repeat(17_000) + ch + 'b'.repeat(2) });
+  }
+
+  for (const sample of samples) {
+    const expected = Buffer.from(JSON.stringify(sample), 'utf8');
+    const encoded = nodeJson.encodeFrameworkJsonV1Utf8(sample);
+    assert.deepEqual(Buffer.from(encoded), expected);
+    const borrowed = nodeJson.withBorrowedFrameworkJsonV1Utf8(sample, undefined, (bytes) =>
+      Buffer.from(bytes)
+    );
+    assert.deepEqual(borrowed, expected);
+  }
+});
+
+test('UTF-8 encoder handles payloads larger than initial and max-retained scratch buffers', () => {
+  // Exceeds UTF8_SCRATCH_INITIAL_BYTES (65_536)
+  const overInitial = { kind: 'over-initial', body: 'A'.repeat(90_000), note: '한글😀' };
+  const expectedInitial = Buffer.from(JSON.stringify(overInitial), 'utf8');
+  assert.deepEqual(Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(overInitial)), expectedInitial);
+
+  // Exceeds UTF8_SCRATCH_MAX_RETAINED_BYTES (1_048_576) and triggers scratch shrink on release
+  const overMax = { kind: 'over-max', body: 'B'.repeat(1_200_000), tail: '끝"\\\n' };
+  const expectedMax = Buffer.from(JSON.stringify(overMax), 'utf8');
+  const borrowedMax = nodeJson.withBorrowedFrameworkJsonV1Utf8(overMax, undefined, (bytes) =>
+    Buffer.from(bytes)
+  );
+  assert.deepEqual(borrowedMax, expectedMax);
+
+  // Subsequent encode after shrink must still work cleanly with the reset scratch & words view
+  const afterReset = {
+    ok: true,
+    clean: 'c'.repeat(128),
+    esc: 'd'.repeat(60) + '"' + 'e'.repeat(10)
+  };
+  assert.deepEqual(
+    Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(afterReset)),
+    Buffer.from(JSON.stringify(afterReset), 'utf8')
+  );
+});
+
+test('UTF-8 encoder supports re-entrant encoding inside withBorrowed callback and getters', () => {
+  const outerValue = { outer: '한글😀', pad: 'x'.repeat(100) };
+  const innerValue = { inner: 'nested"\\\ud800', pad: 'y'.repeat(100) };
+  const expectedOuter = Buffer.from(JSON.stringify(outerValue), 'utf8');
+  const expectedInner = Buffer.from(JSON.stringify(innerValue), 'utf8');
+
+  let innerEncoded;
+  let innerBorrowed;
+  const outerSnapshotAfterInner = nodeJson.withBorrowedFrameworkJsonV1Utf8(
+    outerValue,
+    undefined,
+    (outerBytes) => {
+      innerEncoded = Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(innerValue));
+      innerBorrowed = nodeJson.withBorrowedFrameworkJsonV1Utf8(innerValue, undefined, (bytes) =>
+        Buffer.from(bytes)
+      );
+      return Buffer.from(outerBytes);
+    }
+  );
+  assert.deepEqual(innerEncoded, expectedInner);
+  assert.deepEqual(innerBorrowed, expectedInner);
+  assert.deepEqual(outerSnapshotAfterInner, expectedOuter);
+
+  // Re-entrant encode triggered from an object getter while outer encode is active
+  let getterInnerBytes;
+  const reentrantObj = {
+    before: 'a'.repeat(64),
+    get trigger() {
+      getterInnerBytes = Buffer.from(
+        nodeJson.encodeFrameworkJsonV1Utf8({ nested: '한글', raw: 'z'.repeat(80) })
+      );
+      return 'after-nested';
+    },
+    after: '😀'
+  };
+  const outerBytes = Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(reentrantObj));
+  assert.deepEqual(
+    getterInnerBytes,
+    Buffer.from(JSON.stringify({ nested: '한글', raw: 'z'.repeat(80) }), 'utf8')
+  );
+  assert.deepEqual(
+    outerBytes,
+    Buffer.from(
+      JSON.stringify({ before: 'a'.repeat(64), trigger: 'after-nested', after: '😀' }),
+      'utf8'
+    )
+  );
+});
+
+test('schema-validated __proto__ without rejectPropertyName preserves prototype and own keys', () => {
+  const numRecord = Object.freeze({ type: 'record', values: Object.freeze({ type: 'int32' }) });
+  const objLeaf = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ x: Object.freeze({ type: 'int32' }) }),
+    required: Object.freeze([])
+  });
+  const objRecord = Object.freeze({ type: 'record', values: objLeaf });
+  const objWithDeclaredProtoNum = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      ['__proto__']: Object.freeze({ type: 'int32' }),
+      a: Object.freeze({ type: 'int32' })
+    }),
+    required: Object.freeze([])
+  });
+  const objWithDeclaredProtoObj = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      ['__proto__']: objLeaf,
+      a: Object.freeze({ type: 'int32' })
+    }),
+    required: Object.freeze([])
+  });
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(objWithDeclaredProtoNum.properties, '__proto__'),
+    true
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(objWithDeclaredProtoObj.properties, '__proto__'),
+    true
+  );
+  const objStrippingUnknown = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ a: Object.freeze({ type: 'int32' }) }),
+    required: Object.freeze([])
+  });
+  const nestedSchema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      recNum: numRecord,
+      recObj: objRecord,
+      objDeclared: objWithDeclaredProtoObj,
+      objStripped: objStrippingUnknown,
+      arr: Object.freeze({ type: 'array', items: objWithDeclaredProtoObj })
+    }),
+    required: Object.freeze([])
+  });
+
+  function snapshotObject(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(snapshotObject);
+    const proto = Object.getPrototypeOf(value);
+    const ownNames = Object.getOwnPropertyNames(value);
+    const entries = {};
+    for (const name of ownNames) {
+      entries[name] = snapshotObject(value[name]);
+    }
+    return {
+      isObjectProto: proto === Object.prototype,
+      protoSnapshot: proto === Object.prototype ? null : snapshotObject(proto),
+      ownNames,
+      keys: Object.keys(value),
+      hasOwnProto: Object.prototype.hasOwnProperty.call(value, '__proto__'),
+      entries,
+      json: JSON.stringify(value)
+    };
+  }
+
+  const cases = [
+    // record with number and object values, alone and with sibling keys in both orders
+    ['{"__proto__":1}', numRecord],
+    ['{"__proto__":1,"a":2}', numRecord],
+    ['{"a":2,"__proto__":1}', numRecord],
+    ['{"__proto__":{"x":7}}', objRecord],
+    ['{"__proto__":{"x":7},"a":{"x":8}}', objRecord],
+    ['{"a":{"x":8},"__proto__":{"x":7}}', objRecord],
+    // object with declared __proto__ property (number & object, with/without stripped extras, both orders)
+    ['{"__proto__":1}', objWithDeclaredProtoNum],
+    ['{"__proto__":1,"a":2}', objWithDeclaredProtoNum],
+    ['{"a":2,"__proto__":1}', objWithDeclaredProtoNum],
+    ['{"__proto__":1,"drop":9,"a":2}', objWithDeclaredProtoNum],
+    ['{"drop":9,"__proto__":1,"a":2}', objWithDeclaredProtoNum],
+    ['{"__proto__":{"x":5}}', objWithDeclaredProtoObj],
+    ['{"__proto__":{"x":5},"a":2}', objWithDeclaredProtoObj],
+    ['{"a":2,"__proto__":{"x":5}}', objWithDeclaredProtoObj],
+    ['{"__proto__":{"x":5},"drop":9,"a":2}', objWithDeclaredProtoObj],
+    ['{"drop":9,"__proto__":{"x":5},"a":2}', objWithDeclaredProtoObj],
+    // object where __proto__ is an unknown (stripped) property
+    ['{"__proto__":1,"a":2}', objStrippingUnknown],
+    ['{"a":2,"__proto__":1}', objStrippingUnknown],
+    ['{"__proto__":{"x":5},"a":2}', objStrippingUnknown],
+    ['{"a":2,"__proto__":{"x":5},"extra":3}', objStrippingUnknown],
+    // nested record, object, and array containers
+    [
+      '{"recNum":{"__proto__":1,"k":2},"recObj":{"__proto__":{"x":3},"k":{"x":4}},"objDeclared":{"__proto__":{"x":5},"a":6},"objStripped":{"__proto__":{"x":7},"a":8},"arr":[{"__proto__":{"x":9},"a":10}]}',
+      nestedSchema
+    ]
+  ];
+
+  const identityReviver = (_key, value) => value;
+  for (const [, codec] of codecs) {
+    for (const [text, schema] of cases) {
+      const actual = codec.parseFrameworkJsonV1(text, {}, schema);
+      // Boxed String + identity reviver forces JsonPropertyScanner + non-inPlace copy path.
+      const expected = codec.parseFrameworkJsonV1(new String(text), {}, schema, identityReviver);
+      assert.deepEqual(
+        snapshotObject(actual),
+        snapshotObject(expected),
+        `Prototype/own-key mismatch for: ${text}`
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(actual, '__proto__'),
+        false,
+        `Own __proto__ must not remain on result for: ${text}`
+      );
+    }
+    // Sanity-check that object-valued __proto__ actually sets the prototype on both record and object schemas.
+    assert.deepEqual(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":7},"a":{"x":8}}', {}, objRecord)
+      ),
+      { x: 7 }
+    );
+    assert.deepEqual(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":5},"a":2}', {}, objWithDeclaredProtoObj)
+      ),
+      { x: 5 }
+    );
+    assert.equal(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":5},"a":2}', {}, objStrippingUnknown)
+      ),
+      Object.prototype
+    );
+  }
 });
