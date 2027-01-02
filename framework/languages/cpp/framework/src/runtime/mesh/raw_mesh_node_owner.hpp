@@ -401,6 +401,26 @@ class raw_mesh_node_owner_t
           const std::string &, std::uint64_t, std::uint64_t, const stateful::deferred_reply_t &)>
           reserve_turn;
     };
+    struct actor_wire_deadline_t
+    {
+        enum class mode_t
+        {
+            compute_from_request,
+            explicit_value
+        };
+        mode_t mode = mode_t::compute_from_request;
+        std::optional<std::uint64_t> deadline_unix_ms;
+
+        static actor_wire_deadline_t computed () noexcept { return {}; }
+        static actor_wire_deadline_t relayed (std::optional<std::uint64_t> value) noexcept
+        {
+            return {mode_t::explicit_value, value && *value > 0 ? value : std::nullopt};
+        }
+        static actor_wire_deadline_t omitted () noexcept
+        {
+            return {mode_t::explicit_value, std::nullopt};
+        }
+    };
     void set_bound_session_outbound_order (bound_session_outbound_order_t order);
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
@@ -418,7 +438,8 @@ class raw_mesh_node_owner_t
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {},
       foundation::operation_scope_t scope = foundation::operation_scope_t::request,
-      std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission = {});
+      std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission = {},
+      actor_wire_deadline_t wire_deadline = actor_wire_deadline_t::computed ());
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
                                protocol::bound_session_send_t record,

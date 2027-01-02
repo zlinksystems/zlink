@@ -3,6 +3,10 @@
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/messaging/request_deadline.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
 #include <algorithm>
 #include "runtime/channels/channel_packet_dispatcher.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -137,6 +141,174 @@ TEST (ManualDispatchOwner, HeldRequestsUseTheLatestReopeningAndReleaseTheirTurn)
     scheduler.run_all ();
     EXPECT_EQ ((std::vector<int>{2, 3, 4}), calls);
     EXPECT_EQ (1, failures);
+}
+
+TEST (ManualDispatchOwner, RemoteActorRequestWireDeadlineHonorsDecodeCaptureAndReopening)
+{
+    using namespace std::chrono_literals;
+    namespace rt = fw::runtime;
+    namespace messaging = rt::messaging;
+    namespace protocol = rt::protocol;
+    using queue_t = rt::serial_execution_queue_t;
+
+    const auto received_utc = std::chrono::system_clock::time_point{1780000000000ms};
+    const auto received_steady = std::chrono::steady_clock::time_point{10h};
+    const std::uint64_t received_utc_ms = 1780000000000ULL;
+
+    // Decode-time capture: future deadline maps to steady_clock; absent or already-expired is nullopt.
+    const auto future_due = messaging::capture_wire_request_deadline (
+      received_utc_ms + 500, received_utc, received_steady);
+    ASSERT_TRUE (future_due.has_value ());
+    EXPECT_EQ (received_steady + 500ms, *future_due);
+    EXPECT_FALSE (
+      messaging::capture_wire_request_deadline (std::nullopt, received_utc, received_steady)
+        .has_value ());
+    EXPECT_FALSE (
+      messaging::capture_wire_request_deadline (received_utc_ms, received_utc, received_steady)
+        .has_value ());
+    EXPECT_FALSE (
+      messaging::capture_wire_request_deadline (received_utc_ms - 50, received_utc, received_steady)
+        .has_value ());
+
+    // session_disconnected control packet never receives a held-expiry request_deadline.
+    const protocol::actor_route_fence_t fence{"actor-1", 1, {'n', 1}, 1, 1, 1};
+    const auto disconnect_payload = protocol::application_payload_t::from_service_frame (
+      protocol::session_disconnected_packet_name, "application/octet-stream",
+      zlink::message_t::from ("x"));
+    const auto future_wall_ms =
+      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                    std::chrono::system_clock::now ().time_since_epoch ())
+                                    .count ())
+      + 60000ULL;
+    const auto disconnect_frame = protocol::encode_route_mesh_actor (
+      {{1, 7}, 0, 7, std::nullopt, fence, std::nullopt, future_wall_ms}, disconnect_payload, 1);
+    protocol::route_mesh_ingress_t disconnect_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (disconnect_frame), 1, true,
+                                       disconnect_ingress);
+    const auto disconnect_route =
+      rt::mesh::service_application_route_t::read (disconnect_ingress.record);
+    EXPECT_FALSE (disconnect_route.received_request_deadline.has_value ());
+
+    fw::test::manual_internal_scheduler_t scheduler;
+    auto spot = std::make_shared<queue_t> (scheduler, rt::serial_execution_queue_options_t{},
+                                           queue_t::error_handler_t{},
+                                           rt::serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<queue_t> (scheduler);
+    actor->attach_spot_gate (spot);
+
+    std::vector<int> calls;
+    int released = 0;
+    int failures = 0;
+    const auto post = [&] (int id, std::optional<std::chrono::steady_clock::time_point> due) {
+        rt::serial_work_options_t options;
+        options.application_record = std::make_shared<rt::serial_application_record_t> ();
+        options.application_record->request_deadline = due;
+        options.application_record->admission.retain_initial ([&] { ++released; });
+        options.completion = [&] (fw::result_t<void> result) {
+            ASSERT_FALSE (result);
+            EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, result.error_kind ());
+            ++failures;
+        };
+        ASSERT_TRUE (
+          actor->try_post ("request", [&, id] { calls.push_back (id); }, std::move (options)));
+    };
+
+    // 1. Remote request held across reopening past its decoded deadline -> handler 0, failure 1, permit released.
+    post (1, future_due);
+    // 2. Remote request that expired while waiting in receive queue (decoded earlier, now past deadline) -> handler 0.
+    const auto queued_due = messaging::capture_wire_request_deadline (
+      received_utc_ms + 200, received_utc, received_steady);
+    ASSERT_TRUE (queued_due.has_value ());
+    post (2, queued_due);
+    // 3. Remote request with no wire deadline -> runs once.
+    post (3,
+          messaging::capture_wire_request_deadline (std::nullopt, received_utc, received_steady));
+    // 4. Remote request already expired on arrival -> runs once.
+    post (4, messaging::capture_wire_request_deadline (received_utc_ms - 10, received_utc,
+                                                       received_steady));
+    // 5. session_disconnected control request -> runs once (never dropped by held expiry).
+    post (5, disconnect_route.received_request_deadline);
+
+    spot->observe_reopening (received_steady + 600ms);
+    scheduler.run_all ();
+
+    EXPECT_EQ ((std::vector<int>{3, 4, 5}), calls);
+    EXPECT_EQ (2, failures);
+    EXPECT_EQ (5, released);
+    EXPECT_EQ (0u, actor->pending_count ());
+    EXPECT_EQ (0u, spot->pending_count ());
+}
+
+TEST (ManualDispatchOwner, RemoteActorRequestRelayPreservesOrOmitsWireDeadline)
+{
+    namespace rt = fw::runtime;
+    namespace protocol = rt::protocol;
+    using wire_deadline_t = rt::mesh::raw_mesh_node_owner_t::actor_wire_deadline_t;
+
+    const protocol::actor_route_fence_t fence{"actor-1", 2, {'n', 2}, 3, 4, 5};
+    const protocol::request_source_fence_t source{"owner-1", 1, {'n', 1}, 1};
+    const auto payload = protocol::application_payload_t::from_service_frame (
+      "test.packet", "application/octet-stream", zlink::message_t::from ("abc"));
+
+    // 1. Absent deadline stays omitted across relay (never fabricated from relay window).
+    const protocol::actor_message_header_t absent_header{
+      {1, 10}, 0, 10, std::nullopt, fence, std::nullopt, std::nullopt};
+    const auto absent_accepted =
+      rt::stateful::accepted_actor_record (absent_header, source, payload, true);
+    const auto absent_frozen = protocol::summarize_frozen_application_record (absent_accepted);
+    EXPECT_FALSE (absent_frozen.deadline_unix_ms.has_value ());
+    const auto absent_relay_policy = wire_deadline_t::relayed (absent_frozen.deadline_unix_ms);
+    EXPECT_EQ (wire_deadline_t::mode_t::explicit_value, absent_relay_policy.mode);
+    EXPECT_FALSE (absent_relay_policy.deadline_unix_ms.has_value ());
+    const auto absent_relayed_frame = protocol::encode_route_mesh_actor (
+      {{1, 10}, 1, 11, std::nullopt, fence, std::nullopt, absent_relay_policy.deadline_unix_ms},
+      payload, 3);
+    protocol::route_mesh_ingress_t absent_relayed_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (absent_relayed_frame), 3, true,
+                                       absent_relayed_ingress);
+    EXPECT_FALSE (absent_relayed_ingress.record.actor_request ().has_deadline_unix_ms ());
+
+    // 2. Present deadline is preserved verbatim across two relays (hop 0 -> hop 1 -> hop 2).
+    const std::uint64_t original_deadline_ms = 1780000000999ULL;
+    protocol::actor_message_header_t hop0{
+      {1, 20}, 0, 20, std::nullopt, fence, std::nullopt, original_deadline_ms};
+    const auto hop1_frozen = protocol::summarize_frozen_application_record (
+      rt::stateful::accepted_actor_record (hop0, source, payload, true));
+    EXPECT_EQ (original_deadline_ms, hop1_frozen.deadline_unix_ms);
+    const auto hop1_frame = protocol::encode_route_mesh_actor (
+      {{1, 20},
+       1,
+       21,
+       std::nullopt,
+       fence,
+       std::nullopt,
+       wire_deadline_t::relayed (hop1_frozen.deadline_unix_ms).deadline_unix_ms},
+      payload, 3);
+    protocol::route_mesh_ingress_t hop1_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (hop1_frame), 3, true, hop1_ingress);
+    const auto hop1_decoded = protocol::read_route_mesh_actor (hop1_ingress.record);
+    EXPECT_EQ (original_deadline_ms, hop1_decoded.deadline_unix_ms);
+
+    const auto hop2_frozen = protocol::summarize_frozen_application_record (
+      rt::stateful::accepted_actor_record (hop1_decoded, source, payload, true));
+    const auto hop2_frame = protocol::encode_route_mesh_actor (
+      {{1, 20},
+       2,
+       22,
+       std::nullopt,
+       fence,
+       std::nullopt,
+       wire_deadline_t::relayed (hop2_frozen.deadline_unix_ms).deadline_unix_ms},
+      payload, 3);
+    protocol::route_mesh_ingress_t hop2_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (hop2_frame), 3, true, hop2_ingress);
+    const auto hop2_decoded = protocol::read_route_mesh_actor (hop2_ingress.record);
+    EXPECT_EQ (original_deadline_ms, hop2_decoded.deadline_unix_ms);
+
+    // 3. Omitted policy (session_disconnected) produces no wire deadline.
+    const auto omitted = wire_deadline_t::omitted ();
+    EXPECT_EQ (wire_deadline_t::mode_t::explicit_value, omitted.mode);
+    EXPECT_FALSE (omitted.deadline_unix_ms.has_value ());
 }
 
 struct payload_t
