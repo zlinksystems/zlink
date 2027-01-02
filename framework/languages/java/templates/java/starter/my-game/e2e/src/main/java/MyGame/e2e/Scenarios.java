@@ -14,8 +14,13 @@ public final class Scenarios {
         switch (scenario) {
             case CONNECT -> {
                 connect(nodes);
-                if (attach) System.out.println("Skipping drain: requires an isolated server.");
-                else nodes.drain(nodes.sessionId);
+                if (attach) {
+                    System.out.println("Skipping ping/drain: requires an isolated server.");
+                } else {
+                    String pong = nodes.ping(nodes.serverId);
+                    Structure.require("ping".equals(pong), "Unexpected ping reply: " + pong);
+                    nodes.drain(nodes.serverId);
+                }
             }
         }
     }

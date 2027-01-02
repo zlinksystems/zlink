@@ -19,47 +19,79 @@ This template is a reference. To build a new game, create a new project and desi
 
 ## Prerequisites
 
-Default execution requires Docker Linux containers; no host .NET SDK is needed.
+Install the .NET 8 SDK, and Bash on Linux or PowerShell 7 on Windows. Docker with Compose v2 is only needed for multi-server runs (`docker compose up -d location` or `./run-e2e.sh --multi`). Public ZLink packages are pinned centrally to 0.35.0. No repository checkout is required.
 
-Docker with Compose v2 (Linux containers), and PowerShell 7 on Windows or Bash on Linux. Public ZLink packages are pinned centrally to 0.35.0. No repository checkout is required.
+## Single server (no Docker)
 
-## Build
-
-Run commands from this project root:
-
-```sh
-./run-e2e.sh --build-only
-```
-
-PowerShell builds the same Dockerfile targets:
-
-```powershell
-.\run-e2e.cmd -BuildOnly
-```
-
-`Dockerfile` owns fixed `SDK_IMAGE`, `RUNTIME_IMAGE`, and `DOCKER_CLI_IMAGE` defaults. Replace the appropriate base ARG when adopting a ZLink base image. All node roles share the node image because their runtime dependencies match; each retains its own executable entry point. The ASP.NET Core runtime supplies shared hosting dependencies. The runner target adds Docker CLI and structure inputs without including the SDK.
-
-Scripts remove unique image tags after each invocation. Docker retains build layers for subsequent runs.
-
-## Local server
-
-Run from the template directory with the .NET 8 SDK and Docker Compose v2 available. The command builds the server and starts Location server in Docker and the game nodes as local processes.
+Run the server directly with no arguments, or use the helper script:
 
 ```bash
 ./run-server.sh
 ```
 
+On Windows:
+
 ```powershell
 .\run-server.cmd
 ```
 
-Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Location server. A second start is rejected while the server is running.
+Or run the executable directly:
+
+```bash
+dotnet run --project server/MyGame.Server
+```
+
+On startup the server logs one line with the selected layout, location store kind, registered roles, and bound listener endpoints:
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+Passing an unknown layout name exits with an error before opening any listeners:
+
+```bash
+dotnet run --project server/MyGame.Server -- unknown
+```
+
+## Multi-server layouts
+
+Start an etcd location store (for example `docker compose up -d location`), set `HOST_IP`, and launch each layout from the same executable:
+
+```bash
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 dotnet run --project server/MyGame.Server -- match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false dotnet run --project server/MyGame.Server -- match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 dotnet run --project server/MyGame.Server -- session
+```
+
+`STREAM_BIND` (default `ws://0.0.0.0:7000`), `ETCD_ENDPOINT` (default `http://127.0.0.1:2379`), `NODE_ID` (default `<layout>`), `MESH_PORT`, `ROOM_CAPACITY`, and `BOOTSTRAP_MATCHMAKING` (default `true`) may be overridden via environment variables.
+
+## Local e2e
+
+By default `./run-e2e.sh` runs in single-server mode without Docker (`hit`, `wall`, `input`, `reconnect`). Pass `--multi` to run the full multi-server suite (including `update` relocation) against etcd (`zlink-location`):
+
+```bash
+./run-e2e.sh
+./run-e2e.sh --multi
+./run-e2e.sh --build-only
+./run-e2e.sh --check-structure
+./run-e2e.sh --check-domain
+```
+
+PowerShell:
+
+```powershell
+.\run-e2e.cmd
+.\run-e2e.cmd -Multi
+.\run-e2e.cmd -BuildOnly
+.\run-e2e.cmd -CheckStructure
+.\run-e2e.cmd -CheckDomain
+```
 
 ## Client connection
 
 ### Endpoint and first packet
 
-The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use `streamEndpoint` from Session `READY` JSON, as `e2e/MyGame.E2E/MatchRun.cs` does. Match mesh listeners and Location server are internal endpoints.
+The `players` STREAM listener uses `STREAM_BIND`, defaulting to `ws://0.0.0.0:7000` (WebSocket root path `/`). In e2e runs, `MatchRun.cs` passes `ws://127.0.0.1:0` for an OS-assigned port and reads `streamEndpoint` from `READY` JSON. Match mesh listeners and Location server are internal endpoints.
 
 Send `QueueRequest(PlayerId, Mode)` first; `duel` is the default mode. Session creates/binds each Actor and matchmaking pairs two players in the same mode. Successful admission produces `MatchFound(RoomId)` and `RoomView` pushes; one player alone does not complete a match. Gameplay follows admission; `SessionInfoRequest` is request/reply after binding. The first operation is send/push. There is no product authentication; validate identity before binding when adding it.
 
@@ -190,11 +222,11 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 ## Framework behavior to know
 
 - **Waiting for DB or file I/O in a handler** — An ordinary async terminal holds the turn, while `Yield` lets other handlers on the same Spot proceed. [Guide](https://docs.zlink.systems/dotnet/guide/server/32-execution-model/#io-worker-wait).
-- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/dotnet/guide/server/22-actor/#creation-deadline). [server/MyGame.Session/PlayerSession.cs:46](server/MyGame.Session/PlayerSession.cs).
+- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/dotnet/guide/server/22-actor/#creation-deadline). [server/MyGame.Server/PlayerSession.cs:46](server/MyGame.Server/PlayerSession.cs).
 - **Many logins at once** — Each creation for a different ID requires a Location Store round trip, so measure expected load when setting the deadline. [Guide](https://docs.zlink.systems/dotnet/guide/server/25-location/#creation-load).
-- **Sending under load** — A send waits for capacity and the application observes only its final result. [Guide](https://docs.zlink.systems/dotnet/guide/server/33-backpressure/#send-backpressure). [server/MyGame.Match/Infrastructure/ZLink/Handlers.cs:76](server/MyGame.Match/Infrastructure/ZLink/Handlers.cs).
+- **Sending under load** — A send waits for capacity and the application observes only its final result. [Guide](https://docs.zlink.systems/dotnet/guide/server/33-backpressure/#send-backpressure). [server/MyGame.Server/Infrastructure/ZLink/Handlers.cs:76](server/MyGame.Server/Infrastructure/ZLink/Handlers.cs).
 - **Duplicate login** — Without a callback, binding a different Session is accepted; reject it in the Actor duplicate-bind callback to prevent it. [Guide](https://docs.zlink.systems/dotnet/guide/server/39-session-binding/#duplicate-session-bind). This template keeps the default (accepts the new Session).
-- **ObjectGeneration** — `ObjectGeneration` identifies a logical incarnation of the same ID; it is neither a data version nor write authority. [Guide](https://docs.zlink.systems/dotnet/guide/server/34-activation-lifetime/#object-generation). [server/MyGame.Session/PlayerSession.cs:64](server/MyGame.Session/PlayerSession.cs).
+- **ObjectGeneration** — `ObjectGeneration` identifies a logical incarnation of the same ID; it is neither a data version nor write authority. [Guide](https://docs.zlink.systems/dotnet/guide/server/34-activation-lifetime/#object-generation). [server/MyGame.Server/PlayerSession.cs:64](server/MyGame.Server/PlayerSession.cs).
 - **READY and Serving** — Framework nodes print `READY` after observing runtime `Serving`. [Guide](https://docs.zlink.systems/dotnet/guide/server/12-operations/#wait-for-serving). [server/MyGame.Shared/NodeControl.cs:19](server/MyGame.Shared/NodeControl.cs); [server/MyGame.Shared/NodeControl.cs:46](server/MyGame.Shared/NodeControl.cs).
 
 ## Known issues
@@ -207,6 +239,6 @@ Validated against the published Framework 0.35.0 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start a dedicated Location server for this run, then match A (which bootstraps `matchmaking`), match B, and Session, using each project's `--config server/config/<node>.json` argument. Configure the same `LocationNamespace` on the Location server and every node, with reachable endpoints and listener addresses. Both play nodes register relocation adapters and the same stable types.
+Start an etcd Location server (`docker compose up -d location`), then launch `match` A (which bootstraps `matchmaking`), `match` B (`BOOTSTRAP_MATCHMAKING=false`), and `session` from the same `MyGame.Server` executable with `HOST_IP`, distinct `NODE_ID`s, and reachable `ETCD_ENDPOINT` and `MESH_PORT` values. Both play nodes register relocation adapters and the same stable types.
 
 Send `drain` on the selected play node (match)'s standard input. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, then `SAFE_TO_SHUTDOWN`. Send `shutdown`, require successful process termination, and start the same role with the same configuration. Read actual bound endpoints from `READY` JSON. The isolated runner performs this sequence without client reconnection.

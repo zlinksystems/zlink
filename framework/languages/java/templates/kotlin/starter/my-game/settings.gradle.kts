@@ -4,4 +4,4 @@ dependencyResolutionManagement { repositories { mavenCentral() } }
 
 rootProject.name = "my-game"
 
-include("server:shared", "server:session", "e2e")
+include("server:shared", "server:app", "e2e")
