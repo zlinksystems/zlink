@@ -44,13 +44,13 @@ public class ServerApplication {
                     .addRequestHandler(HelloHandler.class, Hello.class, Greeting.class);
         };
     }
-}
 
-// Handles one request on the "greeting" channel.
-final class HelloHandler implements ZLinkRequestHandler<Hello, Greeting> {
+    // Handles one request on the "greeting" channel.
+    public static final class HelloHandler implements ZLinkRequestHandler<Hello, Greeting> {
 
-    @Override
-    public CompletionStage<Greeting> handle(Hello request, ZLinkMessageContext context) {
-        return CompletableFuture.completedFuture(new Greeting("hello, " + request.name()));
+        @Override
+        public CompletionStage<Greeting> handle(Hello request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(new Greeting("hello, " + request.name()));
+        }
     }
 }
