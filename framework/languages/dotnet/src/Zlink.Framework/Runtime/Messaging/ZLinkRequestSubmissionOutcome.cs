@@ -62,7 +62,26 @@ internal static class ZLinkRequestSubmissionOutcome
                 var remaining = entry.Remaining;
                 if (!entry.IsPending || remaining <= TimeSpan.Zero)
                     return completion;
-                return SubmitAndAwaitReplyAsync(operation, out _, token, requestAdmission);
+                var preAdmission = ZLinkPreAdmissionCancellation.Rent(token);
+                Task<IReadOnlyList<Message>> reply;
+                Task nativeAdmission;
+                try
+                {
+                    reply = SubmitAndAwaitReplyAsync(
+                        operation,
+                        out nativeAdmission,
+                        preAdmission.Token,
+                        requestAdmission
+                    );
+                }
+                catch
+                {
+                    preAdmission.Dispose();
+                    throw;
+                }
+                preAdmission.ObserveAdmission(nativeAdmission);
+                entry.AttachPreAdmission(preAdmission);
+                return reply;
             }
         );
 

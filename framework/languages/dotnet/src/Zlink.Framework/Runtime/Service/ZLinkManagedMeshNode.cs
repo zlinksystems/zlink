@@ -6831,6 +6831,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     releaseBoundReplyReservation
                 )
                 : null;
+            var preAdmission = boundLifetime is { CanBeCanceled: true }
+                ? ZLinkPreAdmissionCancellation.Rent(cancellationToken)
+                : null;
             ValueTask<IReadOnlyList<Message>> terminal;
             Task admitted;
             try
@@ -6840,25 +6843,44 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     CreateStatefulMessages(head, parts),
                     timeout,
                     out admitted,
-                    cancellationToken,
+                    preAdmission?.Token ?? cancellationToken,
                     admission: peer.Liveness
                 );
             }
             catch
             {
+                preAdmission?.Dispose();
                 if (pending is not null)
                     RemoveBoundRequest(pending, releaseReplyReservations: true);
                 throw;
             }
+            preAdmission?.ObserveAdmission(admitted);
             _ = ObserveActorReplyAsync(
                 correlation,
                 wire.ActorRequest?.BoundSessionTail is not null,
                 terminal,
                 admitted,
                 complete,
-                pending
+                pending,
+                preAdmission
             );
-            await admitted.ConfigureAwait(false);
+            if (
+                boundLifetime is { CanBeCanceled: true } boundToken
+                && preAdmission is not null
+                && !admitted.IsCompleted
+            )
+            {
+                using var boundRegistration = boundToken.UnsafeRegister(
+                    static state =>
+                        ((ZLinkPreAdmissionCancellation)state!).CancelBeforeAdmission(),
+                    preAdmission
+                );
+                await admitted.ConfigureAwait(false);
+            }
+            else
+            {
+                await admitted.ConfigureAwait(false);
+            }
         }
         Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetNodeRid);
     }
@@ -6869,14 +6891,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ValueTask<IReadOnlyList<Message>> terminal,
         Task admitted,
         Func<byte[]?, Exception?, ValueTask> deliver,
-        PendingBoundRequest? pending
+        PendingBoundRequest? pending,
+        ZLinkPreAdmissionCancellation? preAdmission = null
     )
     {
         byte[]? frame = null;
         Exception? failure = null;
         try
         {
-            var replies = await terminal.ConfigureAwait(false);
+            IReadOnlyList<Message> replies;
+            try
+            {
+                replies = await terminal.ConfigureAwait(false);
+            }
+            finally
+            {
+                preAdmission?.Complete();
+            }
             if (
                 bound
                 && ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
@@ -13304,7 +13335,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Func<ManagedRequestCompletion, TReply> decode,
         Task? progress = null,
         Action<TReply>? publish = null,
-        ZLinkServiceLiveness? receiveAdmission = null
+        ZLinkServiceLiveness? receiveAdmission = null,
+        ZLinkPreAdmissionCancellation? preAdmission = null
     )
     {
         TReply reply = default!;
@@ -13325,6 +13357,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         catch (Exception error)
         {
             physicalFailure = error;
+        }
+        finally
+        {
+            preAdmission?.Complete();
         }
         if (physicalFailure is null)
         {
@@ -13467,6 +13503,48 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         catch (Exception error)
         {
             FailNativeDeadline(operation, error);
+        }
+    }
+
+    private async ValueTask<IReadOnlyList<Message>> SubmitManagedAttemptAsync(
+        PendingOperation pending,
+        RoutingId target,
+        IReadOnlyList<Message> frames,
+        TimeSpan timeout,
+        CancellationToken token,
+        ZLinkServiceLiveness? admission,
+        ZLinkRequestAdmission? requestAdmission
+    )
+    {
+        var preAdmission = ZLinkPreAdmissionCancellation.Rent(token);
+        ValueTask<IReadOnlyList<Message>> reply;
+        Task nativeAdmission;
+        try
+        {
+            reply = SubmitServiceSegmentsAsync(
+                target,
+                frames,
+                timeout,
+                out nativeAdmission,
+                preAdmission.Token,
+                admission,
+                requestAdmission
+            );
+        }
+        catch
+        {
+            preAdmission.Dispose();
+            throw;
+        }
+        preAdmission.ObserveAdmission(nativeAdmission);
+        pending.AttachPreAdmission(preAdmission);
+        try
+        {
+            return await reply.ConfigureAwait(false);
+        }
+        finally
+        {
+            preAdmission.Complete();
         }
     }
 
@@ -13830,24 +13908,38 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                                             pending.DeadlineTimeout,
                                             (parts, remaining, token) =>
                                             {
-                                                var physical = SubmitServiceSegmentsAsync(
-                                                        peer!.PhysicalRoutingId,
-                                                        parts,
-                                                        pending.DeadlineTimeout
-                                                            - _deadlineTimeProvider.GetElapsedTime(
-                                                                pending.DeadlineStartTimestamp
-                                                            ),
-                                                        token,
-                                                        peer.Liveness,
-                                                        requestAdmission
-                                                    )
-                                                    .AsTask();
-                                                _ = ObserveNativeDeadlineReplyAsync(
-                                                    (PendingOperation<TReply>)pending,
-                                                    physical,
-                                                    Decode,
-                                                    receiveAdmission: peer.Liveness
-                                                );
+                                                var preAdmission =
+                                                    ZLinkPreAdmissionCancellation.Rent(token);
+                                                try
+                                                {
+                                                    var physical = SubmitServiceSegmentsAsync(
+                                                            peer!.PhysicalRoutingId,
+                                                            parts,
+                                                            pending.DeadlineTimeout
+                                                                - _deadlineTimeProvider.GetElapsedTime(
+                                                                    pending.DeadlineStartTimestamp
+                                                                ),
+                                                            out var nativeAdmission,
+                                                            preAdmission.Token,
+                                                            peer.Liveness,
+                                                            requestAdmission
+                                                        )
+                                                        .AsTask();
+                                                    preAdmission.ObserveAdmission(nativeAdmission);
+                                                    pending.AttachPreAdmission(preAdmission);
+                                                    _ = ObserveNativeDeadlineReplyAsync(
+                                                        (PendingOperation<TReply>)pending,
+                                                        physical,
+                                                        Decode,
+                                                        receiveAdmission: peer.Liveness,
+                                                        preAdmission: preAdmission
+                                                    );
+                                                }
+                                                catch
+                                                {
+                                                    preAdmission.Dispose();
+                                                    throw;
+                                                }
                                                 return true;
                                             },
                                             cancellationToken,
@@ -13963,7 +14055,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                                     throw;
                                 }
                                 replyAdmission = peer.Liveness;
-                                return SubmitServiceSegmentsAsync(
+                                return SubmitManagedAttemptAsync(
+                                    pending,
                                     peer.PhysicalRoutingId,
                                     frames,
                                     pending.DeadlineTimeout
@@ -16543,6 +16636,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             IZLinkDeadlineEntry<PendingOperation>
     {
         private CancellationTokenSource? _lifetime;
+        private ZLinkPreAdmissionCancellation? _preAdmission;
 
         internal PendingOperation(
             MeshOperationId operationId,
@@ -16608,9 +16702,17 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
         internal CancellationToken Token => LazyInitializer.EnsureInitialized(ref _lifetime)!.Token;
 
+        internal void AttachPreAdmission(ZLinkPreAdmissionCancellation preAdmission)
+        {
+            Volatile.Write(ref _preAdmission, preAdmission);
+            if (ReferenceEquals(Volatile.Read(ref _lifetime), EndedLifetime))
+                Interlocked.Exchange(ref _preAdmission, null)?.CancelBeforeAdmission();
+        }
+
         internal void Complete()
         {
             var lifetime = Interlocked.Exchange(ref _lifetime, EndedLifetime);
+            Interlocked.Exchange(ref _preAdmission, null)?.CancelBeforeAdmission();
             if (lifetime is not null && !ReferenceEquals(lifetime, EndedLifetime))
             {
                 try

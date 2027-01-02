@@ -2492,6 +2492,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
             if (wasAdmitted)
                 _runtime.EndSentRequest();
+            else if (!_admittedTask.IsCompleted)
+                _submissionCancellation.CancelForCaller();
             _submissionCancellation.Dispose();
         }
     }

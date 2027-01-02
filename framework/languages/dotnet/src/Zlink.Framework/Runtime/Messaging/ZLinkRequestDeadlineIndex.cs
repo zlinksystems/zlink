@@ -250,13 +250,20 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
                 );
                 if (entry.IsPending)
                 {
-                    var reply = produce(entry, completion);
-                    if (ReferenceEquals(reply, completion))
-                        await ((Task)completion).ConfigureAwait(
-                            ConfigureAwaitOptions.SuppressThrowing
-                        );
-                    else
-                        entry.Complete(await reply.ConfigureAwait(false));
+                    try
+                    {
+                        var reply = produce(entry, completion);
+                        if (ReferenceEquals(reply, completion))
+                            await ((Task)completion).ConfigureAwait(
+                                ConfigureAwaitOptions.SuppressThrowing
+                            );
+                        else
+                            entry.Complete(await reply.ConfigureAwait(false));
+                    }
+                    finally
+                    {
+                        entry.ReleasePreAdmission();
+                    }
                 }
             }
             catch (Exception error)
@@ -367,6 +374,7 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private IReadOnlyList<Message>? _parts;
+        private ZLinkPreAdmissionCancellation? _preAdmission;
         internal Exception? Error;
 
         internal Entry(ZLinkRequestDeadlineIndex owner, TimeSpan timeout)
@@ -401,10 +409,21 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             ZLinkCompletionDispatcher.Post(this);
         }
 
+        internal void AttachPreAdmission(ZLinkPreAdmissionCancellation preAdmission)
+        {
+            Volatile.Write(ref _preAdmission, preAdmission);
+            if (!IsPending)
+                preAdmission.CancelBeforeAdmission();
+        }
+
+        internal void ReleasePreAdmission() =>
+            Interlocked.Exchange(ref _preAdmission, null)?.Complete();
+
         internal void Fail(Exception error)
         {
             if (!TakeTerminalAuthority())
                 return;
+            Volatile.Read(ref _preAdmission)?.CancelBeforeAdmission();
             Error = error;
             ZLinkCompletionDispatcher.Post(this);
         }

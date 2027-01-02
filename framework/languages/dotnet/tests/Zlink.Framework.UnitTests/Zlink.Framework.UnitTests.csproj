@@ -562,6 +562,7 @@
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
         <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>
+        <Compile Include="Runtime/ExpiredBackpressuredRequestWithdrawalTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
