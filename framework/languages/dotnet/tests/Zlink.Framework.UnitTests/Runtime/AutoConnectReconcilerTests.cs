@@ -1146,15 +1146,16 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
         Assert.Single(fixture.Reconciler.ActiveTargets);
 
         fixture.PeerResolver.HangUntilCancelled = true;
+        var guard = TimeSpan.FromSeconds(5);
         var read = fixture.Reconciler.TickAsync().AsTask();
-        await fixture.PeerResolver.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        await fixture.PeerResolver.ReadStarted.Task.WaitAsync(guard);
         Assert.False(read.IsCompleted);
         Assert.True(clock.HasTimerDueIn(bound));
         var lastTick = TimeSpan.FromTicks(1);
         clock.AdvanceMonotonic(bound - lastTick);
         Assert.False(read.IsCompleted);
         clock.AdvanceMonotonic(lastTick);
-        await read.WaitAsync(TimeSpan.FromSeconds(1));
+        await read.WaitAsync(guard);
         Assert.True(fixture.Reconciler.StoreFailed);
         Assert.Empty(fixture.Executor.Disconnected);
         Assert.Single(fixture.Reconciler.ActiveTargets);

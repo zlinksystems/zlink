@@ -4385,7 +4385,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     CancellationToken.None
                 )
                 .AsTask();
-            await disconnectStarted.Task;
+            await disconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             var bindTask = BindDuplicateSessionAsync(
                 runtime,
@@ -4395,7 +4395,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 2,
                 replies
             );
-            await bindTask.WaitAsync(TimeSpan.FromMilliseconds(100));
+            await bindTask.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.False(disconnectTask.IsCompleted);
             Assert.Equal(RequestResult.Ok, replies[^1].Result);

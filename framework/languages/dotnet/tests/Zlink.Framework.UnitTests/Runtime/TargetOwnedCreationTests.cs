@@ -686,17 +686,25 @@ public sealed class TargetOwnedCreationTests
         var (_, repository, owner, target) = await SetupRepositoryAsync();
         var operation = new ZLinkCreationOperationId(RoutingId.From("src"), 1, 79, 80);
         var request = CreateActorRequest("actor-backoff", target, owner, operation);
-        using var deadline = new CancellationTokenSource();
-        var firstAttempt = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var window = TimeSpan.FromMilliseconds(250);
+        var clock = new ControllableTimeProvider();
+        using var deadline = new CancellationTokenSource(window, clock);
+        var elapsed = new System.Diagnostics.Stopwatch();
         var attempts = 0;
         var observed = new ObservingRepository(repository)
         {
-            OnReserve = (_, req, _) =>
+            OnReserve = (_, req, token) =>
             {
-                if (Interlocked.Increment(ref attempts) == 1)
-                    firstAttempt.TrySetResult();
+                // Sample at the store boundary. A late timer callback must not count
+                // retries outside the window, even when the test thread is stalled.
+                if (!elapsed.IsRunning)
+                    elapsed.Start();
+                else if (elapsed.Elapsed >= window)
+                {
+                    clock.AdvanceMonotonic(window);
+                    token.ThrowIfCancellationRequested();
+                }
+                Interlocked.Increment(ref attempts);
                 req.OnReserving?.Invoke(1);
                 return ValueTask.FromException<ZLinkObjectReserveResult>(
                     new IOException("store transient failure")
@@ -708,9 +716,10 @@ public sealed class TargetOwnedCreationTests
         var reservation = ZLinkTargetReservation
             .ReserveAsync(observed, tracker, request, () => true, deadline.Token)
             .AsTask();
-        await firstAttempt.Task.WaitAsync(TimeSpan.FromMilliseconds(250));
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(250));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reservation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            reservation.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.True(deadline.IsCancellationRequested);
         Assert.InRange(attempts, 1, 10);
     }
 
