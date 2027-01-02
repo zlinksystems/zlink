@@ -5426,19 +5426,15 @@ export class ServiceStatefulRuntime {
   ): Promise<boolean> {
     if (delivery?.binding.bindingGeneration === expectedBindingGeneration) {
       const submit = () =>
-        this.submitBoundSessionPushNow(
-          sourceRid,
-          actorId,
-          expectedBindingGeneration,
-          payload,
-          delivery,
-          channel
-        );
-      if (channel !== undefined) {
-        if (this.closed) throw new ZLinkBackendResultError("submit", SubmitResult.Terminated);
-        return startOutsideStateLane(submit);
+        this.submitBoundSessionPushNow(expectedBindingGeneration, payload, delivery, channel);
+      if (channel !== undefined && this.closed) {
+        throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
       }
-      if (await this.enqueueBoundSessionSubmission(delivery, submit, () => Promise.resolve(false))) {
+      const delivered =
+        channel === undefined
+          ? await this.enqueueBoundSessionSubmission(delivery, submit, () => Promise.resolve(false))
+          : await startOutsideStateLane(submit);
+      if (delivered) {
         return true;
       }
     }
@@ -5447,8 +5443,6 @@ export class ServiceStatefulRuntime {
   }
 
   private async submitBoundSessionPushNow(
-    sourceRid: RawServiceIngressRecord['sourceRoutingId'],
-    actorId: string,
     expectedBindingGeneration: bigint,
     payload: ServiceApplicationPayload,
     delivery: ServiceSessionDelivery,
@@ -5456,7 +5450,6 @@ export class ServiceStatefulRuntime {
   ): Promise<boolean> {
     const current = this.sessionDeliveries.get(actorKey(delivery.binding.actor));
     if (current !== delivery || delivery.binding.bindingGeneration !== expectedBindingGeneration) {
-      this.traceRejectedBoundSessionSend(sourceRid, actorId, payload);
       return false;
     }
     return delivery.deliver(delivery.binding.sessionRid, payload, channel);
