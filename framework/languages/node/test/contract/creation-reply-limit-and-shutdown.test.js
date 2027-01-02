@@ -1138,7 +1138,9 @@ for (const kind of ['actor', 'spot']) {
         });
         try {
           const call = actor
-            ? context.get(nestjs.ZLINK_ACTOR_MANAGER).getOrCreate('actor-ready-shutdown', 'TestActor')
+            ? context
+                .get(nestjs.ZLINK_ACTOR_MANAGER)
+                .getOrCreate('actor-ready-shutdown', 'TestActor')
             : context.get(nestjs.ZLINK_SPOT_MANAGER).getOrCreate('spot-ready-shutdown', 'OpenSpot');
           const creation = call.inMesh(MESH).submit(caller.signal);
           const outcome = Promise.allSettled([creation]);
