@@ -15,8 +15,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,10 +44,7 @@ final class ZLinkFanoutPublishShutdownTest {
     @ParameterizedTest
     @EnumSource(Stop.class)
     void stopSettlesPublicationsInsideTheBinding(Stop stop) throws Exception {
-        String endpoint;
-        try (var port = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
-            endpoint = "tcp://127.0.0.1:" + port.getLocalPort();
-        }
+        String endpoint = "tcp://127.0.0.1:" + ZLinkTestPorts.unused();
         var backend = new ZLinkFanoutNoDropTest.LowHwmBackendProvider();
         var options = new DefaultZLinkFrameworkOptions();
         options.addFanoutChannel(CHANNEL)

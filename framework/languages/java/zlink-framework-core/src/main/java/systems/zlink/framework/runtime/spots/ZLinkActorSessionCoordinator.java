@@ -76,6 +76,10 @@ final class ZLinkActorSessionCoordinator {
         return actors == null ? null : actors.destroyClosingDecision(actorId);
     }
 
+    ZLinkActorRuntime.RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actors == null ? null : actors.relocationActorSnapshot(actorId);
+    }
+
     boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
         return actors != null
                 && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);

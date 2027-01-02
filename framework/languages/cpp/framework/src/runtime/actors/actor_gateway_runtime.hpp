@@ -413,13 +413,15 @@ class actor_gateway_state_t
         std::uint64_t binding_generation = 0;
         std::uint64_t binding_token = 0;
         bool remote = false;
+        std::optional<std::uint8_t> channel = std::nullopt;
 
         bool operator< (const bound_session_send_queue_key_t &other) const
         {
             return std::tie (actor_id, node_rid, session_rid, binding_generation, binding_token,
-                             remote)
+                             remote, channel)
                    < std::tie (other.actor_id, other.node_rid, other.session_rid,
-                               other.binding_generation, other.binding_token, other.remote);
+                               other.binding_generation, other.binding_token, other.remote,
+                               other.channel);
         }
     };
 

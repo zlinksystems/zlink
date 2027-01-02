@@ -13,6 +13,19 @@ namespace zlink::framework::runtime
 {
 struct auto_connect_cache_test_access_t
 {
+    static void
+    set_joiner_capture (store_location_resolvers_t &cache,
+                        decltype (&detail::capture_runtime_native_continuation_scheduler) capture)
+    {
+        cache._capture_joiner = capture;
+    }
+
+    static void use_route_clock (store_location_resolvers_t &cache,
+                                 std::chrono::steady_clock::time_point &now)
+    {
+        cache._route_now = [&now] { return now; };
+    }
+
     static state_lane_t &lane (store_location_resolvers_t &cache) { return cache._lane; }
 
     static void seed (store_location_resolvers_t &cache)
@@ -31,6 +44,14 @@ struct auto_connect_cache_test_access_t
             return std::tuple<std::size_t, std::size_t, std::uint64_t> (
               cache._spot_routes.size (), cache._actor_routes.size (),
               cache._store_recovery_generation);
+        });
+    }
+
+    static void expire_pending_spot_read (store_location_resolvers_t &cache, const std::string &id)
+    {
+        cache._lane.run_sync ([&] {
+            cache._spot_in_flight.at (id).joinable->started_at -=
+              cache._options.route_cache_max_age;
         });
     }
 
@@ -53,7 +74,8 @@ struct auto_connect_cache_test_access_t
         const auto generation = resolver.current_recovery_generation_owned ();
         return resolver
           .cache_ready_route (resolver._spot_routes, std::move (key), std::move (address),
-                              expires_at, generation, owner_lease_read_order_t::begin (0).sequence)
+                              expires_at, generation, owner_lease_read_order_t::begin (0).sequence,
+                              std::chrono::steady_clock::now ())
           .result ()
           .value ();
     }

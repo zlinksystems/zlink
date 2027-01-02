@@ -1460,6 +1460,65 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
+    public async Task CloseDuringFinalReconnectErrorSuppressesExhaustionNotification()
+    {
+        var first = new ReconnectWriteConnection();
+        var attempts = 0;
+        var reasons = new System.Collections.Concurrent.ConcurrentQueue<ZlinkStreamCloseReason>();
+        var closing = new TaskCompletionSource<Task>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        await using var connector = new ZlinkStreamConnector(
+            new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri("tcp://127.0.0.1:1"),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+                Reconnect = new ZlinkStreamReconnectOptions
+                {
+                    InitialDelay = TimeSpan.FromMilliseconds(5),
+                    MaxDelay = TimeSpan.FromMilliseconds(5),
+                    MaxAttempts = 1,
+                },
+            },
+            _ =>
+                Interlocked.Increment(ref attempts) == 1
+                    ? ValueTask.FromResult<IZlinkStreamConnection>(first)
+                    : ValueTask.FromException<IZlinkStreamConnection>(
+                        ZlinkStreamConnector.Error(
+                            ZlinkStreamErrorCode.ConnectTimeout,
+                            "retry failed"
+                        )
+                    )
+        );
+        _ = connector.OnDisconnected(
+            (closed, _) =>
+            {
+                reasons.Enqueue(closed.CloseReason);
+                return ValueTask.CompletedTask;
+            }
+        );
+        _ = connector.OnErrorReceived(
+            (_, _) =>
+            {
+                if (Volatile.Read(ref attempts) == 2)
+                    closing.TrySetResult(connector.Close.Async().AsTask());
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        first.EndRead.TrySetResult();
+        await (await closing.Task.WaitAsync(TimeSpan.FromSeconds(5))).WaitAsync(
+            TimeSpan.FromSeconds(5)
+        );
+        await connector.Close.Async();
+
+        Assert.Equal(ZlinkStreamConnectionState.Closed, connector.State);
+        Assert.Equal(ZlinkStreamCloseReason.TransportError, Assert.Single(reasons));
+    }
+
+    [Fact]
     public async Task AcceptedSendIsNotWrittenToReplacementConnection()
     {
         var first = new ReconnectWriteConnection();

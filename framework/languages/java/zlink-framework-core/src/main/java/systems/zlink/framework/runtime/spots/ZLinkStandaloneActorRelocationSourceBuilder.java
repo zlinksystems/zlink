@@ -7,6 +7,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntime.RelocationActorSnapshot;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
@@ -157,8 +158,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         Objects.requireNonNull(targetPolicy, "targetPolicy");
         Objects.requireNonNull(cancellation, "cancellation");
         var sourceOwner = actors.currentOwnerToken();
-        ZLinkActor actor = activeActor(actorId, cancellation);
-        if (actor == null) {
+        var snapshot =
+                cancellation.isCancellationRequested()
+                        ? null
+                        : actors.relocationActorSnapshot(actorId);
+        if (snapshot == null) {
             if (cancellation.isCancellationRequested()) {
                 return cancelled();
             }
@@ -167,7 +171,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             }
             return settleCloseRace(
                     actorId,
-                    0,
+                    null,
                     sourceOwner,
                     cancellation,
                     () ->
@@ -175,10 +179,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                     new IllegalStateException(
                                             "Actor is not active locally: " + actorId)));
         }
-        long expectedGeneration = actors.actorRef(actorId).generation();
         return settleCloseRace(
                 actorId,
-                expectedGeneration,
+                snapshot,
                 sourceOwner,
                 cancellation,
                 () ->
@@ -186,7 +189,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 .thenCompose(
                                         admission ->
                                                 sealAndCapture(
-                                                        actor, admission, null, cancellation)));
+                                                        snapshot.actor(),
+                                                        admission,
+                                                        null,
+                                                        cancellation)));
     }
 
     CompletionStage<PreparedSource> prepareDirectJoin(
@@ -236,8 +242,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         Objects.requireNonNull(targetPolicy, "targetPolicy");
         Objects.requireNonNull(cancellation, "cancellation");
         var sourceOwner = actors.currentOwnerToken();
-        ZLinkActor actor = activeActor(actorId, cancellation);
-        if (actor == null) {
+        var snapshot =
+                cancellation.isCancellationRequested()
+                        ? null
+                        : actors.relocationActorSnapshot(actorId);
+        if (snapshot == null) {
             if (cancellation.isCancellationRequested()) {
                 return cancelled();
             }
@@ -246,7 +255,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             }
             return settleCloseRace(
                             actorId,
-                            0,
+                            null,
                             sourceOwner,
                             cancellation,
                             () ->
@@ -255,10 +264,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                     "Actor is not active locally: " + actorId)))
                     .thenApply(ignored -> null);
         }
-        long expectedGeneration = actors.actorRef(actorId).generation();
         return settleCloseRace(
                         actorId,
-                        expectedGeneration,
+                        snapshot,
                         sourceOwner,
                         cancellation,
                         () ->
@@ -295,14 +303,30 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
     private <T> CompletionStage<Optional<T>> settleCloseRace(
             String actorId,
-            long expectedGeneration,
+            RelocationActorSnapshot local,
             systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner,
             ZLinkStoreCancellation cancellation,
             Supplier<CompletionStage<T>> operation) {
+        long expectedGeneration = local == null ? 0L : local.generation();
         return ZLinkRelocationClosingRace.settle(
                         () -> actors.destroyClosingDecision(actorId),
                         () -> locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation),
                         current -> {
+                            // The location lane may still have the discard queued after abort.
+                            // Check the original lease on that lane before reading the discard log.
+                            if (expectedGeneration != 0
+                                    && current instanceof ZLinkAuthorityMissing) {
+                                if (!actors.isSourceOwnerLeaseLost(sourceOwner)) {
+                                    if (actors.wasDiscardedByExecutionRightLoss(
+                                            actorId, expectedGeneration)) {
+                                        return false;
+                                    }
+                                    if (local.destroyed().getAsBoolean()) return true;
+                                }
+                                throw new ZLinkUserSpotRetireRuntime
+                                        .RelocationAuthorityErrorException(
+                                        "Missing source authority for Actor " + actorId);
+                            }
                             if (actors.wasDiscardedByExecutionRightLoss(
                                     actorId, expectedGeneration)) {
                                 return false;

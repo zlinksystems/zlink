@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -7,10 +8,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const {
-  ActorLifecycleKind,
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/internal');
+const { ActorLifecycleKind } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
 
@@ -46,7 +44,7 @@ async function until(read, label, timeoutMs = 15_000) {
  */
 function relocationHosts(t, executionMode = PerActor) {
   const mesh = `per-actor-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const running = new Map();
   const reads = [];
   const closings = [];

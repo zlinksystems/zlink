@@ -1,16 +1,9 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkInMemoryLocationStore,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkInternalMeshNodeWriteIntent,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkInMemoryLocationRepository, ZLinkInternalMeshNodeWriteIntent, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   aggregateDescriptor,
   createReadyUserSpot,
@@ -27,10 +20,10 @@ function fixture(storage) {
   let storeMs = Date.UTC(2026, 6, 3);
   let monotonicMs = 0;
   const now = () => new Date(storeMs);
-  const provider = storage === 'provider' ? new ZLinkInMemoryProviderLocationStore(now) : undefined;
+  const provider = storage === 'provider' ? createEmptyInMemoryLocationStoreForTesting(now) : undefined;
   const store =
     provider === undefined
-      ? new ZLinkInMemoryLocationStore(now, () => monotonicMs, FENCING_MARGIN_MS)
+      ? new ZLinkInMemoryLocationRepository(now, () => monotonicMs, FENCING_MARGIN_MS)
       : new ZLinkLocationStoreRepository(
           provider,
           now,

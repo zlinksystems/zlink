@@ -87,7 +87,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private readonly ZLinkStateLane _stateLane = new();
     private readonly ZLinkLocationLifecycle? _locationLifecycle;
     private readonly ZLinkLocationRuntime? _locationRuntime;
-    internal ZLinkLocationRuntime? LocationRuntime => _locationRuntime;
     private readonly ZLinkRelocationInterruptionObserver _relocationInterruption;
     private readonly IZLinkAutoConnectTopologyQuery? _topologyQuery;
     private readonly ZLinkSpotRouteRouterDispatcher _spotRouteRouter;
@@ -864,6 +863,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal bool IsOwnerAdmissionOpen =>
         _locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen;
+
+    internal ZLinkLocationRuntime? LocationRuntime => _locationRuntime;
 
     internal long CurrentLocationExecutionTerm => _locationRuntime?.CurrentTerm ?? 0;
 

@@ -47,7 +47,7 @@ for (const type of [EntrySpot, UserSpot, InstanceSpot]) Injectable({ scope: Scop
 async function main() {
   const hostClock = fixedRidHostClock();
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.addRouteMesh('shutdown-test')
     .listen('tcp://127.0.0.1:0')

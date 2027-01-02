@@ -620,6 +620,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Cannot confirm a missing reservation during shutdown");
     };
+    // Location runtime §7.1: an unreadable initial authority record ends with a channel error reply.
+    const auto fail_cold_read = [&] (const auto &result) {
+        check_shutdown_read (result);
+        if (!result && cold_request
+            && result.error_kind () == framework_error_kind_t::unavailable) {
+            reply_terminal (activation_application_failure (*owned_command, result.exception ()));
+            return true;
+        }
+        return false;
+    };
     const auto read_deadline = request_deadline.value_or (std::chrono::steady_clock::now ()
                                                           + _options.default_request_timeout);
     auto reading = run_blocking_step<authority_read_result_t> (
@@ -630,7 +640,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         current = result.value ();
     } else {
         const auto result = co_await runtime::await_result (std::move (reading));
-        check_shutdown_read (result);
+        if (fail_cold_read (result))
+            co_return;
         current = result.value ();
     }
     if (settled ())
@@ -686,13 +697,15 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 const auto released =
                   co_await runtime::await_result (store->release_ended_reservation (
                     authority_key, snapshot->store_version, {}, std::move (release)));
-                check_shutdown_read (released);
+                if (fail_cold_read (released))
+                    co_return;
                 if (released.value ())
                     current = authority_missing_t{};
                 else {
                     const auto refreshed =
                       co_await runtime::await_result (store->read_authority (authority_key));
-                    check_shutdown_read (refreshed);
+                    if (fail_cold_read (refreshed))
+                        co_return;
                     current = refreshed.value ();
                 }
                 current_ready = decode_current_authority (current);

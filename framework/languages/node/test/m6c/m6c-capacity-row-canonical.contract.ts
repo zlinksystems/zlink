@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -8,12 +9,11 @@ import {
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } from '../../packages/framework/src/contracts/Locations/Writes';
-import { ZLinkInMemoryProviderLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
 
 test('capacity uses canonical v12 counter keys for each Spot type', async () => {
   const now = new Date('2026-08-23T00:00:00.000Z');
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const repository = new ZLinkLocationStoreRepository(provider, () => now);
   const claimed = await repository.claimOwnerLease('owner-a', 60_000);
   assert.equal(claimed.kind, 'claimed');

@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { inspect } = require('node:util');
@@ -8,9 +9,6 @@ const framework = require('../../packages/framework/dist');
 const {
   ZLinkActorHandoffCoordinator
 } = require('../../packages/framework/dist/runtime/actors/actor-handoff');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   actorId,
   timeout,
@@ -82,7 +80,7 @@ for (const requester of ['source', 'independent host']) {
     async (t) => {
       const { client, relocate, releaseCapture } = await startCapturedActorRequestRelocation(
         t,
-        new ZLinkInMemoryProviderLocationStore(),
+        createEmptyInMemoryLocationStoreForTesting(),
         requester === 'independent host',
         replies
       );
