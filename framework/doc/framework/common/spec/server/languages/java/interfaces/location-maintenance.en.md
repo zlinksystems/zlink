@@ -258,6 +258,24 @@ contains the global ID, `ObjectGeneration`, MeshName,
 Node RID, state, and stable type. Raw Spot/Actor authority rows, Store keys, scan cursors, and provider versions
 are not part of the application query contract.
 
+## In-Memory Location Store
+
+```java
+package systems.zlink.framework.locations;
+
+public final class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
+ public ZLinkInMemoryLocationStore();
+}
+```
+
+An application that runs every role in one process registers it. The artifact is
+`systems.zlink:zlink-framework-core`. It has no options, and its behavior is defined by
+[the official in-memory provider](../../../05-location-relocation/02-location-store.en.md#71-the-official-in-memory-provider).
+
+```java
+options.addLocationStore(new ZLinkInMemoryLocationStore());
+```
+
 ## etcd Extension
 
 ```java
