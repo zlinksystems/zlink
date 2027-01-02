@@ -9,13 +9,17 @@
         "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
-        "./run-e2e.sh --scenario hit,wall,input,reconnect,update"
+        "./run-e2e.sh --multi",
+        "./run-e2e.sh --scenario hit,wall,input,reconnect",
+        "./run-e2e.sh --check-domain"
       ],
       "powershell": [
         ".\\run-server.cmd",
         ".\\run-e2e.cmd -BuildOnly",
         ".\\run-e2e.cmd",
-        ".\\run-e2e.cmd -Scenario hit,wall,input,reconnect,update"
+        ".\\run-e2e.cmd -Multi",
+        ".\\run-e2e.cmd -Scenario hit,wall,input,reconnect",
+        ".\\run-e2e.cmd -CheckDomain"
       ]
     },
     "scenarios": [
@@ -34,75 +38,40 @@
       "config": null
     },
     {
-      "id": "session",
-      "role": "session",
-      "title": "Session node",
-      "config": "server/config/session.json"
-    },
-    {
-      "id": "matchA",
-      "role": "match",
-      "title": "Play node A (match)",
-      "config": "server/config/match-a.json"
-    },
-    {
-      "id": "matchB",
-      "role": "match",
-      "title": "Play node B (match)",
-      "config": "server/config/match-b.json"
-    },
-    {
-      "id": "location",
-      "role": "location-store",
-      "title": "Location Store",
-      "config": "docker-compose.yml"
+      "id": "server",
+      "role": "single",
+      "title": "Game server (single / session / match)",
+      "config": null
     }
   ],
   "channels": [],
   "spots": [
     {
-      "id": "match-entry-a",
+      "id": "match-entry",
       "kind": "entry",
       "type": null,
-      "owner": "matchA"
-    },
-    {
-      "id": "match-entry-b",
-      "kind": "entry",
-      "type": null,
-      "owner": "matchB"
+      "owner": "server"
     },
     {
       "id": "matchmaking",
       "kind": "user",
       "type": "Matchmaking",
-      "owner": "matchA",
+      "owner": "server",
       "logicalId": "matchmaking"
     },
     {
       "id": "room",
       "kind": "user",
       "type": "Room",
-      "owner": "matchA",
+      "owner": "server",
       "dynamic": true
     }
   ],
   "edges": [
     {
       "from": "players",
-      "to": "session",
+      "to": "server",
       "label": "STREAM"
-    },
-    {
-      "from": "session",
-      "to": "matchA",
-      "label": "relay"
-    },
-    {
-      "from": "matchA",
-      "to": "location",
-      "label": "Location / lease",
-      "semantic": "location-authority"
     }
   ]
 }
