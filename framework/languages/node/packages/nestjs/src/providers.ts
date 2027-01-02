@@ -347,9 +347,7 @@ export function conditionalClientTokens(): InjectionToken[] {
 }
 
 function hasLocationStores(registration: ZLinkFrameworkRegistration): boolean {
-  return (
-    registration.locations.useInMemoryStores || registration.locations.storeInstance !== undefined
-  );
+  return registration.locations.storeInstance !== undefined;
 }
 
 export function createRuntimeHost(
@@ -595,7 +593,12 @@ export function prepareNestHandlerFactory<T>(
     parameters.every((parameter) => parameter.isStatic) &&
     properties.every((property) => property.dep.isStatic)
   ) {
-    const activate = createStaticNestHandlerActivator(Constructor, parameters, properties, moduleRef);
+    const activate = createStaticNestHandlerActivator(
+      Constructor,
+      parameters,
+      properties,
+      moduleRef
+    );
     return Object.assign(activate, { scopeFree: activate });
   }
   return (moduleRef, contextId, dependencies) => {
@@ -667,8 +670,7 @@ function prepareNestDependency(
 
 function isScopedOrTransientHandler(type: Type, moduleRef?: ModuleRef): boolean {
   const scopeOptions = Reflect.getMetadata(SCOPE_OPTIONS_METADATA, type) as
-    | { readonly scope?: Scope }
-    | undefined;
+    { readonly scope?: Scope } | undefined;
   if (scopeOptions?.scope === Scope.REQUEST || scopeOptions?.scope === Scope.TRANSIENT) {
     return true;
   }
@@ -724,10 +726,7 @@ function createStaticNestHandlerActivator<T>(
   };
 }
 
-function resolveStaticNestDependency(
-  moduleRef: ModuleRef,
-  dep: PreparedNestDependency
-): unknown {
+function resolveStaticNestDependency(moduleRef: ModuleRef, dep: PreparedNestDependency): unknown {
   if (dep.missingOptional) return undefined;
   try {
     return moduleRef.get(dep.token as Parameters<ModuleRef['get']>[0], { strict: false });

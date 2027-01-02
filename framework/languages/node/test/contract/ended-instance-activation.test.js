@@ -1,10 +1,8 @@
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -52,7 +50,7 @@ async function fixture(
     return clock.monotonicMs;
   };
   let releaseWrite;
-  class Provider extends ZLinkInMemoryProviderLocationStore {
+  class Provider extends EmptyLocationStoreForTesting {
     async write(request, signal) {
       if (
         changeDuringRelease !== undefined &&
@@ -77,7 +75,7 @@ async function fixture(
         monotonicNowMs,
         FENCING_MARGIN_MS
       )
-    : new internal.ZLinkInMemoryLocationStore(() => now, monotonicNowMs, FENCING_MARGIN_MS);
+    : new internal.ZLinkInMemoryLocationRepository(() => now, monotonicNowMs, FENCING_MARGIN_MS);
   const passReleaseWait = () => {
     now = new Date(now.getTime() + RELEASE_WAIT_MS);
     clock.monotonicMs += RELEASE_WAIT_MS;

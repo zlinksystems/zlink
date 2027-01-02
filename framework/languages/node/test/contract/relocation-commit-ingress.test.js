@@ -2,6 +2,7 @@
 
 // Relocation flow §4.4: a message that reaches the target around its commit runs once at the target.
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { inspect } = require('node:util');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
@@ -11,7 +12,6 @@ const { setTimeout: wait, setImmediate: turn } = require('node:timers/promises')
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const {
   encodeAuthorityKey
@@ -99,7 +99,7 @@ async function startMove(
   const mesh = `commit-ingress-${randomUUID()}`;
   const spotId = `room-${randomUUID()}`;
   const actorId = `player-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const steps = [];
   const joined = deferred();
   const committing = deferred();

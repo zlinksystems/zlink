@@ -64,7 +64,7 @@ function stores(store) {
 }
 
 test('dedicated ClientServer descriptor store fences immutable identity and mutable revision', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 23, 0, 0, 0))
   );
   const owner = await store.claimOwnerLease('server-owner', 30_000);
@@ -571,7 +571,7 @@ test('same-process ClientServer uses local bound endpoint without a Location Sto
 test('ClientServer creation cleanup retains only the failed dealer', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const dealer = fakeDealer('monitor-failure');
   let dealerDisposed = false;
@@ -611,7 +611,7 @@ test('ClientServer creation cleanup retains only the failed dealer', async () =>
 });
 
 test('ClientServer server publishes its concrete endpoint then drains and removes its descriptor', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const runtime = new internal.ZLinkLocationRuntime({
     stores: stores(store),
     ownerId: 'local-owner'
@@ -624,7 +624,7 @@ test('ClientServer server publishes its concrete endpoint then drains and remove
         sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const dealerCalls = [];
   const sockets = {
@@ -682,7 +682,7 @@ test('ClientServer server publishes its concrete endpoint then drains and remove
 });
 
 test('same-process ClientServer Server is discovered through the normal DEALER transport', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const runtime = new internal.ZLinkLocationRuntime({
     stores: stores(store),
     ownerId: 'local-owner'
@@ -696,7 +696,7 @@ test('same-process ClientServer Server is discovered through the normal DEALER t
         sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const sockets = automaticClientServerSockets();
   sockets.clientServerServerIdentity = () => ({
@@ -724,7 +724,7 @@ test('same-process ClientServer Server is discovered through the normal DEALER t
 });
 
 test('automatic ClientServer client reconciles dedicated server descriptors by RID and lifecycle', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const localRuntime = new internal.ZLinkLocationRuntime({
     stores: stores(store),
     ownerId: 'client-owner'
@@ -739,7 +739,7 @@ test('automatic ClientServer client reconciles dedicated server descriptors by R
 
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const sockets = automaticClientServerSockets();
   const discovery = new internal.ZLinkClientServerLocationRuntime(
@@ -780,7 +780,7 @@ test('automatic ClientServer client reconciles dedicated server descriptors by R
 });
 
 test('ClientServer discovery defers removals after Store recovery for one owner lease TTL', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
   await localRuntime.start('client-host');
   const remoteOwner = await store.claimOwnerLease('remote-owner', 30_000);
@@ -788,7 +788,7 @@ test('ClientServer discovery defers removals after Store recovery for one owner 
   await store.updateClientServer(descriptor(remoteOwner), internal.ZLinkLocationWriteIntent.NewClaim);
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const sockets = automaticClientServerSockets();
   let nowMs = 0;
@@ -856,7 +856,7 @@ test('ClientServer discovery defers removals after Store recovery for one owner 
 
 test('ClientServer removes a nonzero-weight target when only its owner lease expires', async () => {
   let storeNowMs = Date.UTC(2026, 6, 23, 0, 0, 0);
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(storeNowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(storeNowMs));
   const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
   await localRuntime.start('client-host');
   const remoteOwner = await store.claimOwnerLease('remote-owner', 30_000);
@@ -865,7 +865,7 @@ test('ClientServer removes a nonzero-weight target when only its owner lease exp
   await store.updateClientServer(row, internal.ZLinkLocationWriteIntent.NewClaim);
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const sockets = automaticClientServerSockets();
   const discovery = new internal.ZLinkClientServerLocationRuntime(
@@ -885,7 +885,7 @@ test('ClientServer removes a nonzero-weight target when only its owner lease exp
 
 test('ClientServer recovery grace starts independently for each channel', async () => {
   let nowMs = 0;
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 23) + nowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 23) + nowMs));
   const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
   await localRuntime.start('client-host');
   const remoteOwner = await store.claimOwnerLease('remote-owner', 90_000);
@@ -899,7 +899,7 @@ test('ClientServer recovery grace starts independently for each channel', async 
       'orders-a': { client: { manualConnections: [] } },
       'orders-b': { client: { manualConnections: [] } }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const sockets = automaticClientServerSockets();
   const discovery = new internal.ZLinkClientServerLocationRuntime(
@@ -937,7 +937,7 @@ test('ClientServer recovery grace starts independently for each channel', async 
 });
 
 test('periodic ClientServer discovery failures remain observable on location runtime status', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const runtime = new internal.ZLinkLocationRuntime({
     stores: stores(store),
     ownerId: 'client-owner'
@@ -945,7 +945,7 @@ test('periodic ClientServer discovery failures remain observable on location run
   await runtime.start('client-host');
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const discovery = new internal.ZLinkClientServerLocationRuntime(
     registration,
@@ -974,7 +974,7 @@ function readyWaitSockets(requestTimeoutMs, sendTimeoutMs) {
         requestTimeoutMs
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const dealer = fakeDealer('dealer-0');
   const created = [];
@@ -1163,7 +1163,7 @@ for (const sendTimeoutMs of [undefined, 75]) {
 test('ClientServer outbound readiness stays pending for send and request keeps its budget', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] }, requestTimeoutMs: 5 } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   let rejectPendingSend;
   const dealer = fakeDealer('pending-dealer');
@@ -1351,7 +1351,7 @@ function readyPoller() {
 test('ClientServer admission and disconnect publish after their facts change', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: ['tcp://10.0.0.1:9401'] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const dealer = fakeDealer('status-source');
   let attemptState = zlink.ConnectionAttemptState.Connecting;

@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -7,7 +8,7 @@ const { ZLinkActivationAdmission } = framework;
 
 test('activation count changes do not publish descriptors, while weight changes publish current counts', async () => {
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh('game').objects().server();
   });
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });

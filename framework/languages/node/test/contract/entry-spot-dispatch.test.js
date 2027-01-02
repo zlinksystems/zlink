@@ -1,5 +1,6 @@
 require('reflect-metadata');
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { createRelayHost, createRelayMeshHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const { Module } = require('@nestjs/common');
@@ -17,9 +18,6 @@ const {
   RequestResult, SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { encodeActorReply } = require('../../packages/framework/dist/runtime/actors/actor-reply');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkRuntimeTaskErrorSink,
@@ -538,7 +536,7 @@ test(
 
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     builder
       .addRouteMesh(meshName)
@@ -603,7 +601,7 @@ test(
 test('runtime host reports joined Spot route before stale remote actor packet target', () => {
   const { host: runtime, relay: runtimeRelay } = createRelayHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new publicFramework.ZLinkInMemoryLocationStore() },
       routeChannels: ['bingo.room.route']
     })
   });
@@ -641,7 +639,7 @@ test('runtime host reports joined Spot route before stale remote actor packet ta
 test('runtime host publishes only the resolved authority route for User membership', () => {
   const { host: runtime, relay: runtimeRelay } = createRelayHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new publicFramework.ZLinkInMemoryLocationStore() },
       routeChannels: ['bingo.room.route']
     })
   });
@@ -719,7 +717,7 @@ test('runtime host legacy remote actor join admits the actor', async () => {
 test('remote Entry Spot Actor send reports the node submit failure kind', async (t) => {
   const { relay: runtimeRelay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new publicFramework.ZLinkInMemoryLocationStore() },
       routeChannels: ['bingo.room.route']
     })
   });
@@ -780,7 +778,7 @@ test('remote Entry Spot Actor send reports the node submit failure kind', async 
 test('remote User Spot ActorSend reports the native Actor submit outcome', async (t) => {
   const { host: runtime, relay: runtimeRelay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new publicFramework.ZLinkInMemoryLocationStore() },
       routeChannels: ['bingo.room.route']
     })
   });
@@ -867,7 +865,7 @@ function actorRequestFixture(t, actorRef, initialNodeRid) {
   } = require('../../packages/framework/dist/runtime/streams/actor-session-binding-runtime-owner');
   const { host, relay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new publicFramework.ZLinkInMemoryLocationStore() },
       routeChannels: [actorRef.meshName]
     })
   });

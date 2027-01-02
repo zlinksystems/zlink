@@ -1,4 +1,5 @@
 'use strict';
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -9,7 +10,7 @@ const {
 const { ZLinkFrameworkRuntimeHost } = require('../../packages/framework/dist/runtime/host');
 const { spotType } = require('../../../../runtime/conformance/admission-queue-messages-v1.json');
 
-function createHost(objectRole, locations = { useInMemoryStores: true }) {
+function createHost(objectRole, locations = { storeInstance: new ZLinkInMemoryLocationStore() }) {
   const registration = createFrameworkRegistration({
     locations,
     spotNodes: { game: { objectRole, router: { bind: 'tcp://127.0.0.1:0' } } },
