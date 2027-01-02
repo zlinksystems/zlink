@@ -62,6 +62,11 @@ void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
 //  observe the credit wait.
 void test_set_pipe_before_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
                                             void *userdata_);
+typedef void (*pipe_routing_id_read_test_hook_fn) (pipe_t *pipe_,
+                                                   bool before_account_,
+                                                   void *userdata_);
+void test_set_pipe_routing_id_read_hook (
+  pipe_routing_id_read_test_hook_fn hook_, void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the
@@ -860,6 +865,19 @@ class pipe_t ZLINK_FINAL : public object_t,
     void clear_hwm_credit_wait_unlocked ();
     void rollback_unlocked (bool publish_peer_control_ = true);
     void flush_unlocked (pipe_write_observer_fn observer_ = NULL, void *observer_userdata_ = NULL);
+    static bool is_internal_unaccounted_flags (unsigned char flags_)
+    {
+        return (flags_ & (msg_t::routing_id | msg_t::credential)) != 0;
+    }
+    static bool is_internal_unaccounted_frame (const msg_t &msg_,
+                                               unsigned char flags_)
+    {
+        return msg_.is_delimiter () || is_internal_unaccounted_flags (flags_);
+    }
+    static bool is_internal_unaccounted_frame (const msg_t &msg_)
+    {
+        return is_internal_unaccounted_frame (msg_, msg_.flags ());
+    }
     static uint64_t committed_frame_accounted_bytes_ref (const msg_t &msg_);
     static bool counted_pending_message_ref (const msg_t &msg_);
     void publish_outbound_frame_unlocked (const msg_t &msg_, bool more_);
@@ -906,6 +924,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                   bool prefetched_batch_exhausted_,
                                   lifecycle_state_t state_);
     void account_inbound_frame (const msg_t *msg_,
+                                unsigned char msg_flags_,
                                 bool prefetched_batch_exhausted_,
                                 lifecycle_state_t state_);
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,

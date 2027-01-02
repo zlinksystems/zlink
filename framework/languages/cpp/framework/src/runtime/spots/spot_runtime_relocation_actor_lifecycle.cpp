@@ -285,10 +285,22 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
         co_return selected;
     if (queue)
         co_await queue->cancel_pending_async (status);
-    auto [released, native, services] = co_await state->lane.run_task ([state, actor, disposal] {
-        auto released = spot_node_runtime_t (state).release_local_actor_on_lane (actor, disposal);
-        return std::tuple{std::move (released), state->native_node.lock (), state->root_services};
-    });
+    const bool ownership_lost =
+      status == runtime::serial_execution_queue_t::execution_status_t::ownership_lost;
+    auto [released, native, services] =
+      co_await state->lane.run_task ([state, actor, disposal, ownership_lost] {
+          auto released = spot_node_runtime_t (state).release_local_actor_on_lane (actor, disposal);
+          if (ownership_lost && released && released.value ()) {
+              const auto key = actor_key (actor);
+              if (const auto cleanup = state->actor_cleanups.find (key);
+                  cleanup != state->actor_cleanups.end ()
+                  && cleanup->second.generation == actor.object_generation ())
+                  cleanup->second.execution_discarded = true;
+              if (state->relocation_discard_tracking_depth > 0)
+                  state->relocation_discarded_actors.insert ({key, actor.object_generation ()});
+          }
+          return std::tuple{std::move (released), state->native_node.lock (), state->root_services};
+      });
     if (!released || !released.value ())
         co_return released;
     // Detach local native Actor registration before ending the discard slot so the next
