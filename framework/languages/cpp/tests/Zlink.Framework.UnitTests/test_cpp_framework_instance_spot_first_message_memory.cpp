@@ -58,6 +58,14 @@ class interrupted_location_store_t final : public fw::location_store_t
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
         ++read_attempts;
+        if (gate_reads.load (std::memory_order_acquire) && key.value == authority_key ()) {
+            if (read_gate_skip.load (std::memory_order_acquire) > 0) {
+                --read_gate_skip;
+            } else if (const auto wait = read_gate) {
+                ++read_waiting;
+                co_await wait->task ();
+            }
+        }
         if (offline.load (std::memory_order_acquire))
             throw store_failure ();
         if (_unread > 0) {
@@ -89,6 +97,8 @@ class interrupted_location_store_t final : public fw::location_store_t
                 applied = std::holds_alternative<fw::store_write_applied_t> (result);
             }
             // The answer and the read that would settle it are both lost.
+            if (read_gate)
+                gate_reads.store (true, std::memory_order_release);
             if (stays_offline)
                 offline = true;
             else
@@ -135,6 +145,10 @@ class interrupted_location_store_t final : public fw::location_store_t
     std::shared_ptr<gate_t> gate;
     bool (*gated) (const fw::store_write_request_t &) = nullptr;
     std::atomic_int waiting{0};
+    std::shared_ptr<gate_t> read_gate;
+    std::atomic_bool gate_reads{false};
+    std::atomic_int read_gate_skip{0};
+    std::atomic_int read_waiting{0};
     rt::in_memory_location_store_t inner;
 
   private:
@@ -324,10 +338,7 @@ class first_message_host_t
         return cleaned_attempts.size ();
     }
 
-    std::shared_future<answer_t>
-    submit (std::string stable_type = room,
-            std::chrono::milliseconds caller_timeout =
-              std::chrono::duration_cast<std::chrono::milliseconds> (wait_budget))
+    std::shared_future<answer_t> submit (std::string stable_type = room)
     {
         const auto deadline = std::chrono::duration_cast<std::chrono::milliseconds> (
           (std::chrono::system_clock::now () + wait_budget).time_since_epoch ());
@@ -348,7 +359,8 @@ class first_message_host_t
           _target
             ->activate_instance_spot_remote (
               _rid, request, std::nullopt,
-              rt::protocol::application_payload_t{"probe", "application/json", {1}}, caller_timeout,
+              rt::protocol::application_payload_t{"probe", "application/json", {1}},
+              std::chrono::duration_cast<std::chrono::milliseconds> (wait_budget),
               [reply] (auto terminal, auto header, auto) { reply->set_value ({terminal, header}); })
             .result ()
             .value ());
@@ -361,15 +373,25 @@ class first_message_host_t
         while (!done ()) {
             if (std::chrono::steady_clock::now () >= until)
                 return false;
-            (void) _target->transport ()
-              .expire_requests (std::chrono::steady_clock::now ())
-              .result ();
             EXPECT_TRUE (
               _target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}, false)
                 .result ());
             std::this_thread::yield ();
         }
         return true;
+    }
+
+    void expire_caller_requests ()
+    {
+        (void) _target->transport ()
+          .expire_requests (std::chrono::steady_clock::now () + wait_budget + 1s)
+          .result ();
+    }
+
+    void pump_once ()
+    {
+        EXPECT_TRUE (_target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}, false)
+                       .result ());
     }
 
     // Empty when the request succeeded.
@@ -1065,11 +1087,12 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnseenReadyRecordTimesOutCallerAndR
     first_message_world_t world{true};
     const auto host = world.start ("host");
     world.lose (&interrupted_location_store_t::commits, 1, true, true);
-    const auto first = host->submit (room, 100ms);
+    const auto first = host->submit ();
     const auto first_deadline = host->last_deadline;
     ASSERT_TRUE (host->pump_until ([&] { return world.opaque->offline.load (); }));
     EXPECT_EQ (0, host->handled);
     framework_instance_spot_activation_fixture::advance_activation_deadline (first_deadline).get ();
+    host->expire_caller_requests ();
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, host->finish (first));
 
     const auto second = host->join ();
@@ -1096,10 +1119,11 @@ TEST (InstanceSpotFirstMessageStoreAnswer,
     first_message_world_t world{true};
     const auto host = world.start ("host");
     world.lose (&interrupted_location_store_t::commits, 1, false, true);
-    const auto first = host->submit (room, 100ms);
+    const auto first = host->submit ();
     const auto first_deadline = host->last_deadline;
     ASSERT_TRUE (host->pump_until ([&] { return world.opaque->offline.load (); }));
     framework_instance_spot_activation_fixture::advance_activation_deadline (first_deadline).get ();
+    host->expire_caller_requests ();
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, host->finish (first));
     EXPECT_EQ (1, host->factories);
     EXPECT_EQ (0, host->handled);
@@ -1123,9 +1147,19 @@ TEST (InstanceSpotFirstMessageStoreAnswer,
         SCOPED_TRACE (replace_with_other ? "other_reservation" : "missing");
         first_message_world_t world{true};
         const auto host = world.start ("host");
-        world.hold (&interrupted_location_store_t::commits);
+        // Lose the Ready commit reply and the first recovery read, then hold the second recovery
+        // read so we prove settlement retries across transient read failures and discards the Spot
+        // only when recovery readback confirms Missing or another reservation.
+        world.opaque->read_gate = std::make_shared<gate_t> ();
+        world.opaque->read_gate_skip.store (3, std::memory_order_release);
+        world.lose (&interrupted_location_store_t::commits, 1, false, true);
         const auto first = host->submit ();
-        ASSERT_TRUE (host->pump_until ([&] { return world.opaque->waiting.load () == 1; }));
+        ASSERT_TRUE (host->pump_until ([&] { return world.opaque->read_waiting.load () == 1; }));
+        EXPECT_TRUE (host->local_prepared_results.empty ());
+        const auto commits_before_readback = world.opaque->commit_attempts.load ();
+
+        world.opaque->gate_reads.store (false, std::memory_order_release);
+        world.opaque->offline.store (false, std::memory_order_release);
         const auto creating = world.authority ();
         ASSERT_TRUE (creating.pending_creation);
         fw::object_reservation_fence_t old_fence;
@@ -1147,9 +1181,10 @@ TEST (InstanceSpotFirstMessageStoreAnswer,
             world.reserve ("other", other_owner);
             other_reservation_id = world.authority ().pending_creation->reservation_id;
         }
-        world.release ();
+        world.opaque->read_gate->complete (fw::result_t<void>::success ());
 
         EXPECT_EQ (fw::framework_error_kind_t::unavailable, host->finish (first));
+        EXPECT_EQ (commits_before_readback, world.opaque->commit_attempts.load ());
         EXPECT_EQ (0, host->handled);
         EXPECT_EQ (std::vector<bool>{false}, host->local_prepared_results);
         if (replace_with_other) {
@@ -1238,20 +1273,30 @@ TEST (InstanceSpotFirstMessageStoreAnswer, LeaseLossStopsReadyRetryImmediately)
 {
     first_message_world_t world{true};
     const auto host = world.start ("host");
+    world.opaque->read_gate = std::make_shared<gate_t> ();
+    world.opaque->read_gate_skip.store (3, std::memory_order_release);
     world.lose (&interrupted_location_store_t::commits, 1, false, true);
     const auto first = host->submit ();
     ASSERT_TRUE (host->pump_until ([&] { return world.opaque->offline.load (); }));
-    ASSERT_TRUE (host->pump_until ([&] { return world.opaque->read_attempts.load () >= 1; }));
+    ASSERT_TRUE (host->pump_until ([&] { return world.opaque->read_waiting.load () == 1; }));
+    const auto reads_at_lease_loss = world.opaque->read_attempts.load ();
+    const auto commits_at_lease_loss = world.opaque->commit_attempts.load ();
 
+    // Ending the lease must stop settlement immediately even while the recovery read is still held.
     host->end_lease ();
     EXPECT_EQ (fw::framework_error_kind_t::unavailable, host->finish (first));
     EXPECT_EQ (0, host->handled);
     EXPECT_EQ (std::vector<bool>{false}, host->local_prepared_results);
     EXPECT_EQ (1u, host->cleaned_attempt_count ());
     EXPECT_EQ (1u, host->discarded.size ());
-    const auto reads_after_stop = world.opaque->read_attempts.load ();
-    std::this_thread::sleep_for (40ms);
-    EXPECT_EQ (reads_after_stop, world.opaque->read_attempts.load ());
+
+    // Releasing the held recovery read after lease loss must not trigger another read or commit.
+    world.opaque->gate_reads.store (false, std::memory_order_release);
+    world.opaque->offline.store (false, std::memory_order_release);
+    world.opaque->read_gate->complete (fw::result_t<void>::success ());
+    host->pump_once ();
+    EXPECT_EQ (reads_at_lease_loss, world.opaque->read_attempts.load ());
+    EXPECT_EQ (commits_at_lease_loss, world.opaque->commit_attempts.load ());
 }
 
 // Location runtime §7.1, Host relocation §14 (ZL-451): starting shutdown with a future deadline
