@@ -841,3 +841,32 @@ test('host runtime keeps membership admission closed across Relocating and Reloc
     (error) => error.kind === ZLinkFrameworkErrorKind.ShuttingDown
   );
 });
+
+test('reserved Entry Spot ids fail before User creation or Instance route lookup', async () => {
+  const {
+    ZLinkHostSpotAddressTransport
+  } = require('../../packages/framework/dist/runtime/host/spot-address-transport');
+  const id = 'host-entry-00000000-0000-4000-8000-000000000001';
+  const manager = new ZLinkPublicSpotManager({});
+  const transport = new ZLinkHostSpotAddressTransport({
+    defaultRequestTimeoutMs: 1000,
+    resolver: () => assert.fail('unexpected store lookup')
+  });
+  const invalid = (error) => error.kind === ZLinkFrameworkErrorKind.InvalidOperation;
+  const suffix = id.slice('host'.length);
+  for (const prefix of ['host', 'a'.repeat(64), 'a-entry-b']) {
+    assert.throws(() => manager.getOrCreate(prefix + suffix, 'room'), invalid);
+  }
+  for (const allowed of [
+    suffix,
+    'a'.repeat(65) + suffix,
+    'a/b' + suffix,
+    'a\nb' + suffix,
+    id + '\n',
+    id.replace('-4000-', '-3000-'),
+    id.replace('-8000-', '-A000-')
+  ]) {
+    assert.doesNotThrow(() => manager.getOrCreate(allowed, 'room'));
+  }
+  await assert.rejects(transport.sendToSpotAddress(id, {}, { instanceSpot: true }), invalid);
+});

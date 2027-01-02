@@ -799,7 +799,7 @@ generation을 넣으며, 값 범위는 [lifecycle generation](02-glossary.ko.md#
 Entry Spot ID는 Framework가 lifecycle마다 새 UUID v4로 발급하므로 Store에서 충돌을 판정하지 않는다
 ([Transport RID와 Spot ID 정책 §6.3](../02-channel-transport/04-network-listener-identity.ko.md#63-entry-spot-id)). Caller가 User·Instance Spot ID로
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 예약 형식을 지정하면 Store operation이나 factory를 시작하기
-전에 startup configuration error로 거부한다. Instance Spot은 actor-free lifecycle을 사용하며 Actor handler,
+전에 `InvalidOperation`으로 거부한다. Instance Spot은 actor-free lifecycle을 사용하며 Actor handler,
 Actor membership과 Logical Multicast subscription을 등록할 수 없다.
 
 Actor manager와 User Spot manager는 global ID를 받는 `Create`, `GetOrCreate`, `Find` family를 제공한다. Actor

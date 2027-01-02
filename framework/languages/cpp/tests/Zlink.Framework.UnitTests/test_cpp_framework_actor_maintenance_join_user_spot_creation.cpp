@@ -98,10 +98,16 @@ TEST (UserSpotCreation, ExistingReadyDoesNotRequireNewCapacity)
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
     auto &spots = services.get_required<fw::spot_manager_t> ();
-    const auto created = spots.get_or_create (fw::spot_id_t ("capacity-room"), room_type)
-                           .timeout (wait_budget)
-                           .async ()
-                           .result ();
+    const auto reserved =
+      spots
+        .get_or_create (fw::spot_id_t ("host-entry-00000000-0000-4000-8000-000000000001"),
+                        room_type)
+        .async ()
+        .result ();
+    EXPECT_EQ (fw::framework_error_kind_t::invalid_operation, reserved.error_kind ());
+    const fw::spot_id_t similar_id ("host-entry-00000000-0000-3000-8000-000000000001");
+    const auto created =
+      spots.get_or_create (similar_id, room_type).timeout (wait_budget).async ().result ();
     ASSERT_TRUE (created);
     ASSERT_EQ (created.value ().state, fw::spot_create_state_t::created);
     auto &resolver = services.get_required<fw::runtime::store_location_resolvers_t> ();
@@ -123,10 +129,8 @@ TEST (UserSpotCreation, ExistingReadyDoesNotRequireNewCapacity)
                          .result ();
     ASSERT_FALSE (other);
     EXPECT_EQ (other.error_kind (), fw::framework_error_kind_t::unavailable);
-    const auto existing = spots.get_or_create (fw::spot_id_t ("capacity-room"), room_type)
-                            .timeout (wait_budget)
-                            .async ()
-                            .result ();
+    const auto existing =
+      spots.get_or_create (similar_id, room_type).timeout (wait_budget).async ().result ();
     ASSERT_TRUE (existing) << (existing.error () ? existing.error ()->what () : "no error");
     EXPECT_EQ (existing.value ().state, fw::spot_create_state_t::existing);
     EXPECT_EQ (existing.value ().spot.spot_id (), created.value ().spot.spot_id ());
