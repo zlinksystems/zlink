@@ -7978,9 +7978,22 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ZLinkApplicationJobOrigin.Remote,
             granted
         );
+        try
+        {
+            reservation.ReserveAvailable(ReceiveBatchSize);
+        }
+        catch (ObjectDisposedException)
+        {
+            reservation.Dispose();
+            if (!_receiveClock.IsStopped)
+                _recordsSinceReceiveWait = 0;
+            _receiveClock.Stop();
+            _waitsToReceive = true;
+            _poller!.Modify(_socket!, InfrastructurePollEvents);
+            return;
+        }
         if (granted != 0)
             _poller!.Modify(_socket!, PollEventFlags.PollIn | InfrastructurePollEvents);
-        reservation.ReserveAvailable(ReceiveBatchSize);
         _waitsToReceive = reservation.Count == 0;
         if (_waitsToReceive)
         {
@@ -16572,7 +16585,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
         internal override void Execute() { }
 
-        internal override void Completed(Exception? failure)
+        protected void ReleaseDispatcherReservation(Exception? failure = null)
         {
             var owner = DispatcherOwner;
             DispatcherOwner = null;
@@ -16585,9 +16598,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             finally
             {
                 RequestAdmission = null;
-                owner?.ReleaseReservation(failure);
+                if (owner is not null)
+                    owner.ReleaseReservation(failure);
+                else if (failure is not null)
+                    ZLinkMeshCompletionTable.LogCallbackFailure(failure);
             }
         }
+
+        internal override void Completed(Exception? failure) =>
+            ReleaseDispatcherReservation(failure);
 
         internal long DeadlineStartTimestamp { get; set; }
         internal TimeSpan DeadlineTimeout { get; set; }
@@ -16703,12 +16722,20 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             var failure = _completionFailure;
             if (failure is not null && _mapFailure is not null)
                 failure = _mapFailure(failure);
+            var caller = _caller!;
+            var result = _completionResult!;
+            _caller = null;
+            _decode = null;
+            _mapFailure = null;
+            _completionResult = default;
+            _completionFailure = null;
+            ReleaseDispatcherReservation();
             if (failure is OperationCanceledException canceled)
-                _caller!.TrySetCanceled(canceled.CancellationToken);
+                caller.TrySetCanceled(canceled.CancellationToken);
             else if (failure is not null)
-                _caller!.TrySetException(failure);
+                caller.TrySetException(failure);
             else
-                _caller!.TrySetResult(_completionResult!);
+                caller.TrySetResult(result);
         }
 
         internal override void Completed(Exception? failure)

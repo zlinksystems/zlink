@@ -558,6 +558,7 @@
         <Compile Include="Runtime/WeightContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationDisabledPreflightTests.cs"/>
         <Compile Include="Runtime/FrameworkHostDisposeTests.cs"/>
+        <Compile Include="Runtime/FrameworkHostDisposeRouteMeshTests.cs"/>
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
         <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>

@@ -641,6 +641,111 @@ public sealed class MeshCompletionTableConvergenceTests
         Assert.Contains(reentrant, completions);
     }
 
+    [Fact]
+    public async Task ShutdownWaitsForInternalCallbackButNotCallerContinuationAndReleasesOnce()
+    {
+        var table = new ZLinkMeshCompletionTable();
+        var internalOperation = new MeshOperationId(19, 1);
+        var sendOperation = new MeshOperationId(19, 2);
+
+        var internalEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseInternal = new ManualResetEventSlim(false);
+        Assert.True(
+            table.Register(
+                internalOperation,
+                (_, _) =>
+                {
+                    internalEntered.TrySetResult();
+                    releaseInternal.Wait(TimeSpan.FromSeconds(5));
+                }
+            )
+        );
+
+        var pendingSend = table.RegisterSend(sendOperation);
+        var admission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        pendingSend.Observe(admission.Task);
+
+        var callerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseCaller = new ManualResetEventSlim(false);
+        var callerFinished = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var awaiter = pendingSend.Completion.ConfigureAwait(false).GetAwaiter();
+        awaiter.UnsafeOnCompleted(() =>
+        {
+            awaiter.GetResult();
+            callerEntered.TrySetResult();
+            releaseCaller.Wait(TimeSpan.FromSeconds(5));
+            callerFinished.TrySetResult();
+        });
+
+        // Start both completions: internal callback stays blocked; caller continuation stays blocked.
+        table.Complete(
+            MeshReceiveRecord.CompletionFailure(internalOperation, RequestResult.Ok),
+            []
+        );
+        await internalEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        admission.SetResult();
+        await callerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // While the internal callback is still running, drain must wait.
+        Assert.False(table.CompletionDrained.IsCompleted);
+
+        // Let the caller continuation return so PendingSend.Completed runs.
+        // Drain must still wait for the internal callback (proves PendingSend did not double-release).
+        releaseCaller.Set();
+        await callerFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(50);
+        Assert.False(table.CompletionDrained.IsCompleted);
+
+        // Releasing the internal callback drains the table.
+        releaseInternal.Set();
+        await table.CompletionDrained.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Now verify a standalone caller continuation does not block drain while running.
+        var soloSend = table.RegisterSend(new MeshOperationId(19, 3));
+        var soloAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        soloSend.Observe(soloAdmission.Task);
+
+        var soloEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseSolo = new ManualResetEventSlim(false);
+        var soloFinished = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var soloAwaiter = soloSend.Completion.ConfigureAwait(false).GetAwaiter();
+        soloAwaiter.UnsafeOnCompleted(() =>
+        {
+            soloAwaiter.GetResult();
+            soloEntered.TrySetResult();
+            releaseSolo.Wait(TimeSpan.FromSeconds(5));
+            soloFinished.TrySetResult();
+        });
+
+        soloAdmission.SetResult();
+        await soloEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            await table.CompletionDrained.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseSolo.Set();
+            await soloFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static async Task WarmTerminalPathsAsync()
     {
         var replyTable = new ZLinkMeshCompletionTable();
