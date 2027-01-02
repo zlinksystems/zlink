@@ -990,6 +990,7 @@ test('successor Actor capture carries the same Session to the next target after 
       })
     });
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({ ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration }),
       registration: {
         spotNodes: new Map([
           ['mesh', { actorFactoryRegistrations: { Player: { relocation: { kind: 'recreate' } } } }]

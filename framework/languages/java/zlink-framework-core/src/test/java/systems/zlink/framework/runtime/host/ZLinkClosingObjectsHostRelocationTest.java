@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -748,23 +749,42 @@ final class ZLinkClosingObjectsHostRelocationTest {
     }
 
     /** Recreating the same ID succeeds after an ended Actor move without another renewal. */
-    @Test
-    void recreateFollowsEndedActorMoveWithoutExtraRenewal() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recreateFollowsEndedActorMoveWithoutExtraRenewal(boolean completeOnLocationLane)
+            throws Exception {
         var replaceable = new ZLinkReplaceableStore();
         try (var hosts = new Hosts(replaceable, true, Duration.ofMinutes(5))) {
             String actorId = hosts.createOnSource(Kind.ACTOR, "mover");
             var captureGate = gate("capture:" + actorId);
+            // Keep the batch open so descriptor rollback runs outside the location lane.
+            var sibling =
+                    completeOnLocationLane
+                            ? gate("capture:" + hosts.createOnSource(Kind.ACTOR, "sibling"))
+                            : null;
             var relocating = hosts.relocate(WAIT).toCompletableFuture();
             await(captureGate.entered);
+            if (sibling != null) await(sibling.entered);
 
             var locationRuntime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
             replaceable.empty();
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
             assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
             assertEquals(null, hosts.owner(Kind.ACTOR, actorId));
-            assertEquals(1, ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
+            assertEquals(
+                    sibling == null ? 1 : 2,
+                    ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
 
-            captureGate.release.completeExceptionally(new IllegalStateException("move aborted"));
+            Runnable abortMove =
+                    () ->
+                            captureGate.release.completeExceptionally(
+                                    new IllegalStateException("move aborted"));
+            if (sibling == null) {
+                abortMove.run();
+            } else {
+                ZLinkLocationRuntimeTestAccess.runOnStateLane(locationRuntime, abortMove);
+                sibling.release.completeExceptionally(new IllegalStateException("sibling aborted"));
+            }
             var result = await(relocating);
             assertEquals(
                     ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome(), result::toString);

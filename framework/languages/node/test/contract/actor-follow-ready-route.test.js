@@ -102,6 +102,7 @@ for (const operation of ['join', 'user_spot']) {
       owner: { ownerId: source.ownerId, leaseGeneration: source.ownerLeaseGeneration }
     };
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({ ownerId: source.ownerId, leaseGeneration: source.ownerLeaseGeneration }),
       registration: {
         spotNodes: new Map([
           [

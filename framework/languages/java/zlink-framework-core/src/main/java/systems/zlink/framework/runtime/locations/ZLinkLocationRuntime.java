@@ -1476,8 +1476,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     /** Whether {@code owner} is this host's live lease, even while admission is closed (§5.1). */
     public boolean holdsOwnerLease(ZLinkLocationOwnerToken owner) {
-        return owner != null
-                && inStateLane(() -> started && ownerToken != null && right.holdsLease(owner));
+        if (owner == null) return false;
+        if (stateLane.isOnLane()) return holdsOwnerLeaseCore(owner);
+        return inStateLane(() -> holdsOwnerLeaseCore(owner));
+    }
+
+    private boolean holdsOwnerLeaseCore(ZLinkLocationOwnerToken owner) {
+        return started && ownerToken != null && right.holdsLease(owner);
     }
 
     private boolean holdsLeaseCore() {

@@ -227,6 +227,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
       ? { ...sourceAuthority, authorityOwnerGeneration: previousOwnerGeneration - 2n }
       : sourceAuthority;
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({ ownerId: sourceAuthority.ownerId, leaseGeneration: sourceAuthority.ownerLeaseGeneration }),
       registration: {
         spotNodes: new Map([
           ['play', { actorFactoryRegistrations: { player: { relocation: { kind: 'recreate' } } } }]

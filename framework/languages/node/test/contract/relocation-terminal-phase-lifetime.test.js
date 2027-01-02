@@ -515,6 +515,7 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable', 'or
         }
       };
       const runtime = new ZLinkHostServiceRelocationRuntime({
+        currentOwner: () => ({ ownerId, leaseGeneration: ownerLeaseGeneration }),
         registration: {
           spotNodes: new Map([
             [
