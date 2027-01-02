@@ -583,6 +583,17 @@ internal sealed partial class ZLinkProviderLocationRepository(
         return ValueTask.FromResult<ulong?>(null);
     }
 
+    private const int OwnerCleanupMaxBatchSize = 512;
+
+    private sealed record OwnerCleanupActiveItem(
+        ZLinkAuthorityKey AuthorityKey,
+        ZLinkStoreKey RowKey,
+        ZLinkStoreVersion Version,
+        ZLinkPlacementAllocation Allocation
+    );
+
+    private readonly record struct OwnerCleanupBatchResult(long Removed, bool OwnerInvalid);
+
     public async ValueTask<long> RemoveAllByOwnerAsync(
         ZLinkLocationOwnerToken owner,
         CancellationToken cancellationToken = default
@@ -620,19 +631,56 @@ internal sealed partial class ZLinkProviderLocationRepository(
             if (cursor is null)
                 break;
         } while (true);
+
+        var pendingActive = new List<OwnerCleanupActiveItem>(
+            Math.Min(rows.Count, OwnerCleanupMaxBatchSize)
+        );
+        StoredOwner? liveOwner = null;
+        var formatEnsured = false;
+
+        async ValueTask<OwnerCleanupBatchResult> FlushPendingActiveAsync()
+        {
+            if (pendingActive.Count == 0)
+                return new OwnerCleanupBatchResult(0L, false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var batch = pendingActive.ToArray();
+            pendingActive.Clear();
+            if (!formatEnsured)
+            {
+                await EnsureStoreFormatAsync(cancellationToken).ConfigureAwait(false);
+                formatEnsured = true;
+            }
+            liveOwner ??= await ReadLiveOwnerAsync(owner, cancellationToken).ConfigureAwait(false);
+            if (liveOwner is null)
+                return new OwnerCleanupBatchResult(0L, true);
+            return await FlushActiveOwnerCleanupAsync(liveOwner, batch, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             AuthorityMeta? meta;
             try
             {
-                meta = await ReadAuthorityMetaAsync(row.Key, row.Value, cancellationToken)
-                    .ConfigureAwait(false);
+                // Active batch writes fence every item against isolation markers inside
+                // _provider.WriteAsync, so avoid an O(N) per-row isolation read during scan.
+                // Corrupt rows still fall back to ReadAuthorityMetaAsync to recheck/isolate.
+                meta = ReadAuthorityMeta(row.Key, row.Value.Bytes, false);
             }
             catch (ZLinkFrameworkException error)
                 when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
             {
-                continue;
+                try
+                {
+                    meta = await ReadAuthorityMetaAsync(row.Key, row.Value, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (ZLinkFrameworkException recheckError)
+                    when (recheckError.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    continue;
+                }
             }
             if (
                 meta is null
@@ -644,19 +692,33 @@ internal sealed partial class ZLinkProviderLocationRepository(
             var key = DecodeAuthorityKey(row.Key);
             if (meta.Allocation.State == ZLinkPlacementAllocationState.Active)
             {
-                if (
-                    await CompareExchangeAuthorityAsync(
-                            key,
-                            row.Value.Version.Value,
-                            new ZLinkAuthorityMutation.Delete(),
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false) is ZLinkAuthorityCompareExchangeResult.Deleted
-                )
-                    removed++;
+                pendingActive.Add(
+                    new OwnerCleanupActiveItem(key, row.Key, row.Value.Version, meta.Allocation)
+                );
+                if (pendingActive.Count >= OwnerCleanupMaxBatchSize)
+                {
+                    var flushed = await FlushPendingActiveAsync().ConfigureAwait(false);
+                    removed += flushed.Removed;
+                    if (flushed.OwnerInvalid)
+                        return removed;
+                }
             }
             else if (meta.ReservedCreation is { } pending)
             {
+                try
+                {
+                    await EnsureAuthorityNotIsolatedAsync(IsolationKey(row.Key), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (ZLinkFrameworkException error)
+                    when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    continue;
+                }
+                var flushed = await FlushPendingActiveAsync().ConfigureAwait(false);
+                removed += flushed.Removed;
+                if (flushed.OwnerInvalid)
+                    return removed;
                 var reservation = new ZLinkObjectReservation(
                     key,
                     row.Value.Version.Value,
@@ -686,7 +748,175 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 }
             }
         }
+        var finalFlushed = await FlushPendingActiveAsync().ConfigureAwait(false);
+        removed += finalFlushed.Removed;
         return removed;
+    }
+
+    private static ZLinkStoreWriteRequest BuildOwnerCleanupBatchRequest(
+        StoredOwner liveOwner,
+        OwnerCleanupActiveItem[] items,
+        int offset,
+        int count
+    )
+    {
+        var conditions = new List<ZLinkStoreCondition>(count + 1)
+        {
+            new ZLinkStoreCondition.Value(OwnerKey(liveOwner.Token.OwnerId), liveOwner.Value),
+        };
+        var mutations = new List<ZLinkStoreMutation>(count + 4);
+        var deltas = new Dictionary<ZLinkStoreKey, long>();
+        for (var index = 0; index < count; index++)
+        {
+            var item = items[offset + index];
+            conditions.Add(new ZLinkStoreCondition.Version(item.RowKey, item.Version));
+            mutations.Add(new ZLinkStoreMutation.Delete(item.RowKey));
+            AccumulateCapacity(
+                deltas,
+                item.Allocation.Descriptor,
+                item.Allocation.Capacity,
+                active: -1
+            );
+        }
+        AppendCapacityMutations(mutations, deltas);
+        return new ZLinkStoreWriteRequest(conditions, mutations);
+    }
+
+    private async ValueTask<OwnerCleanupBatchResult> FlushActiveOwnerCleanupAsync(
+        StoredOwner liveOwner,
+        OwnerCleanupActiveItem[] items,
+        CancellationToken cancellationToken
+    )
+    {
+        var removed = 0L;
+        var offset = 0;
+        while (offset < items.Length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = items.Length - offset;
+            var count = remaining;
+            if (
+                count > 1
+                && !FitsProviderBatch(
+                    BuildOwnerCleanupBatchRequest(liveOwner, items, offset, count)
+                )
+            )
+            {
+                var lo = 1;
+                var hi = count - 1;
+                while (lo < hi)
+                {
+                    var mid = lo + (hi - lo + 1) / 2;
+                    if (
+                        FitsProviderBatch(
+                            BuildOwnerCleanupBatchRequest(liveOwner, items, offset, mid)
+                        )
+                    )
+                        lo = mid;
+                    else
+                        hi = mid - 1;
+                }
+                count = lo;
+            }
+            var chunkResult = await DeleteActiveOwnerCleanupChunkAsync(
+                    liveOwner,
+                    items,
+                    offset,
+                    count,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            removed += chunkResult.Removed;
+            if (chunkResult.OwnerInvalid)
+                return new OwnerCleanupBatchResult(removed, true);
+            offset += count;
+        }
+        return new OwnerCleanupBatchResult(removed, false);
+    }
+
+    private async ValueTask<OwnerCleanupBatchResult> DeleteActiveOwnerCleanupChunkAsync(
+        StoredOwner liveOwner,
+        OwnerCleanupActiveItem[] items,
+        int offset,
+        int count,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var request = BuildOwnerCleanupBatchRequest(liveOwner, items, offset, count);
+        ZLinkStoreWriteResult result;
+        try
+        {
+            result = await _provider.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+        {
+            if (count == 1)
+                return new OwnerCleanupBatchResult(0L, false);
+            return await BisectActiveOwnerCleanupChunkAsync(
+                    liveOwner,
+                    items,
+                    offset,
+                    count,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        if (result is ZLinkStoreWriteResult.Applied)
+        {
+            if (AuthorityObservedAsync is { } observed)
+            {
+                for (var index = 0; index < count; index++)
+                    await observed(items[offset + index].AuthorityKey, null).ConfigureAwait(false);
+            }
+            return new OwnerCleanupBatchResult(count, false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (
+            await ReadLiveOwnerAsync(liveOwner.Token, cancellationToken).ConfigureAwait(false)
+            is null
+        )
+            return new OwnerCleanupBatchResult(0L, true);
+        if (count == 1)
+            return new OwnerCleanupBatchResult(0L, false);
+        return await BisectActiveOwnerCleanupChunkAsync(
+                liveOwner,
+                items,
+                offset,
+                count,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<OwnerCleanupBatchResult> BisectActiveOwnerCleanupChunkAsync(
+        StoredOwner liveOwner,
+        OwnerCleanupActiveItem[] items,
+        int offset,
+        int count,
+        CancellationToken cancellationToken
+    )
+    {
+        var mid = count / 2;
+        var left = await DeleteActiveOwnerCleanupChunkAsync(
+                liveOwner,
+                items,
+                offset,
+                mid,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (left.OwnerInvalid)
+            return left;
+        var right = await DeleteActiveOwnerCleanupChunkAsync(
+                liveOwner,
+                items,
+                offset + mid,
+                count - mid,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return new OwnerCleanupBatchResult(left.Removed + right.Removed, right.OwnerInvalid);
     }
 
     private async ValueTask<ZLinkLocationWriteResult> UpdateDescriptorAsync<T>(
