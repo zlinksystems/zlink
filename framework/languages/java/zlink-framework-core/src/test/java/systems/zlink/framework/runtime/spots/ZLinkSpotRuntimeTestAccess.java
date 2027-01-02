@@ -350,6 +350,10 @@ public final class ZLinkSpotRuntimeTestAccess {
         return spotRetire == null || ((ZLinkUserSpotRetireRuntime) spotRetire).isPrewarmEmpty();
     }
 
+    public static boolean hasPendingBoundary(Object spotRetire) {
+        return spotRetire != null && ((ZLinkUserSpotRetireRuntime) spotRetire).hasPendingBoundary();
+    }
+
     public static java.util.concurrent.CompletionStage<Void> leaveActor(
             ZLinkSpotRuntime runtime, systems.zlink.framework.actors.ZLinkActor actor) {
         return runtime.leaveActor(actor, actor.context().spotId().orElse(null), false, null);

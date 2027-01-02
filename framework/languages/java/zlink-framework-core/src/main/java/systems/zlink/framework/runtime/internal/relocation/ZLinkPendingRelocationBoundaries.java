@@ -28,6 +28,17 @@ public final class ZLinkPendingRelocationBoundaries {
         return cancelledByDirectClose.get();
     }
 
+    public boolean hasPendingReservation() {
+        synchronized (lock) {
+            for (Attempt<?> attempt : attempts) {
+                if (!attempt.withdrawers.isEmpty()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     public <T> Attempt<T> beginAttempt() {
         var attempt = new Attempt<T>(this);
         boolean closing;

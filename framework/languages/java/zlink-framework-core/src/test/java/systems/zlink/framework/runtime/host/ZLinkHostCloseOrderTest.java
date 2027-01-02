@@ -52,6 +52,65 @@ final class ZLinkHostCloseOrderTest {
     }
 
     @Test
+    void directCloseDuringRelocationPreflightReturnsShutdownRequested() throws Exception {
+        try (var hosts = new Hosts()) {
+            hosts.beginHeldCreationOnSource(Kind.ACTOR, "pending");
+            var move = hosts.relocate(Duration.ofSeconds(30)).toCompletableFuture();
+            try {
+                awaitCondition(hosts::placementClosed);
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                awaitCondition(
+                        () -> hosts.source.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                clearGates();
+                var result = move.get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, result.reason());
+                closed.get(5, TimeUnit.SECONDS);
+            } finally {
+                clearGates();
+            }
+        }
+    }
+
+    @Test
+    void directCloseAfterCompletedRelocationKeepsExistingResult() throws Exception {
+        try (var hosts = new Hosts()) {
+            hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var moved =
+                    hosts.relocate(Duration.ofSeconds(30))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkRelocationOutcome.RELOCATED, moved.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.NONE, moved.reason());
+
+            hosts.source
+                    .closeAsync(Duration.ofSeconds(30))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(moved, hosts.source.status().relocationResult().orElseThrow());
+        }
+
+        try (var hosts = new Hosts()) {
+            hosts.beginHeldCreationOnSource(Kind.ACTOR, "pending");
+            try {
+                var timedOut =
+                        hosts.relocate(Duration.ofMillis(150))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, timedOut.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.DEADLINE_EXCEEDED, timedOut.reason());
+
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                clearGates();
+                closed.get(5, TimeUnit.SECONDS);
+                assertEquals(timedOut, hosts.source.status().relocationResult().orElseThrow());
+            } finally {
+                clearGates();
+            }
+        }
+    }
+
+    @Test
     void directCloseStartsDrainingWhenItsBudgetEnds() throws Exception {
         try (var hosts = new Hosts()) {
             var id = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "source", "");
@@ -190,12 +249,12 @@ final class ZLinkHostCloseOrderTest {
                 await(entered);
                 long next = ZLinkSerialExecutionQueueTestAccess.nextSequence(lane);
                 var move = hosts.relocate(Duration.ofSeconds(30));
+                var retire = ZLinkFrameworkRuntimeTestAccess.spotRetire(hosts.source);
                 if (lane.sharedSpotGate() == null) {
                     awaitCondition(
                             () -> ZLinkSerialExecutionQueueTestAccess.nextSequence(lane) > next);
                 } else {
-                    awaitCondition(
-                            () -> ZLinkSerialExecutionQueueTestAccess.hasSharedGateWork(lane));
+                    awaitCondition(() -> ZLinkSpotRuntimeTestAccess.hasPendingBoundary(retire));
                 }
                 start.complete(null);
                 var closed = await(closing);
