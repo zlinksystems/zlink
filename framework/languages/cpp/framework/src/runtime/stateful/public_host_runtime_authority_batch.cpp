@@ -1894,10 +1894,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     if (publication_result) {
                         const auto committed = co_await await_result (
                           self->_objects.commit_create_async (local.attempt));
-                        published = committed && committed.value () == stateful::stateful_error_t::none;
+                        published =
+                          committed && committed.value () == stateful::stateful_error_t::none;
                         if (!published) {
-                            const auto recovery = co_await await_result (
-                              self->_objects.begin_reserved_object_async (
+                            const auto recovery =
+                              co_await await_result (self->_objects.begin_reserved_object_async (
                                 exact_ref, request.stable_type, *creation_payload_frame));
                             if (recovery) {
                                 const auto &reconciled = recovery.value ();
@@ -1908,7 +1909,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                     && reconciled.attempt != 0) {
                                     const auto retry = co_await await_result (
                                       self->_objects.commit_create_async (reconciled.attempt));
-                                    published = retry && retry.value () == stateful::stateful_error_t::none;
+                                    published =
+                                      retry && retry.value () == stateful::stateful_error_t::none;
                                     if (!published)
                                         (void) self->_objects.abort_create (reconciled.attempt);
                                 }

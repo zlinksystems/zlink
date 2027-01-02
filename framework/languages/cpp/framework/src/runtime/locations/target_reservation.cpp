@@ -956,7 +956,6 @@ static task_t<target_settle_result_t> settle_owned_creation (target_settle_conte
     }
 }
 
-
 task_t<target_settle_result_t> settle_target_creation (target_settle_context_t context)
 {
     return settle_owned_creation (std::move (context), [] (const authority_snapshot_t &snapshot,
