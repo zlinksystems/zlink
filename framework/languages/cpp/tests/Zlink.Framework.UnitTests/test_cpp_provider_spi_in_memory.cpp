@@ -68,6 +68,17 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (LocationUnknownCommitContract);
 // #28 relocation.*: this adapter covers the Location Store SPI only.
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (RelocationSpiContract);
 
+TEST (InMemoryLocationStoreSpec, RegistersThroughPublicFrameworkOptions)
+{
+    service_collection_t services;
+    handler_registry_t handlers;
+    serializer_registry_t serializers;
+    zlink_builder_t builder;
+    zlink_framework_options_t options (services, handlers, serializers, builder);
+    EXPECT_EQ (&options.add_location_store (std::make_shared<in_memory_location_store_t> ()),
+               &options);
+}
+
 TEST (InMemoryLocationStoreSpec, PublicConstructorSeedsOnlyCounterKeys)
 {
     in_memory_location_store_t store;
@@ -112,13 +123,12 @@ TEST (InMemoryLocationStoreSpec, StoreNowFollowsMonotonicElapsedTimeAcrossSystem
 {
     auto wall = std::chrono::system_clock::time_point{std::chrono::milliseconds{1'700'000'000'000}};
     auto steady = std::chrono::steady_clock::time_point{std::chrono::seconds{1}};
-    auto store = detail::in_memory_location_store_access_t::create (
-      [&] { return wall; }, [&] { return steady; }, true);
+    auto store = detail::in_memory_location_store_access_t::create ([&] { return wall; },
+                                                                    [&] { return steady; }, true);
     const store_key_t key{"spec.clock/key"};
 
     const auto write_res =
-      store
-        ->write ({{}, {store_put_t{key, to_bytes ("payload"), std::chrono::seconds{10}}}})
+      store->write ({{}, {store_put_t{key, to_bytes ("payload"), std::chrono::seconds{10}}}})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (write_res));
@@ -181,8 +191,8 @@ TEST (InMemoryLocationStoreSpec,
     const auto wall =
       std::chrono::system_clock::time_point{std::chrono::milliseconds{1'700'000'000'000}};
     auto steady = std::chrono::steady_clock::time_point{};
-    auto store = detail::in_memory_location_store_access_t::create (
-      [wall] { return wall; }, [&] { return steady; }, true);
+    auto store = detail::in_memory_location_store_access_t::create ([wall] { return wall; },
+                                                                    [&] { return steady; }, true);
     const store_key_t renewed{"spec.expiry/renewed"};
     const store_key_t unread{"spec.expiry/unread"};
     const store_key_t probe{"spec.expiry/probe"};
@@ -190,8 +200,7 @@ TEST (InMemoryLocationStoreSpec,
     for (int i = 0; i < 100; ++i) {
         steady += std::chrono::milliseconds{100};
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-          store
-            ->write ({{}, {store_put_t{renewed, to_bytes ("lease"), std::chrono::seconds{5}}}})
+          store->write ({{}, {store_put_t{renewed, to_bytes ("lease"), std::chrono::seconds{5}}}})
             .result ()
             .value ()));
     }
@@ -201,19 +210,16 @@ TEST (InMemoryLocationStoreSpec,
       store->write ({{}, {store_delete_t{renewed}}}).result ().value ()));
     EXPECT_EQ (detail::in_memory_location_store_access_t::expiry_index_count (*store), 0u);
 
-    const auto baseline_entries =
-      detail::in_memory_location_store_access_t::entry_count (*store);
+    const auto baseline_entries = detail::in_memory_location_store_access_t::entry_count (*store);
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      store
-        ->write ({{}, {store_put_t{unread, to_bytes ("temp"), std::chrono::seconds{2}}}})
+      store->write ({{}, {store_put_t{unread, to_bytes ("temp"), std::chrono::seconds{2}}}})
         .result ()
         .value ()));
     EXPECT_EQ (detail::in_memory_location_store_access_t::entry_count (*store),
                baseline_entries + 1u);
 
     steady += std::chrono::seconds{3};
-    EXPECT_TRUE (
-      std::holds_alternative<store_missing_t> (store->read (probe).result ().value ()));
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (store->read (probe).result ().value ()));
     EXPECT_EQ (detail::in_memory_location_store_access_t::entry_count (*store), baseline_entries);
     EXPECT_EQ (detail::in_memory_location_store_access_t::expiry_index_count (*store), 0u);
 }
@@ -223,8 +229,8 @@ TEST (InMemoryLocationStoreSpec, ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvi
     const auto wall =
       std::chrono::system_clock::time_point{std::chrono::milliseconds{1'700'000'000'000}};
     auto steady = std::chrono::steady_clock::time_point{};
-    auto store = detail::in_memory_location_store_access_t::create (
-      [wall] { return wall; }, [&] { return steady; }, true);
+    auto store = detail::in_memory_location_store_access_t::create ([wall] { return wall; },
+                                                                    [&] { return steady; }, true);
     const std::string prefix = "spec.scan/";
 
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
@@ -246,17 +252,23 @@ TEST (InMemoryLocationStoreSpec, ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvi
     ASSERT_TRUE (first_cursor.has_value ());
     EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 1u);
 
+    // Opening more scans must not evict the oldest cursor before its first minute.
+    for (int i = 0; i < 128; ++i) {
+        const auto another = store->scan ({prefix, std::nullopt, 1u}).result ().value ();
+        ASSERT_TRUE (std::get<store_scan_page_t> (another).next_cursor.has_value ());
+    }
+
     steady += std::chrono::minutes{1};
     const auto second_page = store->scan ({prefix, first_cursor, 1u}).result ().value ();
     ASSERT_TRUE (std::holds_alternative<store_scan_page_t> (second_page));
     EXPECT_FALSE (std::get<store_scan_page_t> (second_page).next_cursor.has_value ());
-    EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 0u);
+    EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 128u);
 
     const auto abandoned = store->scan ({prefix, std::nullopt, 1u}).result ().value ();
     ASSERT_TRUE (std::holds_alternative<store_scan_page_t> (abandoned));
     const auto abandoned_cursor = std::get<store_scan_page_t> (abandoned).next_cursor;
     ASSERT_TRUE (abandoned_cursor.has_value ());
-    EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 1u);
+    EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 129u);
 
     steady += std::chrono::minutes{1} + std::chrono::milliseconds{1};
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (
@@ -274,10 +286,11 @@ TEST (InMemoryLocationStoreSpec, FailedWriteWithOverflowingRetentionDoesNotParti
 
     EXPECT_THROW (
       (void) store
-        .write ({{},
-                 {store_put_t{first_key, to_bytes ("first"), std::nullopt},
-                  store_put_t{second_key, to_bytes ("second"),
-                              std::chrono::milliseconds{std::numeric_limits<std::int64_t>::max ()}}}})
+        .write (
+          {{},
+           {store_put_t{first_key, to_bytes ("first"), std::nullopt},
+            store_put_t{second_key, to_bytes ("second"),
+                        std::chrono::milliseconds{std::numeric_limits<std::int64_t>::max ()}}}})
         .result ()
         .value (),
       std::overflow_error);
@@ -325,7 +338,8 @@ TEST (InMemoryLocationStoreSpec, NewInstanceAtLaterWallClockIssuesHigherOwnerLea
 {
     auto first_store = detail::in_memory_location_store_access_t::create (
       [] {
-          return std::chrono::system_clock::time_point{std::chrono::milliseconds{1'700'000'000'000}};
+          return std::chrono::system_clock::time_point{
+            std::chrono::milliseconds{1'700'000'000'000}};
       },
       [] { return std::chrono::steady_clock::time_point{}; }, true);
     runtime::provider_location_repository_t first_repo (*first_store);

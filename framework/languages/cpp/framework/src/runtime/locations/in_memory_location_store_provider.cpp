@@ -8,6 +8,8 @@
 #include "runtime/locations/location_store_write.hpp"
 #include "service_wire_validator.generated.hpp"
 
+#include <openssl/rand.h>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -21,7 +23,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -54,15 +55,9 @@ struct utf8_byte_less_t
 std::string random_hex_16 ()
 {
     static constexpr char hex[] = "0123456789abcdef";
-    std::random_device rd;
-    std::array<std::uint8_t, 16> bytes{};
-    for (std::size_t i = 0; i < bytes.size (); i += 4) {
-        const auto word = rd ();
-        bytes[i] = static_cast<std::uint8_t> (word & 0xffu);
-        bytes[i + 1] = static_cast<std::uint8_t> ((word >> 8) & 0xffu);
-        bytes[i + 2] = static_cast<std::uint8_t> ((word >> 16) & 0xffu);
-        bytes[i + 3] = static_cast<std::uint8_t> ((word >> 24) & 0xffu);
-    }
+    std::array<unsigned char, 16> bytes{};
+    if (RAND_bytes (bytes.data (), static_cast<int> (bytes.size ())) != 1)
+        throw std::runtime_error ("location store random identifier generation failed");
     std::string out;
     out.reserve (32);
     for (const auto b : bytes) {
@@ -91,10 +86,16 @@ void validate_prefix (const std::string &prefix)
     if (prefix.size () > runtime::location_store_limits::key_bytes)
         throw std::invalid_argument ("location scan prefix must contain at most 1024 bytes");
 }
-
-std::size_t encoded_scan_item_size (const store_scan_item_t &item) noexcept
+// A retained scan pins immutable versions. Only the outgoing page owns byte copies.
+struct snapshot_item_t
 {
-    return item.key.value.size () + item.value.version.value.size () + item.value.bytes.size ();
+    store_key_t key;
+    std::shared_ptr<const store_value_t> value;
+};
+
+std::size_t encoded_scan_item_size (const snapshot_item_t &item) noexcept
+{
+    return item.key.value.size () + item.value->version.value.size () + item.value->bytes.size ();
 }
 
 bool parse_cursor (std::string_view raw, std::string &snapshot_id, std::size_t &offset) noexcept
@@ -106,9 +107,8 @@ bool parse_cursor (std::string_view raw, std::string &snapshot_id, std::size_t &
     if (encoded_offset.size () > 1 && encoded_offset[0] == '0')
         return false;
     std::uint64_t parsed = 0;
-    const auto [ptr, ec] =
-      std::from_chars (encoded_offset.data (), encoded_offset.data () + encoded_offset.size (),
-                       parsed);
+    const auto [ptr, ec] = std::from_chars (
+      encoded_offset.data (), encoded_offset.data () + encoded_offset.size (), parsed);
     if (ec != std::errc{} || ptr != encoded_offset.data () + encoded_offset.size ()
         || parsed > std::numeric_limits<std::size_t>::max ())
         return false;
@@ -144,32 +144,29 @@ struct in_memory_location_store_t::impl_t
     {
         std::string id;
         std::string prefix;
-        std::vector<store_scan_item_t> items;
+
+        std::vector<snapshot_item_t> items;
         std::chrono::system_clock::time_point store_now{};
         std::chrono::system_clock::time_point expires_at{};
     };
 
-    impl_t (wall_clock_t wall_clock, monotonic_clock_t monotonic_clock, bool seed_initial_counters) :
+    impl_t (wall_clock_t wall_clock,
+            monotonic_clock_t monotonic_clock,
+            bool seed_initial_counters) :
         _origin_wall (wall_clock ()),
         _origin_steady (monotonic_clock ()),
         _monotonic_clock (std::move (monotonic_clock)),
         _version_prefix (random_hex_16 ())
     {
         if (seed_initial_counters) {
-            const auto origin_ms =
-              std::chrono::duration_cast<std::chrono::milliseconds> (
-                _origin_wall.time_since_epoch ())
-                .count ();
+            const auto origin_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                     _origin_wall.time_since_epoch ())
+                                     .count ();
             const auto initial_value = std::max<std::int64_t> (1, origin_ms);
             const auto initial_bytes = to_utf8_bytes (std::to_string (initial_value));
-            _values.emplace (
-              std::string (generation_floor_key),
-              store_value_t{initial_bytes, store_version_t{next_version ()}, std::nullopt,
-                            _origin_wall});
-            _values.emplace (
-              std::string (owner_counter_key),
-              store_value_t{initial_bytes, store_version_t{next_version ()}, std::nullopt,
-                            _origin_wall});
+            for (const auto key : {generation_floor_key, owner_counter_key})
+                put_entry (std::string (key), initial_bytes, store_version_t{next_version ()},
+                           std::nullopt, _origin_wall);
         }
     }
 
@@ -208,12 +205,13 @@ struct in_memory_location_store_t::impl_t
                     std::chrono::system_clock::time_point current)
     {
         if (const auto existing = _values.find (key);
-            existing != _values.end () && existing->second.expires_at) {
-            _expiry_index.erase ({*existing->second.expires_at, key});
+            existing != _values.end () && existing->second->expires_at) {
+            _expiry_index.erase ({*existing->second->expires_at, key});
         }
         if (expires_at)
             _expiry_index.emplace (*expires_at, key);
-        _values[key] = store_value_t{std::move (bytes), std::move (version), expires_at, current};
+        _values[key] = std::make_shared<const store_value_t> (
+          std::move (bytes), std::move (version), expires_at, current);
     }
 
     void delete_entry (const std::string &key)
@@ -221,13 +219,29 @@ struct in_memory_location_store_t::impl_t
         const auto existing = _values.find (key);
         if (existing == _values.end ())
             return;
-        if (existing->second.expires_at)
-            _expiry_index.erase ({*existing->second.expires_at, key});
+        if (existing->second->expires_at)
+            _expiry_index.erase ({*existing->second->expires_at, key});
         _values.erase (existing);
     }
+    static store_scan_page_t make_page (const std::vector<snapshot_item_t> &items,
+                                        std::size_t offset,
+                                        std::size_t end,
+                                        std::chrono::system_clock::time_point store_now)
+    {
+        store_scan_page_t page;
+        page.store_now = store_now;
+        page.items.reserve (end - offset);
+        for (auto i = offset; i < end; ++i) {
+            auto value = *items[i].value;
+            value.store_now = store_now;
+            page.items.push_back ({items[i].key, std::move (value)});
+        }
+        return page;
+    }
+
 
     static std::size_t
-    slice_end (const std::vector<store_scan_item_t> &items, std::size_t offset, std::size_t limit)
+    slice_end (const std::vector<snapshot_item_t> &items, std::size_t offset, std::size_t limit)
     {
         auto end = offset;
         std::size_t encoded_size = 0;
@@ -247,7 +261,7 @@ struct in_memory_location_store_t::impl_t
     wall_clock_t _store_now_override;
     std::string _version_prefix;
     runtime::state_lane_t _lane;
-    std::map<std::string, store_value_t, utf8_byte_less_t> _values;
+    std::map<std::string, std::shared_ptr<const store_value_t>, utf8_byte_less_t> _values;
     std::set<std::pair<std::chrono::system_clock::time_point, std::string>> _expiry_index;
     std::list<scan_snapshot_t> _snapshot_list;
     std::unordered_map<std::string, std::list<scan_snapshot_t>::iterator> _snapshots;
@@ -255,9 +269,8 @@ struct in_memory_location_store_t::impl_t
 };
 
 in_memory_location_store_t::in_memory_location_store_t () :
-    _impl (std::make_unique<impl_t> (std::chrono::system_clock::now,
-                                     std::chrono::steady_clock::now,
-                                     true))
+    _impl (std::make_unique<impl_t> (
+      std::chrono::system_clock::now, std::chrono::steady_clock::now, true))
 {
 }
 
@@ -278,7 +291,7 @@ task_t<store_read_result_t> in_memory_location_store_t::read (store_key_t key)
         const auto found = impl->_values.find (key.value);
         if (found == impl->_values.end ())
             return store_read_result_t{store_missing_t{current}};
-        auto copy = found->second;
+        auto copy = *found->second;
         copy.store_now = current;
         return store_read_result_t{store_found_t{std::move (copy)}};
     });
@@ -294,7 +307,7 @@ task_t<store_write_result_t> in_memory_location_store_t::write (store_write_requ
 
         const auto live_value = [&] (const store_key_t &key) -> const store_value_t * {
             const auto found = impl->_values.find (key.value);
-            return found == impl->_values.end () ? nullptr : &found->second;
+            return found == impl->_values.end () ? nullptr : found->second.get ();
         };
         const auto counter = [&] (const store_key_t &key) -> std::optional<std::int64_t> {
             const auto *value = live_value (key);
@@ -393,14 +406,9 @@ task_t<store_scan_result_t> in_memory_location_store_t::scan (store_scan_request
             const auto it = found->second;
             const auto &items = it->items;
             const auto end = impl_t::slice_end (items, offset, request.limit);
-            store_scan_page_t page;
-            page.store_now = it->store_now;
-            page.items.insert (page.items.end (),
-                               items.begin () + static_cast<std::ptrdiff_t> (offset),
-                               items.begin () + static_cast<std::ptrdiff_t> (end));
+            auto page = impl_t::make_page (items, offset, end, it->store_now);
             if (end < items.size ()) {
-                page.next_cursor =
-                  store_scan_cursor_t{it->id + ":" + std::to_string (end)};
+                page.next_cursor = store_scan_cursor_t{it->id + ":" + std::to_string (end)};
             } else {
                 impl->_snapshots.erase (found);
                 impl->_snapshot_list.erase (it);
@@ -408,20 +416,14 @@ task_t<store_scan_result_t> in_memory_location_store_t::scan (store_scan_request
             return store_scan_result_t{std::move (page)};
         }
 
-        std::vector<store_scan_item_t> items;
-        for (const auto &[key, value] : impl->_values) {
-            if (key.starts_with (request.prefix)) {
-                auto copy = value;
-                copy.store_now = current;
-                items.push_back ({{key}, std::move (copy)});
-            }
-        }
+        std::vector<snapshot_item_t> items;
+        for (auto it = impl->_values.lower_bound (request.prefix);
+             it != impl->_values.end () && it->first.starts_with (request.prefix); ++it)
+            items.push_back ({{it->first}, it->second});
+
 
         const auto end = impl_t::slice_end (items, 0, request.limit);
-        store_scan_page_t page;
-        page.store_now = current;
-        page.items.insert (page.items.end (), items.begin (),
-                           items.begin () + static_cast<std::ptrdiff_t> (end));
+        auto page = impl_t::make_page (items, 0, end, current);
         if (end < items.size ()) {
             const auto id = random_hex_16 ();
             page.next_cursor = store_scan_cursor_t{id + ":" + std::to_string (end)};
@@ -453,18 +455,15 @@ std::unique_ptr<in_memory_location_store_t> in_memory_location_store_access_t::c
     return create (std::chrono::system_clock::now, std::chrono::steady_clock::now, false);
 }
 
-runtime::state_lane_t &
-in_memory_location_store_access_t::lane (in_memory_location_store_t &store)
+runtime::state_lane_t &in_memory_location_store_access_t::lane (in_memory_location_store_t &store)
 {
     return store._impl->_lane;
 }
 
 void in_memory_location_store_access_t::set_clock_override (
-  in_memory_location_store_t &store,
-  std::function<std::chrono::system_clock::time_point ()> clock)
+  in_memory_location_store_t &store, std::function<std::chrono::system_clock::time_point ()> clock)
 {
-    store._impl->_lane.run_sync (
-      [&] { store._impl->_store_now_override = std::move (clock); });
+    store._impl->_lane.run_sync ([&] { store._impl->_store_now_override = std::move (clock); });
 }
 
 void in_memory_location_store_access_t::expire_owner_lease (in_memory_location_store_t &store,
@@ -473,11 +472,7 @@ void in_memory_location_store_access_t::expire_owner_lease (in_memory_location_s
     store._impl->_lane
       .run ([&] {
           const auto key = std::string ("owner-lease") + '\0' + owner;
-          auto &entry = store._impl->_values.at (key);
-          if (entry.expires_at)
-              store._impl->_expiry_index.erase ({*entry.expires_at, key});
-          entry.expires_at = std::chrono::system_clock::time_point{};
-          store._impl->_expiry_index.emplace (*entry.expires_at, key);
+          store._impl->delete_entry (key);
       })
       .get ();
 }
