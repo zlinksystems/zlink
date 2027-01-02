@@ -85,7 +85,8 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 - Placement, ownership and linking rules (one fact owned by one document, Korean/English pairs kept
   together) are owned by [`doc/AGENTS.md`](doc/AGENTS.md).
 - Specs (`core/doc/spec/**`, `bindings/doc/spec/**`, `framework/doc/**/spec/**`) and plan/policy
-  documents are edited by the supervisor only; agent jobs report needed changes as BLOCKERS (§9).
+  documents are edited by the orchestrator or assigned worker, never delegated to an executor;
+  executor jobs report needed changes as BLOCKERS (§9).
 
 ## 5. Test rules
 
@@ -137,7 +138,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 
 - `hotpath_gate` (callgrind instructions per message, ±5%) is registered only when valgrind
   is found and the build is not a sanitizer build. When it is not registered, the report says "gate not run" and it does not count as green. Only
-  a supervisor updates `core/tests/perf/hotpath_reference.json` (`--update-reference`), and an
+  a worker updates `core/tests/perf/hotpath_reference.json` (`--update-reference`), and an
   intended cost increase is recorded in the decision log with its reason.
 - The release comparison of §7 runs during release preparation (the per-change obligation is
   `hotpath_gate` alone — [`10-hot-path.en.md` §5](core/doc/spec/core/systems/10-hot-path.en.md)).

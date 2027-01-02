@@ -570,7 +570,7 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 10. aggregate 평균이 미달한 대상은 먼저 자체 hot-path 개선 pass를 수행한다. 후보는
     public interface, ownership, error contract와 측정 의미를 유지해야 하며, 후보 after를
     한 번 측정해 자체 pass의 효과를 기록한다.
-11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Opus 리뷰 sub-agent(감독자 가이드 1.2)에
+11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Opus 리뷰 실행기(워커 작업 원칙)에
     read-only review를 요청하고, 리뷰에서 선택한 계약 보존 후보로 두 번째 개선 pass를 수행해
     after를 한 번 측정한다. 리뷰가 안전한 후보를 제시하지 않으면 그 no-go 판단을 두 번째
     pass의 결과로 기록한다.
@@ -619,7 +619,7 @@ pattern 완료는 수치를 한 번 얻었다는 뜻이 아니다. 다음 조건
 - 상세 표에 C report, binding report, 반복값, 비율과 판정 근거를 기록했다.
 - POSDDD 위험 신호를 변경 전후로 다시 확인했고 새 복잡성을 만들지 않았다.
 
-목표에 미달하면 자체 개선 pass와 Opus 리뷰 sub-agent(감독자 가이드 1.2) 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
+목표에 미달하면 자체 개선 pass와 Opus 리뷰 실행기(워커 작업 원칙) 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
 pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난 뒤에도 공개 contract를
 유지한 효과 있는 후보가 없으면 `보류`로 확정한다. 변동값과 안정성을 이유로 같은 셀을
 반복하지 않는다. public contract 변경이 필요하면 우회 구현으로 통과시키지 않고 `보류`로
@@ -628,7 +628,7 @@ pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난
 ### 7.6 개선 코드 커밋과 푸시
 
 public/runtime 경계, ownership, callback 수명, allocator, queue 또는 thread model을
-바꾸는 구조 변경은 구현·측정 전에 Opus 리뷰 sub-agent(감독자 가이드 1.2)에 read-only review를 요청한다. 리뷰에는
+바꾸는 구조 변경은 구현·측정 전에 Opus 리뷰 실행기(워커 작업 원칙)에 read-only review를 요청한다. 리뷰에는
 변경 범위, 계약과 수명 영향, 예상 비용, A/B 측정 방법을 함께 전달한다. 리뷰 결과와
 before/after 측정으로 이득이 분리되지 않거나 cleanup·thread 이동·예외 경로 위험이 남으면
 후보를 채택하지 않고 제거한다. C harness parity 수정과 binding source 개선은 별도 후보로

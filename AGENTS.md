@@ -3,7 +3,7 @@
 이 파일은 저장소 전체에 적용하는 최소 공통 규칙이다. 특정 디렉터리의 상세 규칙은 그
 디렉터리의 `AGENTS.md`가 소유한다. `CLAUDE.md`는 이 파일을 단일 진입점으로 참조한다.
 사람용 절차와 위치(빌드, gate, 성능 판정, 릴리스, 판정 기록)는 [`CONTRIBUTING.ko.md`](./CONTRIBUTING.ko.md)가 소유한다.
-내부 운영 절차(sub-agent 운영, 감독자 리뷰, 보드·worktree 위치)는 비공개 저장소 zlinksystems/docs의
+내부 운영 절차(실행기 운영, 워커 리뷰, 보드·worktree 위치)는 비공개 저장소 zlinksystems/docs의
 `zlink/AGENTS.md`가 소유한다. 세션을 시작할 때 `bash scripts/dev/internal-docs.sh`를 실행하고 출력된 파일을 읽는다.
 이 스크립트는 어느 머신·worktree에서든 기본 사본 옆 `zlink-docs`에 저장소를 받거나 최신화하고, Claude sub-agent 정의를
 `~/.claude/agents/`로 복사한다. 받을 권한이 없으면 공개 규칙만 따른다.
@@ -80,7 +80,7 @@
   먼저 **결정 소유 표**를 만든다: 실패에 관여한 결정마다 스펙의 소유 조항, 지금 그 결정을 내리는 곳 전부
   (네 언어 `file:line`), 하나로 모을 소유자. 증상에 가장 가까운 코드에 조건을 더하는 수정은 이 표 없이
   제안하지 않는다. 그다음 원인 `file:line`, 소유 계층과 spec 조항, 교차언어 대조, 변경 분류(A 계약 적응 /
-  B 기존 결함 / C 우회 / D spec gap)를 보고한다. 감독이 A 또는 B로 승인한 뒤에만 2단계 구현을 시작한다.
+  B 기존 결함 / C 우회 / D spec gap)를 보고한다. 워커가 A 또는 B로 승인한 뒤에만 2단계 구현을 시작한다.
 - POSDDD 원칙 문서
   [`doc/principal/dev/posddd.ko.md`](./doc/principal/dev/posddd.ko.md)와
   [`doc/principal/dev/zlink-system-design-principles.ko.md`](./doc/principal/dev/zlink-system-design-principles.ko.md)는
@@ -118,10 +118,10 @@
   먼저 확인한다. 세부 절차는 `scripts/local-package/README.ko.md`를 따른다.
 - 완료 보고에는 결과, 변경 파일, 실행한 test와 남은 실패만 적는다. 진행 이력을 반복하지 않는다.
 - Runtime 변경의 완료 보고에는 소유 계층·spec 조항·교차언어 대조 결과·변경 분류(A/B/C/D)를 한 줄씩
-  함께 적는다. 이 네 줄이 없거나 분류가 C/D인 변경은 감독이 커밋하지 않는다.
+  함께 적는다. 이 네 줄이 없거나 분류가 C/D인 변경은 워커가 커밋하지 않는다.
 - **글의 문체는 [`documentation-principles.ko.md`](./doc/principal/documentation/documentation-principles.ko.md) 원칙 7을 따른다.**
   문서뿐 아니라 이슈·PR·커밋 본문, 코드 주석, 리뷰 코멘트, 완료 보고, 사용자에게 보내는 답변까지 적용 대상이며
-  (원칙 7.11), sub-agent도 같다 — 브리프에 이 링크를 넣는다. 비유·구어 표현의 판정과 바꿔 쓴 예는 원칙 7.7의 표가 소유한다.
+  (원칙 7.11), 실행기도 같다 — 브리프에 이 링크를 넣는다. 비유·구어 표현의 판정과 바꿔 쓴 예는 원칙 7.7의 표가 소유한다.
 
 ### 4.1 간헐 실패 디버깅 (message tracking·file log)
 
@@ -172,7 +172,7 @@ test 실패는 승인으로 보지 않는다. 승인 없이 필요한 변경을 
 
 ### 5.1 스펙 개정 절차
 
-- **스펙은 감독자만 고친다.** sub-agent(codex·Claude)에게 스펙 파일의 수정을 맡기지 않는다. sub-agent는
+- **스펙은 오케스트레이터나 맡은 워커가 고치고, 실행기에게 맡기지 않는다.** 실행기(codex·Claude)는
   스펙 gap을 `file:line`과 함께 BLOCKERS로 보고하고, 초안이 필요하면 스펙 밖 산출물(summary·inventory)에
   적는다.
 - **개정은 규칙이 줄어드는 방향으로만 한다.** 사실 하나에 소유 문서 하나, 결정 하나에 규칙 하나. 언어별
