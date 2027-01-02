@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -31,6 +32,9 @@ public final class ZLinkJsonBufferRecyclingTest {
     @Test
     void shortLivedWorkersReuseJsonScratchBuffers() throws Exception {
         ChildJvm.runInAllocationJvm(getClass());
+        // Also verify with a shifted starting virtual-thread ID (e.g. 33+) so every stripe is
+        // warmed deterministically regardless of how many threads the JVM started beforehand.
+        ChildJvm.runInAllocationJvm(getClass(), "10");
     }
 
     @Test
@@ -105,7 +109,9 @@ public final class ZLinkJsonBufferRecyclingTest {
         assertEquals(1024, json.length);
         ByteBuffer input = ByteBuffer.allocateDirect(json.length).put(json).flip();
         Runnable roundTrip = () -> roundTrip(serializer, input, value);
-        for (int i = 0; i < 100; i++) onWorker(roundTrip);
+        int initialThreadIdShift = args.length > 0 ? Integer.parseInt(args[0]) : 0;
+        for (int i = 0; i < initialThreadIdShift; i++) onWorker(() -> {});
+        warmAllStripes(roundTrip);
         Path file = Files.createTempFile("zlink-json-recycling-", ".jfr");
         try {
             Counts actual = record(file, () -> onWorkers(roundTrip));
@@ -146,6 +152,20 @@ public final class ZLinkJsonBufferRecyclingTest {
         assertEquals(
                 value, serializer.deserializeBorrowed(input.asReadOnlyBuffer(), Payload.class));
         observed = serializer.serialize(value);
+    }
+
+    private static void warmAllStripes(Runnable roundTrip) {
+        int stripeCount = ZLinkJsonMessageSerializer.recyclerPoolStripeCount();
+        var warmedStripes = new BitSet(stripeCount);
+        while (warmedStripes.cardinality() < stripeCount) {
+            onWorker(
+                    () -> {
+                        warmedStripes.set(
+                                ZLinkJsonMessageSerializer.recyclerPoolStripeIndex(
+                                        Thread.currentThread().threadId()));
+                        roundTrip.run();
+                    });
+        }
     }
 
     private static void onWorkers(Runnable work) {

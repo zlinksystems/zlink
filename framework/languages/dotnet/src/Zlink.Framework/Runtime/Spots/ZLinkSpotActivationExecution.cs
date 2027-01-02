@@ -1944,7 +1944,13 @@ internal abstract partial class ZLinkSpotActivation
         return false;
     }
 
-    private TimeSpan? CaptureRequestDeadline(ZLinkBackendRouteReceived received)
+    private TimeSpan? CaptureRequestDeadline(ZLinkBackendRouteReceived received) =>
+        CaptureRequestDeadline(received, RuntimeTimeProvider);
+
+    internal static TimeSpan? CaptureRequestDeadline(
+        ZLinkBackendRouteReceived received,
+        TimeProvider clock
+    )
     {
         try
         {
@@ -1953,10 +1959,11 @@ internal abstract partial class ZLinkSpotActivation
                 : ZLinkEnvelopeCodec.DecodeHeader(received.Parts, validateFlow: false);
             if (!ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var due))
                 return null;
-            var clock = RuntimeTimeProvider;
             if (due <= received.ReceivedAt)
                 return null;
-            return clock.GetElapsedTime(0) + (due - clock.GetUtcNow());
+            // Mesh operation deadlines use system UTC. Only the remaining budget
+            // crosses into the execution clock, which can advance independently.
+            return clock.GetElapsedTime(0) + (due - DateTimeOffset.UtcNow);
         }
         catch (ZLinkEnvelopeProtocolException)
         {
