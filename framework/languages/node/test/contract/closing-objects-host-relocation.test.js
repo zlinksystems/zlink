@@ -1836,3 +1836,80 @@ for (const [kind, mode] of [
     });
   }
 }
+
+for (const kind of ['Spot', 'Actor']) {
+  for (const [committed, phase] of [
+    [0, 'during sibling drain'],
+    [1, 'during sibling drain'],
+    [0, 'during publication']
+  ]) {
+    test(`${kind} discarded on the finished mesh ${phase} (${committed} commits)`, async (t) => {
+      const meshB = 'mesh-later';
+      const node = (routingId) => ({
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId }
+      });
+      const { host } = await createFakeRelocationHost({
+        spotNodes: { [MESH]: node(SOURCE_RID), [meshB]: node('source-b') },
+        nodeRid: SOURCE_RID,
+        pollingIntervalMs: 50
+      });
+      t.after(() => host.stop());
+      const finished = deferred();
+      const publishing = deferred();
+      const finishPublication = deferred();
+      const pending = deferred();
+      const resume = deferred();
+      const discarded = new Set();
+      host.setSpotManager({
+        formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} },
+        relocationActivations: () => [],
+        hasRelocationDiscard: (mesh) => kind === 'Spot' && discarded.has(mesh ?? MESH)
+      });
+      host.setActorManager({
+        snapshotStates: () => [],
+        snapshotDiscardedDuringRelocation: (mesh) =>
+          kind === 'Actor' && discarded.has(mesh ?? MESH)
+            ? [{ meshName: MESH, actorId: 'lost' }]
+            : []
+      });
+      host.serviceRelocation.hasDisabledRelocationObject = () => false;
+      host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+      host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+      host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+      host.serviceRelocation.relocateMesh = async (mesh) => {
+        if (mesh === MESH) {
+          finished.resolve();
+          return { targetCommittedCount: committed };
+        }
+        assert.equal(mesh, meshB);
+        pending.resolve();
+        await resume.promise;
+        return { targetCommittedCount: 0 };
+      };
+      host.publishHostRelocated = async () => {
+        publishing.resolve();
+        if (phase === 'during publication') await finishPublication.promise;
+      };
+      const relocation = host.relocate({
+        mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+        deadlineMs: 5000
+      });
+      await Promise.all([finished.promise, pending.promise]);
+      if (phase === 'during publication') {
+        resume.resolve();
+        await publishing.promise;
+      }
+      discarded.add(MESH);
+      resume.resolve();
+      finishPublication.resolve();
+      const result = await relocation;
+      assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+      assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+      assert.equal(
+        host.runtimeState,
+        committed ? ZLinkFrameworkRuntimeState.Error : ZLinkFrameworkRuntimeState.Serving
+      );
+    });
+  }
+}
