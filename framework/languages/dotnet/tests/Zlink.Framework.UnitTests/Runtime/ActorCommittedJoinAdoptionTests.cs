@@ -24,6 +24,7 @@ public sealed class ActorCommittedJoinAdoptionTests
     private const string MeshName = "join-pub-recovery";
     private const string ActorType = "recovery-player";
     private const string SpotType = "recovery-room";
+    private const string SourceSpotType = "recovery-room-source";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     private static ZLinkStoreKey ActorMetaKey(string actorId) =>
@@ -1534,15 +1535,17 @@ public sealed class ActorCommittedJoinAdoptionTests
             "source",
             shared,
             state,
-            hostsRoom: true
+            hostsRoom: true,
+            roomSpotType: SourceSpotType
         );
-        _ = Assert.IsType<ZLinkActorCreateResult.Created>(
+        var createdActor = Assert.IsType<ZLinkActorCreateResult.Created>(
             await source
                 .Services.GetRequiredService<IZLinkActorManager>()
                 .Create(actorId, ActorType)
                 .InMesh(MeshName)
                 .Async()
         );
+        Assert.Equal(source.LocalNodeRid, createdActor.Actor.NodeRid);
 
         await using var target = await RecoveryHost.StartAsync(
             "target",
@@ -1553,16 +1556,18 @@ public sealed class ActorCommittedJoinAdoptionTests
         var targetApi = target.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         await WaitForPeersAsync(source, target);
 
-        _ = await target
+        var room1 = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate(room1Id, SpotType)
             .InMesh(MeshName)
             .Async();
-        _ = await source
+        Assert.Equal(target.LocalNodeRid, room1.Spot.NodeRid);
+        var room2 = await source
             .Services.GetRequiredService<IZLinkSpotManager>()
-            .GetOrCreate(room2Id, SpotType)
+            .GetOrCreate(room2Id, SourceSpotType)
             .InMesh(MeshName)
             .Async();
+        Assert.Equal(source.LocalNodeRid, room2.Spot.NodeRid);
 
         var scheduled1 = await source
             .Services.GetRequiredService<IZLinkActorClient>()
@@ -2324,7 +2329,8 @@ public sealed class ActorCommittedJoinAdoptionTests
             TimeProvider? timeProvider = null,
             TimeSpan? ownerLeaseRenewInterval = null,
             TimeSpan? ownerLeaseRenewTimeout = null,
-            TimeSpan? shutdownDeadline = null
+            TimeSpan? shutdownDeadline = null,
+            string roomSpotType = SpotType
         )
         {
             var services = new ServiceCollection();
@@ -2359,7 +2365,7 @@ public sealed class ActorCommittedJoinAdoptionTests
                     );
                 if (hostsRoom)
                     objects.AddSpotFactory<RecoveryRoom>(
-                        SpotType,
+                        roomSpotType,
                         f => f.PreserveStateWith<RecoveryRoomAdapter>()
                     );
             });
