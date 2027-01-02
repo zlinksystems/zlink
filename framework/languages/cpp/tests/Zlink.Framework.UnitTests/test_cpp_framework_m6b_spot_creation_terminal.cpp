@@ -286,10 +286,29 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
 }
 } // namespace
 
-bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
+bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only,
+                                                         std::string_view scenario)
 {
     using namespace zlink::framework;
-    auto store = std::make_shared<counting_location_repository_t> ();
+    struct creation_store_t final : counting_location_repository_t
+    {
+        std::function<void ()> before_write;
+        std::function<void ()> after_write;
+
+        task_t<object_complete_creation_result_t>
+        complete_creation_core (object_complete_creation_request_t request,
+                                std::stop_token stop) override
+        {
+            if (before_write)
+                before_write ();
+            auto result = co_await counting_location_repository_t::complete_creation_core (
+              std::move (request), stop);
+            if (after_write)
+                after_write ();
+            co_return result;
+        }
+    };
+    auto store = std::make_shared<creation_store_t> ();
     const auto claimed = store->claim_owner_lease ("target-owner", 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&claimed);
     assert (owner);
@@ -321,7 +340,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
               .status
             == location_write_status_t::stored);
 
-    if (!cleanup_only)
+    if (!cleanup_only && scenario.empty ())
         verify_spot_source_creation (target_location);
     const std::string spot_id = "remote-room";
     const std::vector<std::byte> creation_payload{std::byte{0x41}, std::byte{0x42}};
@@ -377,6 +396,132 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::promise<bool> late_spot_settlement;
     auto late_spot_settled = late_spot_settlement.get_future ();
     std::atomic_bool late_spot_staged{false};
+    if (!scenario.empty ()) {
+        task_completion_source_t<void> resume;
+        std::promise<void> entered;
+        auto started = entered.get_future ();
+        if (scenario == "store")
+            store->before_write = [] { throw std::invalid_argument ("creation write"); };
+        if (scenario == "commit")
+            store->after_write = [&] {
+                const auto object = target->objects ()
+                                      .find_async (stateful::object_kind_t::user_spot, spot_id)
+                                      .result ()
+                                      .value ();
+                assert (object);
+                const auto joined =
+                  target->objects ()
+                    .begin_reserved_object_async (*object, "room", raw_creation_payload)
+                    .result ()
+                    .value ();
+                assert (joined.status == stateful::create_status_t::joined);
+                const auto aborted = target->objects ().abort_create (joined.attempt);
+                assert (aborted == stateful::stateful_error_t::none);
+                assert (target->objects ().try_begin_maintenance_inventory ().result ().value ());
+            };
+        bool first = true;
+        target->configure_user_spot_operations (
+          store,
+          [&] (const auto &, const stateful::object_ref_t &, const std::string &,
+               const std::vector<std::byte> &, const std::string &)
+            -> zlink::framework::task_t<host::user_spot_materialize_result_t> {
+              if (std::exchange (first, false)) {
+                  entered.set_value ();
+                  co_await resume.task ();
+              }
+              co_return host::user_spot_materialize_result_t{true, std::nullopt};
+          });
+        target->start ();
+        const auto submit = [&] (const protocol::user_spot_create_header_t &header) {
+            auto completion = std::make_shared<std::promise<protocol::user_spot_create_reply_t>> ();
+            auto response = completion->get_future ();
+            const auto submitted =
+              target
+                ->create_user_spot_remote (target->status ().routing_id (), header,
+                                           raw_creation_payload, 5s,
+                                           [completion] (auto, auto reply, auto) {
+                                               if (reply)
+                                                   completion->set_value (reply.value ());
+                                               else
+                                                   completion->set_exception (reply.exception ());
+                                           })
+                .result ();
+            assert (submitted && submitted.value ());
+            return response;
+        };
+        const auto due = std::chrono::system_clock::now () + 5s;
+        const auto id = target->status ().routing_id ();
+        const auto generation = target->status ().lifecycle_generation ();
+        const protocol::user_spot_create_header_t command{
+          1,
+          {99, 2},
+          id.to_bytes (),
+          generation,
+          spot_id,
+          "room",
+          static_cast<std::uint64_t> (
+            std::chrono::duration_cast<std::chrono::milliseconds> (due.time_since_epoch ())
+              .count ()),
+          id.to_bytes (),
+          generation,
+          {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
+        auto done = submit (command);
+        const auto dispatch_creation = [&] {
+            return target->dispatch_ready ([] (const host::ready_record_t &,
+                                               const host::receive_record_t &,
+                                               std::vector<zlink::message_t>, auto) {});
+        };
+        auto dispatched = dispatch_creation ();
+        assert (started.wait_for (5s) == std::future_status::ready);
+        if (scenario == "drain") {
+            // force_close_all releases the session just before the infrastructure drain.
+            auto marker = std::make_shared<int> (0);
+            std::weak_ptr<int> session = marker;
+            target->sessions ().open ("drain-probe", [marker] {});
+            marker.reset ();
+            assert (!session.expired ());
+            auto closing = std::async (std::launch::async, [target] { target->close (); });
+            const auto limit = std::chrono::steady_clock::now () + 5s;
+            while (!session.expired () && std::chrono::steady_clock::now () < limit)
+                std::this_thread::yield ();
+            assert (session.expired ());
+            const auto early = closing.wait_for (100ms);
+            resume.complete (result_t<void>::success ());
+            closing.get ();
+            assert (early == std::future_status::timeout);
+            const auto ready =
+              store->read_authority (runtime::spot_authority_key (spot_id)).result ().value ();
+            const auto *active = std::get_if<authority_snapshot_t> (&ready);
+            assert (active && !active->pending_creation);
+        } else {
+            resume.complete (result_t<void>::success ());
+            assert (done.wait_for (5s) == std::future_status::ready);
+            const auto reply = done.get ();
+            assert (reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED);
+            if (scenario == "commit")
+                assert (reply.header.failure_code
+                        == protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
+            if (scenario == "commit")
+                target->objects ().end_maintenance_inventory ().result ().value ();
+            assert (std::holds_alternative<authority_missing_t> (
+              store->read_authority (runtime::spot_authority_key (spot_id)).result ().value ()));
+            assert (!target->objects ()
+                       .find_async (stateful::object_kind_t::user_spot, spot_id)
+                       .result ()
+                       .value ());
+            store->before_write = {};
+            store->after_write = {};
+            auto retry = command;
+            ++retry.correlation;
+            ++retry.operation.low;
+            auto second = submit (retry);
+            assert (dispatch_creation ().result ().value () == 1);
+            assert (second.wait_for (5s) == std::future_status::ready);
+            assert (second.get ().result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
+            target->close ();
+        }
+        return dispatched.result ().value () == 1;
+    }
     target->configure_user_spot_operations (
       store,
       [&] (const auto &, const stateful::object_ref_t &object, const std::string &stable_type,

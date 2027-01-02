@@ -122,6 +122,11 @@ int main (int argc, char **argv)
         verify_session_relocation_gateway_commit_is_atomic ();
         return 0;
     }
+    if (argc == 3 && std::string_view (argv[1]) == "--spot-settlement")
+        return verify_remote_user_spot_create_close_terminal_once (true, argv[2]) ? 0 : 1;
+    for (const auto scenario : {"store", "commit", "drain"})
+        if (argc == 1 && !verify_remote_user_spot_create_close_terminal_once (true, scenario))
+            return 1;
     if (argc == 2 && std::string_view (argv[1]) == "--preparation-cleanup-terminal") {
         return verify_remote_user_spot_create_close_terminal_once (true) ? 0 : 1;
     }

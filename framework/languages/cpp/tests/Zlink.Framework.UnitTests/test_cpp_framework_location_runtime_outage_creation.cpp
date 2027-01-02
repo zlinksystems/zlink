@@ -716,7 +716,9 @@ TEST_F (LocalPlacementOwner, LocationSectionSeven)
       std::launch::async, [this] { return create (caller (), object_t::user_spot, wait_budget); });
     const auto entered = delay->entered.task ().result_for (wait_budget);
     EXPECT_TRUE (entered && *entered);
-    owner.app.request_stop ();
+    // Host close drains an accepted User Spot creation up to its shutdown deadline (§14, §5.1).
+    // Use a shutdown deadline shorter than wait_budget so the target disconnects before it.
+    (void) owner.app.shutdown (std::chrono::milliseconds (500));
     owner.thread.join ();
     EXPECT_FALSE (target->pin_creation_node ());
     delay->release ();
@@ -734,6 +736,69 @@ TEST_F (LocalPlacementOwner, LocationSectionSeven)
       native->objects (), rt::stateful::object_kind_t::user_spot, created_room, wait_budget));
     EXPECT_FALSE (
       native->objects ().find (rt::stateful::object_kind_t::user_spot, created_room, std::nullopt));
+}
+
+TEST_F (LocalPlacementOwner, ForcedShutdownDoesNotWaitUnboundedlyForHeldCreation)
+{
+    room_only = true;
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+    const auto target = host->nodes ().front ();
+    const auto native = target->native_node ().shared_from_this ();
+
+    // Create a separate spot whose closing callback holds shutdown past its deadline so
+    // forced teardown runs before MeshNode host stop.
+    const auto existing = caller ()
+                            .get_required<fw::spot_manager_t> ()
+                            .get_or_create (fw::spot_id_t ("closing-room"), room_type)
+                            .timeout (wait_budget)
+                            .async ()
+                            .result ();
+    ASSERT_TRUE (existing) << (existing.error () ? existing.error ()->what () : "");
+
+    const auto terminals_before = store->terminals.load ();
+    const auto key = key_of (object_t::user_spot);
+    hold_materializer (*native, fw::framework_error_kind_t::shutting_down);
+    store->watch (key, false);
+    struct release_t
+    {
+        std::shared_ptr<creation_gate_t> delay;
+        ~release_t () { delay->release (); }
+    } release_delay{delay};
+    auto pending = std::async (std::launch::async, [this] {
+        return create (caller (), object_t::user_spot, creation_timeout);
+    });
+    const auto entered = delay->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+
+    gate->hold_close = true;
+    const auto shutdown_budget = std::chrono::milliseconds (200);
+    const auto past_deadline = std::chrono::steady_clock::now () + shutdown_budget + 100ms;
+    auto shutdown_task = owner.app.shutdown (shutdown_budget);
+    const auto closing = gate->closing.task ().result_for (wait_budget);
+    ASSERT_TRUE (closing && *closing);
+    std::this_thread::sleep_until (past_deadline);
+    gate->release ();
+
+    const auto stopped = shutdown_task.result_for (wait_budget);
+    ASSERT_TRUE (stopped && *stopped)
+      << "forced shutdown must not wait unboundedly for a held creation";
+    EXPECT_EQ (fw::termination_outcome_t::force_stopped, stopped->value ().outcome);
+    owner.thread.join ();
+    EXPECT_FALSE (target->pin_creation_node ());
+
+    delay->release ();
+    const auto finished = observed->task ().result_for (wait_budget);
+    EXPECT_TRUE (finished && *finished);
+
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    const auto outcome = pending.get ();
+    EXPECT_FALSE (outcome.succeeded);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, outcome.error) << outcome.message;
+    EXPECT_EQ (terminals_before, store->terminals.load ());
+    EXPECT_TRUE (rt::stateful::stateful_object_runtime_test_access_t::wait_until_object_removed (
+      native->objects (), rt::stateful::object_kind_t::user_spot, created_room, wait_budget));
 }
 
 TEST_F (LocalPlacementOwner, LocationSectionFivePointOne)
