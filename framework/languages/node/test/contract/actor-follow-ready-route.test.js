@@ -1,5 +1,8 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
-const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
+const {
+  actorAuthorityPayload,
+  userSpotAuthorityPayload
+} = require('./helpers/location-aggregate-fixture');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -102,6 +105,10 @@ for (const operation of ['join', 'user_spot']) {
       owner: { ownerId: source.ownerId, leaseGeneration: source.ownerLeaseGeneration }
     };
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({
+        ownerId: source.ownerId,
+        leaseGeneration: source.ownerLeaseGeneration
+      }),
       registration: {
         spotNodes: new Map([
           [
@@ -133,9 +140,15 @@ for (const operation of ['join', 'user_spot']) {
             ...row,
             storeVersion: { value: `source:${key.value}` },
             kind: 'snapshot',
-            payload: row === committed
-              ? actorAuthorityPayload('alice', sourceAuthorityTarget, 'ready', 'Player')
-              : userSpotAuthorityPayload(target.spotId, sourceAuthorityTarget, 'ready', 'Matchmaking'),
+            payload:
+              row === committed
+                ? actorAuthorityPayload('alice', sourceAuthorityTarget, 'ready', 'Player')
+                : userSpotAuthorityPayload(
+                    target.spotId,
+                    sourceAuthorityTarget,
+                    'ready',
+                    'Matchmaking'
+                  ),
             authorityOwnerGeneration: source.authorityOwnerGeneration,
             ownerId: source.ownerId,
             ownerLeaseGeneration: source.ownerLeaseGeneration,
@@ -269,7 +282,10 @@ for (const operation of ['join', 'user_spot']) {
       });
       assert.equal(submitted.relay.kind, 'actorSend');
       assert.equal(submitted.relay.hopCount, 1);
-      assert.deepEqual(submitted.parts, parts.map((part) => Buffer.from(part.data())));
+      assert.deepEqual(
+        submitted.parts,
+        parts.map((part) => Buffer.from(part.data()))
+      );
     } finally {
       parts.forEach((part) => part.close());
     }

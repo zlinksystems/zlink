@@ -26,38 +26,54 @@ flowchart LR
   matchA -. host relocation .-> matchB
 ```
 
-## 준비와 빌드
+## 준비
 
-Docker와 Compose v2로 Linux 컨테이너를 실행합니다. Windows에서는 PowerShell 7이 필요합니다. 로컬 Java 프로세스를 띄우려면 JDK 25를 설치합니다. Gradle Wrapper가 Maven Central에서 의존성을 받습니다. Framework와 binding 버전은 `build.gradle.kts`를 따릅니다.
+JDK 25를 설치합니다. Bash 또는 Windows용 PowerShell 7에서 스크립트를 실행합니다. Docker Compose v2는 여러 대 구성에서 etcd를 띄울 때(`docker compose up -d location` 또는 `./run-e2e.sh --multi`)만 필요합니다. Gradle Wrapper가 Maven Central에서 의존성을 받습니다. Framework와 binding 버전은 `build.gradle.kts`를 따릅니다.
 
-```sh
-./run-e2e.sh --build-only
-./gradlew --no-daemon --max-workers=4 installDist
-```
+## 한 대로 실행 (Docker 없음)
 
-```powershell
-.\run-e2e.cmd -BuildOnly
-```
-
-빌드 검사가 끝나면 실행용 Docker 이미지 태그는 정리되며 재사용 가능한 빌드 레이어는 Docker에 남습니다.
-
-## 로컬 서버
-
-프로젝트 루트에서 실행합니다. Location 서버는 Docker에서 실행합니다.
+인자 없이 스크립트나 실행 파일을 바로 실행합니다.
 
 ```sh
 ./run-server.sh
 ```
 
+Windows:
+
 ```powershell
 .\run-server.cmd
 ```
 
-Java 배포본을 빌드한 후 Location 서버와 노드를 시작합니다. `Server ready:` 뒤에 나온 WebSocket 주소로 클라이언트를 접속시킵니다. 서버는 전경에서 실행되며 Ctrl+C로 노드와 Location 서버를 종료합니다. 같은 프로젝트에서 이미 서버가 실행 중이면 두 번째 시작을 거부합니다.
+직접 실행:
 
-별도 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. 서버가 실행 중이면 `.logs/server.json`으로 주소를 찾고 `Using the running server`를 출력한 뒤 연결합니다. 서버가 멈춰 있으면 격리된 Docker 환경을 시작합니다. 자동 연결 시 play 노드의 drain과 교체가 필요한 `update`를 건너뜁니다.
+```sh
+./gradlew --no-daemon installDist
+./server/app/build/install/app/bin/app
+```
 
-실행별 `.logs/run-<id>/`에 실제 노드 설정, 노드별 stdout·stderr, Framework message-flow(`*.flow.log`), 시나리오 실패 상세가 남습니다. 로컬 빌드 로그는 `.logs/build.log`, Docker 빌드와 정리 로그는 `.logs/docker-*/`에 남습니다.
+시작하면 고른 구성, 저장소 종류, 등록한 역할, 여는 주소를 로그 한 줄로 찍습니다.
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+모르는 구성 이름을 주면 시작하지 않고 오류를 냅니다.
+
+```sh
+./server/app/build/install/app/bin/app unknown
+```
+
+## 여러 대로 실행
+
+etcd 위치 저장소를 띄운 뒤(예: `docker compose up -d location`) `HOST_IP`를 지정해 같은 실행 파일로 각 구성을 실행합니다.
+
+```sh
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./server/app/build/install/app/bin/app session
+```
+
+`STREAM_BIND`(기본 `ws://0.0.0.0:7000`), `ETCD_ENDPOINT`(기본 `http://127.0.0.1:2379`), `NODE_ID`(기본 구성 이름), `MESH_PORT`, `ROOM_CAPACITY`, `BOOTSTRAP_MATCHMAKING`(기본 `true`)은 환경 변수로 바꿀 수 있습니다.
 
 ## 클라이언트 연결
 
@@ -151,7 +167,7 @@ public final class ConnectOnce {
 | `reconnect` | 재접속 후 새 Session에서 Actor 식별자와 게임 상태를 확인합니다. |
 | `update` | 노드 drain과 상태 재배치, 기존 Session 유지, 교체 노드의 새 요청 처리를 확인합니다. |
 
-실행기는 선택한 시나리오별로 제목과 통과·실패를 출력하고 마지막 줄에 `Scenarios: k/n passed`를 표시합니다. 실패 시 상세 로그 경로를 함께 출력합니다. 구조만 검사할 때는 `--check-structure`를 사용합니다. 호스트 프로세스 디버깅은 서버를 종료한 후 `--local` 또는 `-Local`로 실행합니다. `--no-build` 또는 `-NoBuild`로 기존 배포본을 재사용할 수 있습니다. 격리 실행은 별도의 Location 서버와 가용 포트를 사용하며 실행기 소유 리소스를 종료 시 정리합니다.
+기본 `./run-e2e.sh`는 Docker 없이 한 대 구성(`hit`, `wall`, `input`, `reconnect`)을 검증합니다. `--multi`(Windows는 `-Multi`)를 주면 etcd(`zlink-location`)와 여러 노드로 `update` 재배치까지 모두 검증합니다. 구조만 검사할 때는 `--check-structure`, 도메인 테스트만 돌릴 때는 `--check-domain`, 기존 배포본을 재사용할 때는 `--no-build` 또는 `-NoBuild`를 사용합니다.
 
 ## 대전 규칙
 
@@ -173,7 +189,7 @@ Message Follow는 30초입니다. `SAFE_TO_SHUTDOWN` 관찰 예산은 Message Fo
 
 ## 배포 순서
 
-Location 서버, 매치메이킹을 생성하는 matchA, matchB, Session 순서로 시작합니다. matchA가 `READY`를 출력한 뒤 다음 play 노드를 시작합니다. 격리 E2E는 play 노드당 방 하나를 둡니다. 각 노드의 `locationEndpoint`에 실제 접속 가능한 Location 서버 주소를, `locationNamespace`에 서버와 같은 namespace를 지정합니다. 서버의 기본 namespace는 `zlink`입니다. 각 역할의 `server/<role>/build/install/<role>/bin/` 실행기에 설정 파일을 전달합니다. Windows 실행기 확장자는 `.bat`입니다.
+Location 서버, 매치메이킹을 생성하는 matchA, matchB, Session 순서로 시작합니다. matchA가 `READY`를 출력한 뒤 다음 play 노드를 시작합니다. 격리 E2E는 play 노드당 방 하나를 둡니다. etcd Location 서버(`docker compose up -d location`)를 띄우고, 같은 `server/app/build/install/app/bin/app`(Windows는 `.bat`) 실행기에 구성 이름(`match`, `session`)과 환경 변수(`HOST_IP`, `NODE_ID`, `ETCD_ENDPOINT`, `MESH_PORT`, `STREAM_BIND`, `BOOTSTRAP_MATCHMAKING`)를 넘겨 실행합니다.
 
 계획된 교체 시 노드 표준 입력에 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인합니다. `shutdown` 뒤 `STOPPED`와 정상 종료를 확인한 다음 교체 노드를 시작합니다.
 

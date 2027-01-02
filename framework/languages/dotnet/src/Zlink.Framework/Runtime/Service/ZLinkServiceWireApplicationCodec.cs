@@ -346,7 +346,8 @@ internal static partial class ZLinkServiceWireCodec
         long payloadBytes,
         byte hop = 0,
         Pb.BoundSessionTail? boundSession = null,
-        Pb.MetadataFrame? metadata = default
+        Pb.MetadataFrame? metadata = default,
+        ulong? deadlineUnixMs = null
     ) =>
         WriteServiceHeadBytes(
             CreateActorRecord(
@@ -360,7 +361,8 @@ internal static partial class ZLinkServiceWireCodec
                 payloadBytes,
                 hop,
                 boundSession,
-                metadata
+                metadata,
+                deadlineUnixMs
             )
         );
 
@@ -375,7 +377,8 @@ internal static partial class ZLinkServiceWireCodec
         long payloadBytes,
         byte hop = 0,
         Pb.BoundSessionTail? boundSession = null,
-        Pb.MetadataFrame? metadata = default
+        Pb.MetadataFrame? metadata = default,
+        ulong? deadlineUnixMs = null
     )
     {
         var fence = new Pb.ActorRouteFence
@@ -389,21 +392,26 @@ internal static partial class ZLinkServiceWireCodec
         };
         var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
         var descriptor = FrameworkMultipartDescriptor();
-        var wire = request
-            ? new Pb.ServiceRecord
+        Pb.ServiceRecord wire;
+        if (request)
+        {
+            var actorRequest = new Pb.ActorRequest
             {
-                ActorRequest = new()
-                {
-                    Correlation = correlation,
-                    Operation = id,
-                    MessageFollowHopCount = hop,
-                    TargetActor = fence,
-                    BoundSessionTail = boundSession,
-                    Metadata = metadata,
-                    PayloadDescriptor = descriptor,
-                },
-            }
-            : new Pb.ServiceRecord
+                Correlation = correlation,
+                Operation = id,
+                MessageFollowHopCount = hop,
+                TargetActor = fence,
+                BoundSessionTail = boundSession,
+                Metadata = metadata,
+                PayloadDescriptor = descriptor,
+            };
+            if (deadlineUnixMs is > 0)
+                actorRequest.DeadlineUnixMs = deadlineUnixMs.Value;
+            wire = new Pb.ServiceRecord { ActorRequest = actorRequest };
+        }
+        else
+        {
+            wire = new Pb.ServiceRecord
             {
                 ActorSend = new()
                 {
@@ -415,14 +423,39 @@ internal static partial class ZLinkServiceWireCodec
                     PayloadDescriptor = descriptor,
                 },
             };
+        }
         ValidateApplicationRecord(wire, payloadBytes);
         return wire;
+    }
+
+    internal static ReceivedWireDeadline? CaptureWireRequestDeadline(
+        ulong deadlineUnixMs,
+        TimeProvider clock
+    )
+    {
+        if (deadlineUnixMs is 0 or > long.MaxValue)
+            return null;
+        var receivedUtcMs = clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var receivedTimestamp = clock.GetTimestamp();
+        var remainingMs = checked((long)deadlineUnixMs) - receivedUtcMs;
+        if (remainingMs <= 0)
+            return null;
+        const long MaxTimeSpanMilliseconds = 922_337_203_685L;
+        var remaining =
+            remainingMs >= MaxTimeSpanMilliseconds
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromMilliseconds(remainingMs);
+        return new ReceivedWireDeadline(remaining, receivedTimestamp, clock);
     }
 
     internal static IMessage? ActorCommand(Pb.ServiceRecord wire) =>
         (IMessage?)wire.ActorSend ?? wire.ActorRequest;
 
-    internal static StatefulRecord ProjectStateful(Pb.ServiceRecord wire, string meshName)
+    internal static StatefulRecord ProjectStateful(
+        Pb.ServiceRecord wire,
+        string meshName,
+        TimeProvider? clock = null
+    )
     {
         var operation =
             wire.SpotSend?.Operation
@@ -456,6 +489,12 @@ internal static partial class ZLinkServiceWireCodec
         var actor = wire.ActorSend?.TargetActor ?? wire.ActorRequest!.TargetActor;
         var node = RoutingId.From(actor.TargetNodeRid.Span);
         var source = wire.ActorSend?.SourceActor ?? wire.ActorRequest?.SourceActor;
+        var deadlineUnixMs = wire.ActorRequest is { HasDeadlineUnixMs: true } actorRequest
+            ? actorRequest.DeadlineUnixMs
+            : 0;
+        var receivedRequestDeadline = wire.ActorRequest is not null
+            ? CaptureWireRequestDeadline(deadlineUnixMs, clock ?? TimeProvider.System)
+            : null;
         return new StatefulRecord(
             command,
             wire.ActorRequest?.Correlation ?? 0,
@@ -471,7 +510,10 @@ internal static partial class ZLinkServiceWireCodec
             checked((byte)hop),
             wire.ActorSend?.Metadata is not null || wire.ActorRequest?.Metadata is not null,
             SourceActor: source is null ? null : (source.ActorId, source.Generation),
-            BoundSession: wire.ActorSend?.BoundSessionTail ?? wire.ActorRequest?.BoundSessionTail
+            BoundSession: wire.ActorSend?.BoundSessionTail ?? wire.ActorRequest?.BoundSessionTail,
+            DeadlineUnixMs: deadlineUnixMs,
+            ReceivedRequestDeadline: receivedRequestDeadline,
+            HasResolvedRequestDeadline: wire.ActorRequest is not null
         );
     }
 }

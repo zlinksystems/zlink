@@ -783,6 +783,18 @@ struct shared_relocation_completion_t
     void (*run_shutdown) (detail::app_state_t &) noexcept;
 };
 
+task_t<bool> any_discarded_for_relocation (detail::app_state_t &state,
+                                           const std::vector<std::string> &meshes)
+{
+    for (const auto &mesh : meshes) {
+        if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
+            if (co_await runtime->has_discarded_for_relocation ())
+                co_return true;
+        }
+    }
+    co_return false;
+}
+
 task_t<void> release_inventory_seals (detail::app_state_t &owner, std::vector<std::string> &meshes)
 {
     for (const auto &mesh : meshes) {
@@ -1098,16 +1110,6 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                    || current->owner_id != initial_owner_token->owner_id
                    || current->lease_generation != initial_owner_token->lease_generation;
         };
-        const auto any_discarded_for_relocation = [&] () -> task_t<bool> {
-            for (const auto &mesh_name : discard_tracking_meshes) {
-                if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name)) {
-                    if (co_await runtime->has_discarded_for_relocation ())
-                        co_return true;
-                }
-            }
-            co_return false;
-        };
-
         std::vector<std::string> relocation_meshes;
         for (const auto &node : relocation_nodes) {
             if (!node)
@@ -1171,7 +1173,10 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             if (!post_seal.blocker)
                 break;
             co_await release_inventory_seals (state, sealed_meshes);
-            if (!shutdown_requested () && co_await any_discarded_for_relocation ()) {
+            bool discarded = false;
+            if (!shutdown_requested ())
+                discarded = co_await any_discarded_for_relocation (state, discard_tracking_meshes);
+            if (discarded) {
                 terminal.reason = relocation_reason_t::relocation_failed;
                 co_await complete_shared_relocation (completion, terminal,
                                                      is_initial_owner_lease_lost ());
@@ -1184,7 +1189,10 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             }
             const auto waited = co_await relocation_topology_preflight_until (
               state, operation.options, deadline_at, shutdown_requested);
-            if (!shutdown_requested () && co_await any_discarded_for_relocation ()) {
+            discarded = false;
+            if (!shutdown_requested ())
+                discarded = co_await any_discarded_for_relocation (state, discard_tracking_meshes);
+            if (discarded) {
                 terminal.reason = relocation_reason_t::relocation_failed;
                 co_await complete_shared_relocation (completion, terminal,
                                                      is_initial_owner_lease_lost ());
@@ -1208,7 +1216,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             co_await complete_shared_relocation (completion, terminal);
             co_return;
         }
-        if (co_await any_discarded_for_relocation ()) {
+        if (co_await any_discarded_for_relocation (state, discard_tracking_meshes)) {
             co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::relocation_failed;
             co_await complete_shared_relocation (completion, terminal,
@@ -1485,7 +1493,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 relocated_ready_spots[node_mesh].push_back (unit.spot_id);
             }
         }
-        if (co_await any_discarded_for_relocation ()) {
+        if (co_await any_discarded_for_relocation (state, discard_tracking_meshes)) {
             terminal.reason = relocation_reason_t::relocation_failed;
             co_await complete_shared_relocation (completion, terminal,
                                                  is_initial_owner_lease_lost ());

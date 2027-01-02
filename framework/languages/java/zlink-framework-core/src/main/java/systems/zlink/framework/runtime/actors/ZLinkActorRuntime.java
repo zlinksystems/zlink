@@ -444,11 +444,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 .anyMatch(entry -> !entry.settled()));
     }
 
-    /**
-     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
-     * destroy is registered.
-     */
     public boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
+        // The execution fence closes before its cleanup callback records the generation.
+        var context = actorRegistry.currentContext(actorId);
+        if (context != null
+                && context.execution != null
+                && context.execution.discarded()
+                && (expectedGeneration == 0L || context.objectGeneration() == expectedGeneration)) {
+            return true;
+        }
         Long discardedGeneration;
         synchronized (relocationDiscardLock) {
             discardedGeneration = executionDiscardedGenerations.get(actorId);
@@ -473,7 +477,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public boolean isSourceOwnerLeaseLost(
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         if (sourceOwner != null) {
             return !locations.holdsOwnerLease(sourceOwner);
         }
@@ -508,6 +513,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
     }
 
+    public record RelocationActorSnapshot(
+            ZLinkActor actor, long generation, java.util.function.BooleanSupplier destroyed) {}
+
+    public RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actorRegistry.relocationSnapshot(actorId);
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
+     * destroy is registered.
+     */
     public CompletionStage<Boolean> destroyClosingDecision(String actorId) {
         return dispatches.closingDecision(actorId);
     }
@@ -5842,6 +5858,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 return previous == null;
                             });
             if (added) signalCountChanged();
+        }
+
+        private RelocationActorSnapshot relocationSnapshot(String actorId) {
+            return inStateLane(
+                    () -> {
+                        var entry = byId.get(actorId);
+                        if (entry == null) return null;
+                        var state = entry.context().state;
+                        var ref = state.actorRef();
+                        if (ref == null) return null;
+                        return new RelocationActorSnapshot(
+                                entry.actor(), ref.generation(), state::destroyedLocally);
+                    });
         }
 
         DefaultActorContext currentContext(String actorId) {

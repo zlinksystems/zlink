@@ -2,6 +2,7 @@
 
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
@@ -87,8 +88,14 @@ service_application_route_t::read (const service::v1::ServiceRecord &record)
         const auto &payload = record.has_actor_send ()
                                 ? record.actor_send ().payload_descriptor ()
                                 : record.actor_request ().payload_descriptor ();
-        return {protocol::read_route_mesh_actor (record), payload.packet_name (),
-                payload.content_type ()};
+        auto header = protocol::read_route_mesh_actor (record);
+        const auto received_deadline =
+          record.has_actor_request ()
+              && payload.packet_name () != protocol::session_disconnected_packet_name
+            ? messaging::capture_wire_request_deadline (header.deadline_unix_ms)
+            : std::nullopt;
+        return {std::move (header), payload.packet_name (), payload.content_type (),
+                received_deadline};
     }
     const auto &payload = record.has_spot_send () ? record.spot_send ().payload_descriptor ()
                                                   : record.spot_request ().payload_descriptor ();

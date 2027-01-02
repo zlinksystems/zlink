@@ -13,7 +13,9 @@ const {
   ReadyDomain,
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const {
   messageFlowDelivery
@@ -227,6 +229,10 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
       ? { ...sourceAuthority, authorityOwnerGeneration: previousOwnerGeneration - 2n }
       : sourceAuthority;
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({
+        ownerId: sourceAuthority.ownerId,
+        leaseGeneration: sourceAuthority.ownerLeaseGeneration
+      }),
       registration: {
         spotNodes: new Map([
           ['play', { actorFactoryRegistrations: { player: { relocation: { kind: 'recreate' } } } }]
@@ -294,13 +300,16 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
         previousMembershipSpotObjectGeneration: value.previousMembership.spot.objectGeneration,
         currentAuthorityOwnerGeneration: value.currentAuthorityOwnerGeneration
       });
-      return runtime.tryHandleControl('play', relocationControlIngress({
-        domain: ReadyDomain.Infrastructure,
-        kind: ReceiveKind.NodeSend,
-        sourceNodeRid: sender,
-        sourceNodeGeneration: senderGeneration,
-        parts: [{ data: () => frame }]
-      }));
+      return runtime.tryHandleControl(
+        'play',
+        relocationControlIngress({
+          domain: ReadyDomain.Infrastructure,
+          kind: ReceiveKind.NodeSend,
+          sourceNodeRid: sender,
+          sourceNodeGeneration: senderGeneration,
+          parts: [{ data: () => frame }]
+        })
+      );
     };
     const telemetry = t.mock.method(messageFlowDelivery(), 'submit');
     const unmatched = () => {
