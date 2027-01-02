@@ -68,7 +68,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -2705,13 +2704,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         int observedCode = nativeCode;
         Optional<ZLinkDisconnectReason> disconnectReason = Optional.empty();
         if (event == MonitorEventType.DISCONNECTED) {
-            int reasonValue = nativeCode;
-            disconnectReason =
-                    Optional.of(
-                            Arrays.stream(ZLinkDisconnectReason.values())
-                                    .filter(reason -> reason.value() == reasonValue)
-                                    .findFirst()
-                                    .orElseThrow());
+            disconnectReason = Optional.of(normalizeDisconnectReason(nativeCode));
             // DISCONNECTED carries a reason, not an errno. Preserve the existing close metric.
             nativeCode = 0;
         }
@@ -2730,6 +2723,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 new ZLinkStreamError(
                         ZLinkStreamSessionError.TRANSPORT_ERROR, message, disconnectReason);
         disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
+    }
+
+    static ZLinkDisconnectReason normalizeDisconnectReason(int reasonValue) {
+        for (ZLinkDisconnectReason reason : ZLinkDisconnectReason.values()) {
+            if (reason.value() == reasonValue) {
+                return reason;
+            }
+        }
+        return ZLinkDisconnectReason.UNKNOWN;
     }
 
     private SessionAdmissionLedger ledger(StreamNodeRegistration node) {
