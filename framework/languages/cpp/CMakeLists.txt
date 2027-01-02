@@ -3808,6 +3808,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_opaque_store_providers
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_location_records.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_lease_fences.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_cleanup_batch.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_ended_authority_reclaim.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_creation_terminal.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_authority_reservation.cpp
