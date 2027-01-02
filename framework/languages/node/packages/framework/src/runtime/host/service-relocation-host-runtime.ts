@@ -5937,15 +5937,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         reject: (error) => finish(() => reject(error))
       };
       const isAborted = (): boolean => signal?.aborted === true;
+      let routeGeneration = 0;
       let activeSend: Promise<void> | undefined;
       const send = (): Promise<void> => {
         if (activeSend !== undefined) return activeSend;
-        activeSend = submit().finally(() => {
+        const generation = routeGeneration;
+        activeSend = submit(generation).finally(() => {
           activeSend = undefined;
+          // A replay queued behind an old route needs its own submission.
+          if (generation !== routeGeneration) {
+            if (pending.timer !== undefined) clearTimeout(pending.timer);
+            if (releaseReplay !== undefined) void send();
+          }
         });
         return activeSend;
       };
-      const submit = async (): Promise<void> => {
+      const submit = async (generation: number): Promise<void> => {
         const fail = (error: unknown): void => {
           if (this.pendingReplyRelays.get(key) !== pending) {
             return;
@@ -5999,11 +6006,34 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const order =
           binding === undefined ? undefined : this.requireMeshNode(meshName).sessionOrder;
         if (binding !== undefined && unregister === undefined) {
-          const replay = order?.replayBeforeSubmit(binding);
-          if (replay !== undefined) {
+          let replay = order?.replayBeforeSubmit(binding);
+          while (replay !== undefined) {
             await replay;
+            replay = order?.replayBeforeSubmit(binding);
             if (this.pendingReplyRelays.get(key) !== pending) return;
           }
+        }
+        // The route may have changed during the retained row or lease read.
+        if (generation !== routeGeneration) return;
+        // Reserve the first send before the transport can report route loss.
+        if (binding !== undefined && unregister === undefined) {
+          unregister = order?.retain(
+            binding,
+            key,
+            () => {
+              if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
+              return new Promise<void>((release) => {
+                releaseReplay = release;
+                void send();
+              });
+            },
+            () => {
+              routeGeneration++;
+              if (pending.timer !== undefined) clearTimeout(pending.timer);
+              releaseReplay?.();
+              releaseReplay = undefined;
+            }
+          );
         }
         try {
           const submitted = await this.sendInfrastructureControl(
@@ -6012,21 +6042,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             encodeMaintenanceReplyRelay(request)
           );
           if (submitted === SubmitResult.Ok && this.pendingReplyRelays.get(key) === pending) {
+            if (generation !== routeGeneration) return;
             admitted?.();
             releaseReplay?.();
             releaseReplay = undefined;
-            if (binding !== undefined && unregister === undefined) {
-              unregister = order?.retain(binding, key, () => {
-                if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
-                if (pending.timer !== undefined) clearTimeout(pending.timer);
-                return new Promise<void>((release) => {
-                  releaseReplay = release;
-                  void send();
-                });
-              });
-            }
           }
         } catch (error) {
+          if (generation !== routeGeneration) return;
           handleFailure(error, isTransientReplyRelayDeliveryFailure(error));
           return;
         }

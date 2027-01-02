@@ -564,10 +564,32 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
             );
         Assert.Equal(1, operation.SubmissionCount);
 
-        // Ending the caller wait does not cancel binding's pending submission.
-        // Recover capacity, then deliver a real reply to the closed caller.
         if (!admitBeforeDeadline)
-            await RecoverCapacityAsync();
+        {
+            // Expiring before outbound admission withdraws the pending submission from binding.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                operation.LastSubmission.Admitted.WaitAsync(TimeSpan.FromSeconds(2))
+            );
+            for (var sequence = 0; sequence < fillerCount; sequence++)
+            {
+                using var filler = Received.Create();
+                Assert.True(pair.Server.Recv(filler));
+                Assert.Equal(AdmissionPair.Payload(sequence), filler.SinglePartOrThrow().ToArray());
+                pair.DrainCompletions();
+            }
+            await Task.Delay(50);
+            pair.DrainCompletions();
+            using var unexpected = Received.Create();
+            Assert.False(
+                pair.Server.Recv(unexpected, RecvFlags.DontWait),
+                "Expired backpressured request must not be transmitted after capacity recovers."
+            );
+            Assert.Equal(1, operation.SubmissionCount);
+            return;
+        }
+
+        // Once admitted before the deadline, ending the caller wait keeps binding's Reply intact
+        // so late replies are still received and disposed by the existing completion owner.
         using var received = Received.Create();
         Assert.True(pair.Server.Recv(received));
         Assert.Single(received.Parts);
