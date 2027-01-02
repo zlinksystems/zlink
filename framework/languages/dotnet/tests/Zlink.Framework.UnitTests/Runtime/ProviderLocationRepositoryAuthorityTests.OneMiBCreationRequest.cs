@@ -14,7 +14,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReserveRejectsAuthorityPayloadWhoseEncodedRecordExceedsStoreLimit()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var owner = await ClaimAsync(repository, "oversize-owner");
         var node = Descriptor("source", owner);

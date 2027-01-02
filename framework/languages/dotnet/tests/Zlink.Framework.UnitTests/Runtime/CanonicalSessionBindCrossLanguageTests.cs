@@ -33,7 +33,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         await using var host = await RelocationBehaviorHost.StartAsync(
             "bind",
             trace,
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             false,
             pollingInterval: TimeSpan.FromDays(1),
             meshResolverWrapper: inner => filter = new PeerDescriptorFilter(inner)

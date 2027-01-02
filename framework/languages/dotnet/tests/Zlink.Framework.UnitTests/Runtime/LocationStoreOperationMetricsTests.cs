@@ -203,7 +203,7 @@ public sealed class LocationStoreOperationMetricsTests
 
     private sealed class FailingProvider : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore inner = new();
+        private readonly ZLinkInMemoryLocationStore inner = new();
         public bool FailReads { get; init; } = true;
         public Exception? Failure { get; set; } = new IOException("backend unavailable");
 

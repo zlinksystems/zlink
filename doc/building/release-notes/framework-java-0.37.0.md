@@ -2,6 +2,10 @@
 
 # ZLink Java Framework 0.37.0 Release Notes
 
+## Public API Changes
+
+- Adds `systems.zlink.framework.locations.ZLinkInMemoryLocationStore`, the official single-process in-memory `ZLinkLocationStore` provider for Java and Kotlin with monotonic store time, wall-clock-seeded initial counters, per-instance version prefixes, and amortized cleanup of expired entries and scan snapshots (Location Store §7.1).
+
 ## Behavior changes
 
 - An Actor returning to its Entry Spot now waits for Entry Spot `onJoinedActor` to finish before processing its next message, matching Spot membership §4.1. (#1807)

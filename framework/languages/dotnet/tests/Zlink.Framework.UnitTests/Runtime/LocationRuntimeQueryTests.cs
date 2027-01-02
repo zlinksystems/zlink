@@ -27,7 +27,7 @@ public sealed class LocationRuntimeQueryTests
     public async Task Descriptor_Queries_Use_The_Exact_Owner_Lease_Generation()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var first = await store.ClaimLiveOwnerAsync(LiveOwner, ShortLease);
         time.Advance(ShortLease + TimeSpan.FromSeconds(1));
         var current = await store.ClaimLiveOwnerAsync(LiveOwner, ShortLease);
@@ -638,7 +638,7 @@ public sealed class LocationRuntimeQueryTests
     public async Task Actor_Resolve_Accepts_Each_Live_Authority_Snapshot()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await store.ClaimLiveOwnerAsync(LiveOwner, TimeSpan.FromMinutes(5));
         var options = new ZLinkLocationOptions
         {
@@ -674,7 +674,7 @@ public sealed class LocationRuntimeQueryTests
     public async Task Topology_And_Service_Summaries_Accept_Each_Descriptor_Read()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await store.ClaimLiveOwnerAsync(LiveOwner, TimeSpan.FromMinutes(5));
         var current = InMemoryLocationStoreTests.MeshNode(LiveOwner) with
         {
@@ -752,7 +752,7 @@ public sealed class LocationRuntimeQueryTests
     public async Task Status_Reports_Shared_Read_Failures_Through_Health()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
         var runtime = new ZLinkLocationRuntime(options, store, time);
@@ -798,7 +798,7 @@ public sealed class LocationRuntimeQueryTests
     public async Task Status_Reports_The_Most_Recent_Success_Across_Reads_And_Lease_Renewal()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions();
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
         var runtime = new ZLinkLocationRuntime(options, store, time);
@@ -986,7 +986,7 @@ public sealed class LocationRuntimeQueryTests
     }
 
     private static async Task SeedRowsAsync(
-        ZLinkInMemoryLocationStore store,
+        ZLinkInMemoryLocationRepository store,
         string owner,
         string suffix
     )
@@ -1007,7 +1007,7 @@ public sealed class LocationRuntimeQueryTests
     }
 
     private static async Task ReserveCreatingActorAsync(
-        ZLinkInMemoryLocationStore store,
+        ZLinkInMemoryLocationRepository store,
         string actorId
     )
     {
@@ -1109,7 +1109,7 @@ public sealed class LocationRuntimeQueryTests
     private static async Task<QueryFixture> FixtureAsync()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await store.ClaimLiveOwnerAsync(LiveOwner, TimeSpan.FromMinutes(5));
         await store.ClaimLiveOwnerAsync(DeadOwner, ShortLease);
 
@@ -1137,7 +1137,7 @@ public sealed class LocationRuntimeQueryTests
     }
 
     private sealed record QueryFixture(
-        ZLinkInMemoryLocationStore Store,
+        ZLinkInMemoryLocationRepository Store,
         ZLinkStoreLocationResolvers Resolvers,
         ZLinkLocationRuntimeQueryService Query,
         ManualTimeProvider Time

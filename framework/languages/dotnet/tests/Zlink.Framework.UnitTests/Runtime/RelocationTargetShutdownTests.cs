@@ -24,7 +24,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ? new TestHostMessageFlowListener($"{flowPath}.force-stop")
             : null;
         var trace = new RelocationBehaviorTrace();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -89,7 +89,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var probe = new CanonicalRelocationTransportProbe(trace);
         probe.ReleasePrepareCall.TrySetResult();
         probe.ReleaseCutoverSend.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var objectId = $"sealed-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -266,7 +266,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
         var probe = new CanonicalRelocationTransportProbe(trace);
         probe.ReleasePrepareCall.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         ShutdownSettlementRepository? settlement = null;
         var objectId = $"shutdown-{Guid.NewGuid():N}";
         if (observeWork || order == 4)

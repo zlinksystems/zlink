@@ -26,6 +26,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
@@ -34,7 +35,6 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.time.Duration;
@@ -56,8 +56,7 @@ final class ZLinkProviderOwnerCleanupBatchTest {
     private static final Instant UPDATED_AT = Instant.parse("2026-06-03T00:00:00Z");
 
     private static final class RecordingProvider implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore delegate =
-                new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
         final List<ZLinkStoreWriteRequest> writes = Collections.synchronizedList(new ArrayList<>());
         final List<ZLinkStoreKey> reads = Collections.synchronizedList(new ArrayList<>());
         final List<ZLinkStoreScanRequest> scans = Collections.synchronizedList(new ArrayList<>());

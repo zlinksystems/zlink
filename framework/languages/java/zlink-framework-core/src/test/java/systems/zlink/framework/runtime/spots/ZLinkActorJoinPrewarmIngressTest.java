@@ -22,6 +22,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
@@ -48,7 +49,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 
 import java.lang.reflect.Proxy;
@@ -658,7 +658,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         final String actorAuthorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
         final java.util.concurrent.atomic.AtomicBoolean joinedCalled =
                 new java.util.concurrent.atomic.AtomicBoolean();
-        final ZLinkInMemoryProviderLocationStore store = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(store);
         final ZLinkFrameworkRuntime targetHost;
@@ -980,8 +980,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 actorId, 0, packetName, Map.of(), new byte[] {1});
     }
 
-    private static DefaultZLinkFrameworkOptions hostOptions(
-            ZLinkInMemoryProviderLocationStore store) {
+    private static DefaultZLinkFrameworkOptions hostOptions(ZLinkInMemoryLocationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var mesh =

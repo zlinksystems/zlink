@@ -1,24 +1,69 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Zlink.Framework.Internal;
+using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Locations;
 
-namespace Zlink.Framework.Runtime.Locations;
+namespace Zlink.Framework.Contracts.Locations;
 
 /// <summary>
-/// Deterministic single-process implementation of the opaque provider SPI.
-/// It is used only by framework tests.
+/// Official single-process in-memory Location Store provider (Location Store spec §7.1).
 /// </summary>
-internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvider = null)
-    : IZLinkLocationStore
+public sealed class ZLinkInMemoryLocationStore : IZLinkLocationStore
 {
     private static readonly TimeSpan ScanRetention = TimeSpan.FromMinutes(1);
+    private static readonly ZLinkStoreKey GenerationFloorKey = new("zlink:v12:generation-floor");
+    private static readonly ZLinkStoreKey OwnerCounterKey = new("zlink:v11:owner-counter");
+
     private readonly ZLinkStateLane _lane = new();
-    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly TimeProvider _time;
+    private readonly DateTimeOffset _originWall;
+    private readonly long _originTimestamp;
+    private readonly string _versionPrefix = Convert
+        .ToHexString(RandomNumberGenerator.GetBytes(16))
+        .ToLowerInvariant();
     private readonly Dictionary<ZLinkStoreKey, Entry> _entries = [];
-    private readonly Dictionary<string, Snapshot> _snapshots = new(StringComparer.Ordinal);
+    private readonly SortedSet<ExpiryEntry> _expiryIndex = [];
+    private readonly Dictionary<string, LinkedListNode<Snapshot>> _snapshots = new(
+        StringComparer.Ordinal
+    );
+    private readonly LinkedList<Snapshot> _snapshotList = new();
     private ulong _version;
-    private DateTimeOffset? _nextEntryExpiry;
+
+    public ZLinkInMemoryLocationStore()
+        : this(TimeProvider.System, seedInitialCounters: true) { }
+
+    internal ZLinkInMemoryLocationStore(TimeProvider? timeProvider, bool seedInitialCounters = true)
+    {
+        _time = timeProvider ?? TimeProvider.System;
+        _originWall = _time.GetUtcNow();
+        _originTimestamp = _time.GetTimestamp();
+
+        if (seedInitialCounters)
+        {
+            var initialValue = Math.Max(1L, _originWall.ToUnixTimeMilliseconds());
+            var initialBytes = Encoding.UTF8.GetBytes(
+                initialValue.ToString(CultureInfo.InvariantCulture)
+            );
+            _entries[GenerationFloorKey] = new Entry(initialBytes, NextVersion(), null);
+            _entries[OwnerCounterKey] = new Entry(initialBytes, NextVersion(), null);
+        }
+    }
+
+    internal static ZLinkInMemoryLocationStore CreateEmptyForTesting(
+        TimeProvider? timeProvider = null
+    ) => new(timeProvider, seedInitialCounters: false);
+
+    internal ValueTask<int> GetExpiryIndexCountForTestingAsync() =>
+        _lane.RunAsync(() => _expiryIndex.Count);
+
+    internal ValueTask<int> GetEntryCountForTestingAsync() => _lane.RunAsync(() => _entries.Count);
+
+    internal ValueTask<int> GetActiveSnapshotCountForTestingAsync() =>
+        _lane.RunAsync(() => _snapshots.Count);
 
     public ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -29,8 +74,9 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkStoreReadResult>(() =>
         {
-            var now = _time.GetUtcNow();
+            var now = Now();
             RemoveExpiredNoLock(now);
+            RemoveExpiredSnapshotsNoLock(now);
             return _entries.TryGetValue(key, out var entry)
                 ? new ZLinkStoreReadResult.Found(ToValue(entry, now))
                 : new ZLinkStoreReadResult.Missing(now);
@@ -47,8 +93,9 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkStoreWriteResult>(() =>
         {
-            var now = _time.GetUtcNow();
+            var now = Now();
             RemoveExpiredNoLock(now);
+            RemoveExpiredSnapshotsNoLock(now);
             ReadOnlyMemory<byte>? ReadCounter(ZLinkStoreKey key) =>
                 _entries.TryGetValue(key, out var entry)
                     ? entry.Bytes
@@ -105,25 +152,16 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                         var expiresAt = put.Retention is { } retention
                             ? now
                                 + TimeSpan.FromMilliseconds(
-                                    Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(
-                                        retention
-                                    )
+                                    ZLinkStoreRetention.ToMilliseconds(retention)
                                 )
                             : (DateTimeOffset?)null;
-                        var version = new ZLinkStoreVersion(
-                            checked(++_version).ToString(CultureInfo.InvariantCulture)
-                        );
-                        _entries[put.Key] = new Entry(put.Bytes.ToArray(), version, expiresAt);
-                        if (expiresAt is { } putExpiry)
-                        {
-                            if (_nextEntryExpiry is null || putExpiry < _nextEntryExpiry.Value)
-                                _nextEntryExpiry = putExpiry;
-                        }
+                        var version = NextVersion();
+                        PutEntryNoLock(put.Key, put.Bytes.ToArray(), version, expiresAt);
                         versions.Add(put.Key, version);
                         break;
                     }
                     case ZLinkStoreMutation.Delete delete:
-                        _entries.Remove(delete.Key);
+                        DeleteEntryNoLock(delete.Key);
                         break;
                 }
             }
@@ -147,24 +185,25 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 $"The scan prefix exceeds {ZLinkLocationStoreLimits.MaximumKeyBytes} UTF-8 bytes.",
                 nameof(request)
             );
+        if (request.Cursor is { } requestedCursor)
+        {
+            var cursorBytes = Encoding.UTF8.GetByteCount(requestedCursor.Value ?? string.Empty);
+            if (cursorBytes is < 1 or > ZLinkLocationStoreLimits.MaximumCursorBytes)
+                throw new ArgumentException(
+                    $"Store scan cursors must be non-empty UTF-8 values of at most {ZLinkLocationStoreLimits.MaximumCursorBytes} bytes.",
+                    nameof(request)
+                );
+        }
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkStoreScanResult>(() =>
         {
-            var now = _time.GetUtcNow();
+            var now = Now();
             RemoveExpiredNoLock(now);
             RemoveExpiredSnapshotsNoLock(now);
 
-            Snapshot snapshot;
-            var offset = 0;
             if (request.Cursor is { } cursor)
             {
                 var cursorValue = cursor.Value ?? string.Empty;
-                var cursorBytes = Encoding.UTF8.GetByteCount(cursorValue);
-                if (cursorBytes is < 1 or > ZLinkLocationStoreLimits.MaximumCursorBytes)
-                    throw new ArgumentException(
-                        $"Store scan cursors must be non-empty UTF-8 values of at most {ZLinkLocationStoreLimits.MaximumCursorBytes} bytes.",
-                        nameof(request)
-                    );
                 var separator = cursorValue.LastIndexOf(':');
                 if (
                     separator <= 0
@@ -172,100 +211,157 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                         cursorValue[(separator + 1)..],
                         NumberStyles.None,
                         CultureInfo.InvariantCulture,
-                        out offset
+                        out var offset
                     )
-                    || !_snapshots.TryGetValue(cursorValue[..separator], out snapshot!)
+                    || !_snapshots.TryGetValue(cursorValue[..separator], out var node)
+                    || !string.Equals(node.Value.Prefix, prefix, StringComparison.Ordinal)
+                    || offset > node.Value.Items.Count
                 )
                 {
                     return new ZLinkStoreScanResult.Expired();
                 }
-            }
-            else
-            {
-                var id = Guid.NewGuid().ToString("N");
-                snapshot = new Snapshot(
-                    _entries
-                        .Where(pair => pair.Key.Value.StartsWith(prefix, StringComparison.Ordinal))
-                        .OrderBy(static pair => pair.Key.Value, ZLinkUtf8ByteComparer.Instance)
-                        .Select(pair => new KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>(
-                            pair.Key,
-                            ToValue(pair.Value, now)
-                        ))
-                        .ToArray(),
-                    now,
-                    now + ScanRetention
+
+                var snapshot = node.Value;
+                var pageItems = SlicePage(
+                    snapshot.Items,
+                    offset,
+                    request.Limit,
+                    out var nextOffset
                 );
-                _snapshots[id] = snapshot;
+                ZLinkStoreScanCursor? next = null;
+                if (nextOffset < snapshot.Items.Count)
+                {
+                    next = new ZLinkStoreScanCursor(
+                        $"{snapshot.Id}:{nextOffset.ToString(CultureInfo.InvariantCulture)}"
+                    );
+                }
+                else
+                {
+                    _snapshotList.Remove(node);
+                    _snapshots.Remove(snapshot.Id);
+                }
+
+                return new ZLinkStoreScanResult.Page(
+                    new ZLinkStoreScanPage(pageItems, next, snapshot.StoreNow)
+                );
             }
 
-            var items = new List<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>();
-            var encodedBytes = 0;
-            foreach (var item in snapshot.Items.Skip(offset))
+            var allItems = _entries
+                .Where(pair => pair.Key.Value.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderBy(static pair => pair.Key.Value, ZLinkUtf8ByteComparer.Instance)
+                .Select(pair => new KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>(
+                    pair.Key,
+                    ToValue(pair.Value, now)
+                ))
+                .ToArray();
+
+            var firstPageItems = SlicePage(allItems, 0, request.Limit, out var firstNextOffset);
+            ZLinkStoreScanCursor? firstNext = null;
+            if (firstNextOffset < allItems.Length)
             {
-                if (items.Count == request.Limit)
-                    break;
-                var itemBytes =
-                    Encoding.UTF8.GetByteCount(item.Key.Value)
-                    + Encoding.UTF8.GetByteCount(item.Value.Version.Value)
-                    + item.Value.Bytes.Length;
-                if (
-                    items.Count != 0
-                    && encodedBytes + itemBytes > ZLinkLocationStoreLimits.MaximumEncodedPageBytes
-                )
-                    break;
-                items.Add(item);
-                encodedBytes += itemBytes;
-            }
-            var nextOffset = offset + items.Count;
-            ZLinkStoreScanCursor? next = null;
-            if (nextOffset < snapshot.Items.Count)
-            {
-                var id = _snapshots.First(pair => ReferenceEquals(pair.Value, snapshot)).Key;
-                next = new ZLinkStoreScanCursor(
-                    $"{id}:{nextOffset.ToString(CultureInfo.InvariantCulture)}"
+                var id = Guid.NewGuid().ToString("N");
+                var snapshot = new Snapshot(id, prefix, allItems, now, now + ScanRetention);
+                var node = _snapshotList.AddLast(snapshot);
+                _snapshots[id] = node;
+                firstNext = new ZLinkStoreScanCursor(
+                    $"{id}:{firstNextOffset.ToString(CultureInfo.InvariantCulture)}"
                 );
             }
+
             return new ZLinkStoreScanResult.Page(
-                new ZLinkStoreScanPage(items.ToArray(), next, snapshot.StoreNow)
+                new ZLinkStoreScanPage(firstPageItems, firstNext, now)
             );
         });
     }
 
+    private DateTimeOffset Now() => _originWall + _time.GetElapsedTime(_originTimestamp);
+
+    private ZLinkStoreVersion NextVersion() =>
+        new($"{_versionPrefix}:{checked(++_version).ToString(CultureInfo.InvariantCulture)}");
+
     private static ZLinkStoreValue ToValue(Entry entry, DateTimeOffset now) =>
         new(entry.Bytes, entry.Version, entry.ExpiresAt, now);
 
+    private void PutEntryNoLock(
+        ZLinkStoreKey key,
+        ReadOnlyMemory<byte> bytes,
+        ZLinkStoreVersion version,
+        DateTimeOffset? expiresAt
+    )
+    {
+        if (_entries.TryGetValue(key, out var existing) && existing.ExpiresAt is { } oldExpiry)
+        {
+            _expiryIndex.Remove(new ExpiryEntry(oldExpiry.UtcTicks, key.Value));
+        }
+
+        if (expiresAt is { } newExpiry)
+        {
+            _expiryIndex.Add(new ExpiryEntry(newExpiry.UtcTicks, key.Value));
+        }
+
+        _entries[key] = new Entry(bytes, version, expiresAt);
+    }
+
+    private void DeleteEntryNoLock(ZLinkStoreKey key)
+    {
+        if (_entries.Remove(key, out var existing) && existing.ExpiresAt is { } oldExpiry)
+        {
+            _expiryIndex.Remove(new ExpiryEntry(oldExpiry.UtcTicks, key.Value));
+        }
+    }
+
     private void RemoveExpiredNoLock(DateTimeOffset now)
     {
-        if (_nextEntryExpiry is null || now < _nextEntryExpiry)
-            return;
-        DateTimeOffset? nextExpiry = null;
-        foreach (var pair in _entries.ToArray())
+        var nowTicks = now.UtcTicks;
+        while (_expiryIndex.Count > 0)
         {
-            if (pair.Value.ExpiresAt <= now)
-            {
-                _entries.Remove(pair.Key);
-                continue;
-            }
-            if (
-                pair.Value.ExpiresAt is { } expiresAt
-                && (nextExpiry is null || expiresAt < nextExpiry.Value)
-            )
-                nextExpiry = expiresAt;
+            var earliest = _expiryIndex.Min;
+            if (earliest.ExpiresAtUtcTicks > nowTicks)
+                break;
+            _expiryIndex.Remove(earliest);
+            _entries.Remove(new ZLinkStoreKey(earliest.Key));
         }
-        _nextEntryExpiry = nextExpiry;
     }
 
     private void RemoveExpiredSnapshotsNoLock(DateTimeOffset now)
     {
-        foreach (
-            var id in _snapshots
-                .Where(pair => pair.Value.ExpiresAt <= now)
-                .Select(static pair => pair.Key)
-                .ToArray()
-        )
+        while (_snapshotList.First is { } first && first.Value.ExpiresAt < now)
         {
-            _snapshots.Remove(id);
+            _snapshotList.RemoveFirst();
+            _snapshots.Remove(first.Value.Id);
         }
+    }
+
+    private static KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>[] SlicePage(
+        IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> items,
+        int offset,
+        int limit,
+        out int nextOffset
+    )
+    {
+        var page = new List<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>();
+        var encodedBytes = 0;
+        var index = offset;
+        while (index < items.Count && page.Count < limit)
+        {
+            var item = items[index];
+            var itemBytes =
+                Encoding.UTF8.GetByteCount(item.Key.Value)
+                + Encoding.UTF8.GetByteCount(item.Value.Version.Value)
+                + item.Value.Bytes.Length;
+            if (
+                page.Count != 0
+                && encodedBytes + itemBytes > ZLinkLocationStoreLimits.MaximumEncodedPageBytes
+            )
+            {
+                break;
+            }
+            page.Add(item);
+            encodedBytes += itemBytes;
+            index++;
+        }
+        nextOffset = index;
+        return [.. page];
     }
 
     private static void ValidateRequest(ZLinkStoreWriteRequest request)
@@ -309,8 +405,6 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         }
         foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
         {
-            // Store spec section 3 limits values to 1 MiB. The repository checks the
-            // whole encoded authority record, including its base64 payload, against this limit.
             if (
                 put.Bytes.Length > ZLinkLocationStoreLimits.MaximumValueBytes
                 || put.Retention is { } retention && retention <= TimeSpan.Zero
@@ -348,7 +442,19 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         DateTimeOffset? ExpiresAt
     );
 
+    private readonly record struct ExpiryEntry(long ExpiresAtUtcTicks, string Key)
+        : IComparable<ExpiryEntry>
+    {
+        public int CompareTo(ExpiryEntry other)
+        {
+            var ticksComparison = ExpiresAtUtcTicks.CompareTo(other.ExpiresAtUtcTicks);
+            return ticksComparison != 0 ? ticksComparison : string.CompareOrdinal(Key, other.Key);
+        }
+    }
+
     private sealed record Snapshot(
+        string Id,
+        string Prefix,
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> Items,
         DateTimeOffset StoreNow,
         DateTimeOffset ExpiresAt

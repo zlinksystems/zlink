@@ -9,7 +9,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import systems.zlink.framework.kotlin.kotlin
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.runtime.spots.ZLinkLocalAdmissionOrderTest.ACTOR
 import systems.zlink.framework.runtime.spots.ZLinkLocalAdmissionOrderTest.HeldLookup
 import systems.zlink.framework.runtime.spots.ZLinkLocalAdmissionOrderTest.OTHER_ACTOR
@@ -22,7 +22,7 @@ class KotlinActorSendOrderTest {
     @Test
     fun messageWhoseLookupWaitsStaysAheadOfTheNextMessage() = runBlocking {
         ZLinkLocalAdmissionOrderTest.reset()
-        ZLinkLocalAdmissionOrderTest.startOwner(ZLinkInMemoryLocationStore()).use { owner ->
+        ZLinkLocalAdmissionOrderTest.startOwner(ZLinkInMemoryLocationRepository()).use { owner ->
             val client = owner.actorClient().kotlin()
             val lookup = HeldLookup(owner)
             try {

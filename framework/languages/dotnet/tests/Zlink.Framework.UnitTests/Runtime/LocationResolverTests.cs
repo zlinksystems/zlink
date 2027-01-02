@@ -15,7 +15,7 @@ public sealed class LocationResolverTests
     public async Task Ready_route_uses_one_owner_lease_read_on_a_cache_miss()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await store.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         await AuthorityLocationTestFixture.PublishActorAsync(
             store,
@@ -33,7 +33,7 @@ public sealed class LocationResolverTests
         Assert.Equal(1, counted.LeaseReads);
     }
 
-    private sealed class CountingLeaseStore(ZLinkInMemoryLocationStore store)
+    private sealed class CountingLeaseStore(ZLinkInMemoryLocationRepository store)
         : ZLinkLocationStoreTestDouble
     {
         internal int LeaseReads { get; private set; }
@@ -1190,7 +1190,7 @@ public sealed class LocationResolverTests
         await host.DisposeAsync();
     }
 
-    private static async ValueTask ReserveCreatingActorAsync(ZLinkInMemoryLocationStore store)
+    private static async ValueTask ReserveCreatingActorAsync(ZLinkInMemoryLocationRepository store)
     {
         var actor = InMemoryLocationStoreTests.Actor(OwnerA) with
         {
@@ -1255,7 +1255,7 @@ public sealed class LocationResolverTests
     private static async Task<ResolverFixture> FixtureAsync()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await store.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         var ownerB = await store.ClaimLiveOwnerAsync(OwnerB, TimeSpan.FromMinutes(5));
 
@@ -1272,7 +1272,7 @@ public sealed class LocationResolverTests
     }
 
     private sealed record ResolverFixture(
-        ZLinkInMemoryLocationStore Store,
+        ZLinkInMemoryLocationRepository Store,
         ZLinkStoreLocationResolvers Resolvers,
         ManualTimeProvider Time,
         ZLinkLocationOwnerToken OwnerA,

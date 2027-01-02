@@ -25,7 +25,7 @@ public sealed class InstanceSpotArrivalOrderTests
         bool duringRead
     )
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -99,7 +99,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [Fact]
     public async Task The_target_rechecks_capacity_after_the_first_request_was_routed()
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(shared),
             spotLimit: 1
@@ -137,7 +137,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [Fact]
     public async Task The_first_request_uses_a_serving_candidate_when_admission_closes()
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var left = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var right = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
@@ -175,7 +175,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [InlineData(true)]
     public async Task No_other_run_returns_the_last_confirmed_refusal(bool readFails)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -222,7 +222,7 @@ public sealed class InstanceSpotArrivalOrderTests
         bool duringInitialization
     )
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var owner = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -274,7 +274,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [InlineData(true)]
     public async Task Messages_sent_during_the_activation_run_in_order(bool sameNode)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var host = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var remote = sameNode ? null : await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -301,7 +301,7 @@ public sealed class InstanceSpotArrivalOrderTests
 
     private static async Task SecondMessageRunsBeforeTheReadyRouteAsync(bool joins, bool sameNode)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var owner = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var remote = sameNode ? null : await StartCallerAsync(shared);
         var caller = remote ?? owner;
@@ -409,9 +409,8 @@ public sealed class InstanceSpotArrivalOrderTests
         }
     }
 
-    private static Task<SpotCloseHost> StartCallerAsync(
-        ZLinkInMemoryProviderLocationStore shared
-    ) => SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared), clientOnly: true);
+    private static Task<SpotCloseHost> StartCallerAsync(ZLinkInMemoryLocationStore shared) =>
+        SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared), clientOnly: true);
 
     private static TaskCompletionSource Signal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);

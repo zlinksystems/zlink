@@ -1,49 +1,95 @@
-package systems.zlink.framework.runtime.locations;
+package systems.zlink.framework.locations;
 
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
 
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreFactory;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
-/** Atomic opaque Store used by the built-in in-memory configuration. */
-public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
+/** Official single-process in-memory Location Store provider (Location Store spec §7.1). */
+public final class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
     private static final int MAXIMUM_KEY_BYTES = 1024;
-    private static final int MAXIMUM_ACTIVE_SCANS = 4096;
     private static final long MAXIMUM_ENCODED_PAGE_BYTES = 4L * 1024 * 1024;
     private static final Duration SCAN_RETENTION = Duration.ofMinutes(1);
-    private final Clock clock;
-    // Rows, scan snapshots, and the version counter form one C2 state group.
-    private final ZLinkStateLane stateLane = new ZLinkStateLane();
-    private final Map<String, Entry> rows = new HashMap<>();
-    private final Map<String, ScanSnapshot> snapshots = new HashMap<>();
-    private long version;
+    private static final String GENERATION_FLOOR_KEY = "zlink:v12:generation-floor";
+    private static final String OWNER_COUNTER_KEY = "zlink:v11:owner-counter";
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final HexFormat HEX = HexFormat.of();
 
-    public ZLinkInMemoryProviderLocationStore() {
-        this(Clock.systemUTC());
+    static {
+        ZLinkInMemoryLocationStoreFactory.registerEmptyFactory(
+                clock -> {
+                    Instant base = clock.instant();
+                    return new ZLinkInMemoryLocationStore(
+                            () -> base,
+                            () -> Duration.between(base, clock.instant()).toNanos(),
+                            false);
+                });
     }
 
-    public ZLinkInMemoryProviderLocationStore(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock");
+    private final Instant originWall;
+    private final long originNanos;
+    private final LongSupplier monotonicNanos;
+    private final String versionPrefix;
+    private final ZLinkStateLane stateLane = new ZLinkStateLane();
+    private final Map<String, Entry> rows = new HashMap<>();
+    private final TreeSet<ExpiryEntry> expiryIndex = new TreeSet<>();
+    private final LinkedHashMap<String, ScanSnapshot> snapshots = new LinkedHashMap<>();
+    private long version;
+
+    public ZLinkInMemoryLocationStore() {
+        this(Instant::now, System::nanoTime, true);
+    }
+
+    ZLinkInMemoryLocationStore(
+            Supplier<Instant> wallClock, LongSupplier monotonicNanos, boolean seedInitialCounters) {
+        Objects.requireNonNull(wallClock, "wallClock");
+        this.monotonicNanos = Objects.requireNonNull(monotonicNanos, "monotonicNanos");
+        this.originWall = Objects.requireNonNull(wallClock.get(), "originWall");
+        this.originNanos = this.monotonicNanos.getAsLong();
+        this.versionPrefix = generateVersionPrefix();
+
+        if (seedInitialCounters) {
+            long initialValue = Math.max(1L, originWall.toEpochMilli());
+            byte[] initialBytes = Long.toString(initialValue).getBytes(StandardCharsets.UTF_8);
+            rows.put(GENERATION_FLOOR_KEY, new Entry(initialBytes, nextVersion(), null));
+            rows.put(OWNER_COUNTER_KEY, new Entry(initialBytes, nextVersion(), null));
+        }
+    }
+
+    CompletionStage<Integer> expiryIndexSizeForTesting() {
+        return stateLane.runNowOrQueue(expiryIndex::size);
+    }
+
+    CompletionStage<Integer> entryCountForTesting() {
+        return stateLane.runNowOrQueue(rows::size);
+    }
+
+    CompletionStage<Integer> activeSnapshotCountForTesting() {
+        return stateLane.runNowOrQueue(snapshots::size);
     }
 
     @Override
@@ -53,8 +99,10 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
         String value = requireKey(key);
         return stateLane.runNowOrQueue(
                 () -> {
-                    Instant now = clock.instant();
-                    Entry entry = live(value, now);
+                    Instant now = now();
+                    removeExpired(now);
+                    removeExpiredSnapshots(now);
+                    Entry entry = rows.get(value);
                     return entry == null
                             ? new ZLinkStoreReadMissing(now)
                             : new ZLinkStoreReadFound(entry.value(now));
@@ -82,18 +130,20 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
         }
         return stateLane.runNowOrQueue(
                 () -> {
-                    Instant now = clock.instant();
+                    Instant now = now();
+                    removeExpired(now);
+                    removeExpiredSnapshots(now);
                     var resolved = new ArrayList<ZLinkStoreMutation>(mutations.size());
                     try {
                         for (var condition : conditions) {
-                            if (!matches(condition, now)) {
+                            if (!matches(condition)) {
                                 return new ZLinkStoreWriteConflict(now);
                             }
                         }
                         for (var mutation : mutations) {
                             resolved.add(
                                     mutation instanceof ZLinkStoreAdd add
-                                            ? add.resolve(counterBytes(add.key(), now))
+                                            ? add.resolve(counterBytes(add.key()))
                                             : mutation);
                         }
                     } catch (ArithmeticException corrupt) {
@@ -102,18 +152,18 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                     Map<ZLinkStoreKey, ZLinkStoreVersion> putVersions = new LinkedHashMap<>();
                     for (ZLinkStoreMutation mutation : resolved) {
                         if (mutation instanceof ZLinkStoreDelete delete) {
-                            rows.remove(requireKey(delete.key()));
+                            deleteRow(requireKey(delete.key()));
                         } else if (mutation instanceof ZLinkStorePut put) {
                             String key = requireKey(put.key());
-                            byte[] bytes = put.bytes();
+                            byte[] bytes = put.bytes().clone();
                             Instant expiresAt =
                                     put.retention() == null
                                             ? null
                                             : now.plusMillis(
                                                     ZLinkLocationStoreLimits.retentionMillis(
                                                             put.retention()));
-                            var next = new ZLinkStoreVersion(Long.toUnsignedString(++version));
-                            rows.put(key, new Entry(bytes, next, expiresAt));
+                            ZLinkStoreVersion next = nextVersion();
+                            putRow(key, bytes, next, expiresAt);
                             putVersions.put(put.key(), next);
                         }
                     }
@@ -138,130 +188,155 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             ZLinkLocationStoreLimits.validateCursor(request.cursor().value());
         return stateLane.runNowOrQueue(
                 () -> {
-                    Instant now = clock.instant();
+                    Instant now = now();
+                    removeExpired(now);
                     removeExpiredSnapshots(now);
-                    String snapshotId;
-                    int offset;
-                    List<ZLinkStoreScanItem> items;
-                    Instant storeNow;
-                    if (request.cursor() == null) {
-                        if (snapshots.size() >= MAXIMUM_ACTIVE_SCANS) {
-                            throw new IllegalStateException("Location Store scan capacity is full");
-                        }
-                        snapshotId = UUID.randomUUID().toString();
-                        offset = 0;
-                        storeNow = now;
-                        rows.entrySet()
-                                .removeIf(
-                                        entry ->
-                                                entry.getValue().expiresAt() != null
-                                                        && !entry.getValue()
-                                                                .expiresAt()
-                                                                .isAfter(now));
-                        items =
-                                rows.entrySet().stream()
-                                        .filter(entry -> entry.getKey().startsWith(prefix))
-                                        .sorted(
-                                                Map.Entry.comparingByKey(
-                                                        ZLinkInMemoryProviderLocationStore
-                                                                ::compareUtf8))
-                                        .map(
-                                                entry ->
-                                                        new ZLinkStoreScanItem(
-                                                                new ZLinkStoreKey(entry.getKey()),
-                                                                entry.getValue().value(now)))
-                                        .toList();
-                        snapshots.put(
-                                snapshotId,
-                                new ScanSnapshot(
-                                        prefix, items, storeNow, now.plus(SCAN_RETENTION)));
-                    } else {
+
+                    if (request.cursor() != null) {
                         String[] cursor = request.cursor().value().split(":", 2);
-                        snapshotId = cursor[0];
-                        offset = -1;
+                        String snapshotId = cursor[0];
+                        int offset = -1;
                         if (cursor.length == 2) {
                             try {
                                 offset = Integer.parseInt(cursor[1]);
                             } catch (NumberFormatException invalidOffset) {
-                                // Invalid offsets retain the initial value for the expiry check.
+                                // Invalid offsets retain -1 for the expiry check.
                             }
                         }
                         ScanSnapshot snapshot = snapshots.get(snapshotId);
-                        items =
-                                snapshot == null || !snapshot.prefix().equals(prefix)
-                                        ? null
-                                        : snapshot.items();
-                        storeNow = snapshot == null ? now : snapshot.storeNow();
-                    }
-                    if (items == null || offset < 0 || offset > items.size()) {
-                        snapshots.remove(snapshotId);
-                        return new ZLinkStoreScanExpired();
-                    }
-                    int end = offset;
-                    long encodedBytes = 0;
-                    while (end < items.size() && end - offset < request.limit()) {
-                        ZLinkStoreScanItem item = items.get(end);
-                        long itemBytes =
-                                item.key().value().getBytes(StandardCharsets.UTF_8).length
-                                        + item.value()
-                                                .version()
-                                                .value()
-                                                .getBytes(StandardCharsets.UTF_8)
-                                                .length
-                                        + item.value().bytes().length;
-                        if (end != offset
-                                && encodedBytes + itemBytes > MAXIMUM_ENCODED_PAGE_BYTES) {
-                            break;
+                        if (snapshot == null
+                                || !snapshot.prefix().equals(prefix)
+                                || offset < 0
+                                || offset > snapshot.items().size()) {
+                            return new ZLinkStoreScanExpired();
                         }
-                        encodedBytes += itemBytes;
-                        end++;
+                        int end = sliceEnd(snapshot.items(), offset, request.limit());
+                        List<ZLinkStoreScanItem> page =
+                                List.copyOf(snapshot.items().subList(offset, end));
+                        ZLinkStoreScanCursor next =
+                                end < snapshot.items().size()
+                                        ? new ZLinkStoreScanCursor(snapshotId + ":" + end)
+                                        : null;
+                        if (next == null) {
+                            snapshots.remove(snapshotId);
+                        }
+                        return new ZLinkStoreScanPageResult(
+                                new ZLinkStoreScanPage(page, next, snapshot.storeNow()));
                     }
-                    List<ZLinkStoreScanItem> page = List.copyOf(items.subList(offset, end));
-                    ZLinkStoreScanCursor next =
-                            end < items.size()
-                                    ? new ZLinkStoreScanCursor(snapshotId + ":" + end)
-                                    : null;
-                    if (next == null) {
-                        snapshots.remove(snapshotId);
+
+                    List<ZLinkStoreScanItem> items =
+                            rows.entrySet().stream()
+                                    .filter(entry -> entry.getKey().startsWith(prefix))
+                                    .sorted(
+                                            Map.Entry.comparingByKey(
+                                                    ZLinkInMemoryLocationStore::compareUtf8))
+                                    .map(
+                                            entry ->
+                                                    new ZLinkStoreScanItem(
+                                                            new ZLinkStoreKey(entry.getKey()),
+                                                            entry.getValue().value(now)))
+                                    .toList();
+                    int end = sliceEnd(items, 0, request.limit());
+                    List<ZLinkStoreScanItem> page = List.copyOf(items.subList(0, end));
+                    ZLinkStoreScanCursor next = null;
+                    if (end < items.size()) {
+                        String snapshotId = UUID.randomUUID().toString();
+                        snapshots.put(
+                                snapshotId,
+                                new ScanSnapshot(prefix, items, now, now.plus(SCAN_RETENTION)));
+                        next = new ZLinkStoreScanCursor(snapshotId + ":" + end);
                     }
-                    return new ZLinkStoreScanPageResult(
-                            new ZLinkStoreScanPage(page, next, storeNow));
+                    return new ZLinkStoreScanPageResult(new ZLinkStoreScanPage(page, next, now));
                 });
     }
 
-    private void removeExpiredSnapshots(Instant now) {
-        snapshots.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+    private Instant now() {
+        return originWall.plusNanos(monotonicNanos.getAsLong() - originNanos);
     }
 
-    private byte[] counterBytes(ZLinkStoreKey key, Instant now) {
-        Entry entry = live(requireKey(key), now);
+    private ZLinkStoreVersion nextVersion() {
+        return new ZLinkStoreVersion(versionPrefix + ":" + Long.toUnsignedString(++version));
+    }
+
+    private static String generateVersionPrefix() {
+        byte[] bytes = new byte[16];
+        RANDOM.nextBytes(bytes);
+        return HEX.formatHex(bytes);
+    }
+
+    private void putRow(String key, byte[] bytes, ZLinkStoreVersion next, Instant expiresAt) {
+        Entry previous = rows.get(key);
+        if (previous != null && previous.expiresAt() != null) {
+            expiryIndex.remove(new ExpiryEntry(previous.expiresAt(), key));
+        }
+        if (expiresAt != null) {
+            expiryIndex.add(new ExpiryEntry(expiresAt, key));
+        }
+        rows.put(key, new Entry(bytes, next, expiresAt));
+    }
+
+    private void deleteRow(String key) {
+        Entry removed = rows.remove(key);
+        if (removed != null && removed.expiresAt() != null) {
+            expiryIndex.remove(new ExpiryEntry(removed.expiresAt(), key));
+        }
+    }
+
+    private void removeExpired(Instant now) {
+        while (!expiryIndex.isEmpty() && !expiryIndex.first().expiresAt().isAfter(now)) {
+            ExpiryEntry earliest = expiryIndex.pollFirst();
+            rows.remove(earliest.key());
+        }
+    }
+
+    private void removeExpiredSnapshots(Instant now) {
+        var iterator = snapshots.entrySet().iterator();
+        while (iterator.hasNext()) {
+            if (!iterator.next().getValue().expiresAt().isBefore(now)) {
+                break;
+            }
+            iterator.remove();
+        }
+    }
+
+    private static int sliceEnd(List<ZLinkStoreScanItem> items, int offset, int limit) {
+        int end = offset;
+        long encodedBytes = 0;
+        while (end < items.size() && end - offset < limit) {
+            ZLinkStoreScanItem item = items.get(end);
+            long itemBytes =
+                    item.key().value().getBytes(StandardCharsets.UTF_8).length
+                            + item.value().version().value().getBytes(StandardCharsets.UTF_8).length
+                            + item.value().bytes().length;
+            if (end != offset && encodedBytes + itemBytes > MAXIMUM_ENCODED_PAGE_BYTES) {
+                break;
+            }
+            encodedBytes += itemBytes;
+            end++;
+        }
+        return end;
+    }
+
+    private byte[] counterBytes(ZLinkStoreKey key) {
+        Entry entry = rows.get(requireKey(key));
         return entry == null ? null : entry.bytes();
     }
 
-    private boolean matches(ZLinkStoreCondition condition, Instant now) {
+    private boolean matches(ZLinkStoreCondition condition) {
         if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
-            return sum.matches(key -> counterBytes(key, now));
+            return sum.matches(this::counterBytes);
         }
         if (condition instanceof ZLinkStoreMissingCondition missing) {
-            return live(requireKey(missing.key()), now) == null;
+            return !rows.containsKey(requireKey(missing.key()));
         }
         if (condition instanceof ZLinkStoreValueCondition expected) {
-            Entry current = live(requireKey(expected.key()), now);
+            Entry current = rows.get(requireKey(expected.key()));
             return current != null
                     && Arrays.equals(current.bytes(), requireBytes(expected.expected()));
         }
         var expected = (ZLinkStoreVersionCondition) condition;
-        Entry current = live(requireKey(expected.key()), now);
+        Entry current = rows.get(requireKey(expected.key()));
         return current != null && current.version().equals(expected.expected());
-    }
-
-    private Entry live(String key, Instant now) {
-        Entry entry = rows.get(key);
-        if (entry != null && entry.expiresAt() != null && !entry.expiresAt().isAfter(now)) {
-            rows.remove(key);
-            return null;
-        }
-        return entry;
     }
 
     private static void validateUniqueKeys(
@@ -321,7 +396,7 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
 
     private static byte[] requireBytes(byte[] bytes) {
         requireValueSize(bytes);
-        return bytes.clone();
+        return bytes;
     }
 
     private static void requireValueSize(byte[] bytes) {
@@ -343,6 +418,14 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
     private record Entry(byte[] bytes, ZLinkStoreVersion version, Instant expiresAt) {
         private ZLinkStoreValue value(Instant now) {
             return new ZLinkStoreValue(bytes, version, expiresAt, now);
+        }
+    }
+
+    private record ExpiryEntry(Instant expiresAt, String key) implements Comparable<ExpiryEntry> {
+        @Override
+        public int compareTo(ExpiryEntry other) {
+            int cmp = expiresAt.compareTo(other.expiresAt);
+            return cmp != 0 ? cmp : key.compareTo(other.key);
         }
     }
 

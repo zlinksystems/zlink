@@ -148,7 +148,7 @@ public sealed class BoundSessionDestroyUnboundTests
     }
 
     private static IHost BuildHost(
-        ZLinkInMemoryProviderLocationStore store,
+        ZLinkInMemoryLocationStore store,
         string meshName,
         bool withActors,
         bool withStream
@@ -193,7 +193,7 @@ public sealed class BoundSessionDestroyUnboundTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = deadline.Token;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var mesh = $"du-{(twoNodes ? "2n" : "1n")}-{Guid.NewGuid():N}"[..24];
         using var actorHost = BuildHost(store, mesh, withActors: true, withStream: !twoNodes);
         using var sessionHost = twoNodes
@@ -328,7 +328,7 @@ public sealed class BoundSessionDestroyUnboundTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = deadline.Token;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var mesh = $"rg-{Guid.NewGuid():N}"[..20];
         using var host = BuildHost(store, mesh, withActors: true, withStream: true);
         await host.StartAsync(ct);

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -70,7 +71,7 @@ class ZLinkLocationStoreResolverTest {
 
     @Test
     void explicitUnifiedStoreInstanceIsReusedForAllRoles() {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRegistration registration = new ZLinkLocationRegistration();
         registration.setStoreInstance(store);
 
@@ -127,8 +128,7 @@ class ZLinkLocationStoreResolverTest {
     public static class CountingLocationStore extends ZLinkLocationStoreTestAdapter
             implements systems.zlink.framework.locationprovider.ZLinkLocationStore {
         static final AtomicInteger created = new AtomicInteger();
-        private final ZLinkInMemoryProviderLocationStore opaque =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore opaque = new ZLinkInMemoryLocationStore();
         private final ZLinkInMemoryAuthorityStore authority =
                 new ZLinkInMemoryAuthorityStore(Clock.systemUTC(), ignored -> true);
 

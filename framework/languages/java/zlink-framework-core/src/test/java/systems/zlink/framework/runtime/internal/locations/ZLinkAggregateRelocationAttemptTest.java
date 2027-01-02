@@ -25,14 +25,14 @@ import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
@@ -53,15 +53,12 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @RepeatedTest(20)
     void provider() {
-        exercise(
-                () ->
-                        new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore()));
+        exercise(() -> new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore()));
     }
 
     @RepeatedTest(20)
     void inMemory() {
-        exercise(ZLinkInMemoryLocationStore::new);
+        exercise(ZLinkInMemoryLocationRepository::new);
     }
 
     @Test
@@ -88,7 +85,7 @@ final class ZLinkAggregateRelocationAttemptTest {
         private final ZLinkLocationStore delegate;
 
         PausedCommitProvider() {
-            this(new ZLinkInMemoryProviderLocationStore());
+            this(new ZLinkInMemoryLocationStore());
         }
 
         PausedCommitProvider(ZLinkLocationStore delegate) {
@@ -162,9 +159,8 @@ final class ZLinkAggregateRelocationAttemptTest {
     void onlyTheOwnerAbortsItsRelocation() {
         for (ZLinkLocationRepository store :
                 List.of(
-                        new ZLinkInMemoryLocationStore(),
-                        new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore()))) {
+                        new ZLinkInMemoryLocationRepository(),
+                        new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore()))) {
             var fixture = new Fixture(store);
             var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
             fixture.coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
@@ -183,7 +179,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @Test
     void ownerAbortsItsRelocationAgainAndAfterItsRemoval() {
-        var fixture = new Fixture(new ZLinkInMemoryLocationStore());
+        var fixture = new Fixture(new ZLinkInMemoryLocationRepository());
         abortSource(fixture).join();
         abortSource(fixture).join();
         assertTrue(fixture.read(fixture.primary).relocation().aborted());
@@ -205,7 +201,7 @@ final class ZLinkAggregateRelocationAttemptTest {
     @org.junit.jupiter.params.provider.ValueSource(
             strings = {"same relocation", "removed", "new owner", "unchanged version"})
     void sourceCleanupRechecksTheAuthorityAfterAWriteConflict(String concurrentChange) {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var conflict = new java.util.concurrent.atomic.AtomicBoolean();
         var writes = new java.util.concurrent.atomic.AtomicInteger();
         var storeWithConflict =
@@ -334,9 +330,10 @@ final class ZLinkAggregateRelocationAttemptTest {
                 };
         ZLinkLocationRepository store =
                 storeKind.equals("inMemory")
-                        ? new ZLinkInMemoryLocationStore(clock)
+                        ? new ZLinkInMemoryLocationRepository(clock)
                         : new ZLinkProviderLocationRepository(
-                                new ZLinkInMemoryProviderLocationStore(clock));
+                                systems.zlink.framework.locations
+                                        .ZLinkInMemoryLocationStoreTestAccess.create(clock));
         var expired = new java.util.concurrent.atomic.AtomicBoolean();
         var writes = new java.util.concurrent.atomic.AtomicInteger();
         var tracked =
@@ -395,7 +392,7 @@ final class ZLinkAggregateRelocationAttemptTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"clear", "abort"})
     void missingRecordConflictFollowsFirstDecision(String operation) {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var inject = new java.util.concurrent.atomic.AtomicBoolean();
         var missing = new java.util.concurrent.atomic.AtomicBoolean();
         var writes = new java.util.concurrent.atomic.AtomicInteger();
@@ -458,7 +455,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @Test
     void sourceTerminalReadsAgainWhenOnlyTheRelocationChanged() {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var writes = new java.util.concurrent.atomic.AtomicInteger();
         var inject = new java.util.concurrent.atomic.AtomicBoolean();
         var tracked =
@@ -527,7 +524,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @RepeatedTest(20)
     void inventoryCleanupFailureLeavesSameFenceRecordsAfterProgressRemoval() {
-        assertInventoryDeleteFailureLeavesRecords(new ZLinkInMemoryProviderLocationStore());
+        assertInventoryDeleteFailureLeavesRecords(new ZLinkInMemoryLocationStore());
     }
 
     static void assertInventoryDeleteFailureLeavesRecords(ZLinkLocationStore store) {
@@ -569,8 +566,8 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @RepeatedTest(20)
     void clearingProgressAfterSealWithoutAggregateRecordDeletesSameFenceInventory() {
-        var inMemory = new ZLinkInMemoryLocationStore();
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var inMemory = new ZLinkInMemoryLocationRepository();
+        var provider = new ZLinkInMemoryLocationStore();
         assertAll(
                 () -> assertClearsSameFenceInventory(inMemory, inMemory),
                 () ->
@@ -614,7 +611,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @RepeatedTest(20)
     void aggregateRecordKeepsInventoryUntilTerminalCleanup() {
-        assertAggregateRecordKeepsInventory(new ZLinkInMemoryProviderLocationStore());
+        assertAggregateRecordKeepsInventory(new ZLinkInMemoryLocationStore());
     }
 
     static void assertAggregateRecordKeepsInventory(ZLinkLocationStore store) {
@@ -714,7 +711,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @Test
     void abortedAggregateClearsMatchingRelocationAndInventory() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var fixture = new Fixture(repository);
         fixture.prepare(1, fixture.captured, fixture.target).join();
@@ -788,7 +785,7 @@ final class ZLinkAggregateRelocationAttemptTest {
     void commitAndAttemptReplacementConvergeWhenCleanupRetiresInventory() {
         // 1. Concurrent cleanup during commit -> STALE (not DATA_LOST).
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
             var cleanupTriggered = new AtomicBoolean();
             var repositoryRef =
@@ -846,7 +843,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
         // 2. Concurrent cleanup during attempt replacement -> conflict (not DATA_LOST).
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
             var cleanupTriggered = new AtomicBoolean();
             var setupRepo = new ZLinkProviderLocationRepository(backing);
@@ -902,7 +899,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
         // 3. True corruption (PREPARED aggregate intact, root missing) -> DATA_LOST for both.
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
             var repo = new ZLinkProviderLocationRepository(backing);
             var fixture = new Fixture(repo);
@@ -964,7 +961,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @Test
     void commitAdoptsAlreadyNormalizedTargetAfterCleanup() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var repo = new ZLinkProviderLocationRepository(backing);
         var fixture = new Fixture(repo);
         var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
@@ -992,7 +989,7 @@ final class ZLinkAggregateRelocationAttemptTest {
     @Test
     void abortedRelocationRetryDoesNotAdoptLaterNormalizedRelocationOnSameTarget()
             throws Exception {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var repo = new ZLinkProviderLocationRepository(backing);
         var holdRead = new AtomicBoolean();
         var reachedRead = new CompletableFuture<Void>();
@@ -1315,7 +1312,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
     @Test
     void providerReplacementPreservesAggregateRecord() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
         fixture.prepare(1, fixture.captured, fixture.target).join();
         var key = ZLinkProviderAuthorityRepository.aggregateKey(FENCE);

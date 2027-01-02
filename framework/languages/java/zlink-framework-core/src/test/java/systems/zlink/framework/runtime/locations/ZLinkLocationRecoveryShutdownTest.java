@@ -62,7 +62,7 @@ final class ZLinkLocationRecoveryShutdownTest {
         try (var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(
-                                new ZLinkInMemoryLocationStore(
+                                new ZLinkInMemoryLocationRepository(
                                         Clock.fixed(Instant.EPOCH, ZoneOffset.UTC))),
                         "recovery-terminal",
                         Duration.ofSeconds(15),
@@ -105,7 +105,7 @@ final class ZLinkLocationRecoveryShutdownTest {
         try (var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(
-                                new ZLinkInMemoryLocationStore(
+                                new ZLinkInMemoryLocationRepository(
                                         Clock.fixed(Instant.EPOCH, ZoneOffset.UTC))),
                         "recovery-before-drain",
                         Duration.ofSeconds(15),
@@ -175,7 +175,7 @@ final class ZLinkLocationRecoveryShutdownTest {
         var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(
-                                new ZLinkInMemoryLocationStore(
+                                new ZLinkInMemoryLocationRepository(
                                         Clock.fixed(Instant.EPOCH, ZoneOffset.UTC))),
                         "dg4104",
                         Duration.ofSeconds(15),

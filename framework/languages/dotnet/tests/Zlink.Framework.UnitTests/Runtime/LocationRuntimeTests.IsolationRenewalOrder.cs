@@ -15,7 +15,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -91,7 +91,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -152,7 +152,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -214,7 +214,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -264,7 +264,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -320,7 +320,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -364,7 +364,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         var services = new ServiceCollection();
@@ -477,7 +477,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);
@@ -520,7 +520,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var gate = new IsolationScanGateStore(backing);
         var repository = new ZLinkProviderLocationRepository(gate, time);
         await using var host = await DiscardedAuthorityHost.Start(store: repository, time);

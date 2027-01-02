@@ -33,7 +33,7 @@ public sealed class RelocatedActorLocalPushTests
     public async Task Same_node_deferred_join_keeps_the_bound_reply_between_pushes()
     {
         var probe = new PushProbe();
-        var stores = new ZLinkInMemoryProviderLocationStore();
+        var stores = new ZLinkInMemoryLocationStore();
         using var host = BuildHost(ActorNode, probe, stores, peer: null, includeRoom: true);
         await host.StartAsync();
         try
@@ -94,7 +94,7 @@ public sealed class RelocatedActorLocalPushTests
     public async Task Actor_pushes_to_its_client_after_moving_to_the_node_of_the_session()
     {
         var probe = new PushProbe();
-        var stores = new ZLinkInMemoryProviderLocationStore();
+        var stores = new ZLinkInMemoryLocationStore();
         var actorHost = BuildHost(ActorNode, probe, stores, peer: null);
         IHost? sessionHost = null;
         var failures = new ZLinkFailureCollector();
@@ -173,7 +173,7 @@ public sealed class RelocatedActorLocalPushTests
     private static IHost BuildHost(
         string name,
         PushProbe probe,
-        ZLinkInMemoryProviderLocationStore stores,
+        ZLinkInMemoryLocationStore stores,
         IHost? peer,
         bool includeRoom = false
     )

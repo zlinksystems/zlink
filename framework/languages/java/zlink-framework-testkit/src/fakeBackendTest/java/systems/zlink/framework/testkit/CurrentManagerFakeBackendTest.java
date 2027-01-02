@@ -11,7 +11,7 @@ import systems.zlink.framework.actors.ZLinkActorCreateCall;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateCall;
@@ -24,7 +24,7 @@ final class CurrentManagerFakeBackendTest {
     @Test
     void actorAndSpotManagersExposeCurrentFluentCallsAgainstFakeBackend() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var mesh =
                 options.addRouteMesh("game")
                         .listen("inproc://current-manager")

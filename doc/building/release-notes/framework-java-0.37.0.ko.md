@@ -2,6 +2,10 @@
 
 # ZLink Java Framework 0.37.0 릴리스 노트
 
+## 공개 API 변경
+
+- Java와 Kotlin용 공식 단일 프로세스 메모리 위치 저장소 `systems.zlink.framework.locations.ZLinkInMemoryLocationStore`(`ZLinkLocationStore` 구현)를 추가했습니다. 단조 시계 기반 저장소 시각, 생성 시각 기반 초기 카운터, 인스턴스별 고유 version 접두사, 만료 항목과 scan snapshot의 분할 상환 정리를 제공합니다(Location Store §7.1).
+
 ## 동작 변경
 
 - Entry Spot으로 돌아온 Actor의 다음 message가 Entry Spot `onJoinedActor` 이후에 실행되도록 Spot membership §4.1에 맞춥니다. (#1807)

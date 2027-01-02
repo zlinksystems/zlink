@@ -38,7 +38,7 @@ public sealed class StreamDisconnectProgressTests
             options.DefaultRequestTimeout = TimeSpan.FromSeconds(2);
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = options
                 .AddRouteMesh("disconnect-progress")
                 .Listen("tcp://127.0.0.1:0")

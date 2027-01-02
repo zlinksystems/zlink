@@ -41,6 +41,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
@@ -50,7 +51,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
@@ -1036,7 +1036,7 @@ final class ZLinkProviderCreationTerminalTest {
 
     static final class RecordingProvider implements ZLinkLocationStore {
         final StoreClock clock;
-        final ZLinkInMemoryProviderLocationStore delegate;
+        final ZLinkInMemoryLocationStore delegate;
         final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
         Consumer<ZLinkStoreWriteRequest> conflictNextWrite;
         Consumer<ZLinkStoreWriteRequest> beforeNextWrite;
@@ -1044,7 +1044,9 @@ final class ZLinkProviderCreationTerminalTest {
 
         RecordingProvider(StoreClock clock) {
             this.clock = clock;
-            delegate = new ZLinkInMemoryProviderLocationStore(clock);
+            delegate =
+                    systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                            clock);
         }
 
         List<ZLinkStorePut> terminalPuts() {

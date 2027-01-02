@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkPageRequest;
@@ -31,6 +32,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalR
 import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreFactory;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -78,14 +80,14 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-public final class ZLinkInMemoryLocationStore
+public final class ZLinkInMemoryLocationRepository
         implements ZLinkLocationRepository, ZLinkLocationStore {
 
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final Clock clock;
     private final ZLinkOwnerLeaseWaitTracker ownerLeaseWait;
     final ZLinkInMemoryAuthorityStore authority;
-    private final ZLinkInMemoryProviderLocationStore opaque;
+    private final ZLinkInMemoryLocationStore opaque;
     private final Map<String, LeaseRow> leases = new HashMap<>();
     private long ownerLeaseGeneration;
     private final RowTable<ZLinkMeshNodeDescriptor> meshNodes = new RowTable<>();
@@ -93,18 +95,19 @@ public final class ZLinkInMemoryLocationStore
     private final RowTable<ZLinkFanoutPublisherDescriptor> fanoutPublishers = new RowTable<>();
     private final RowTable<ZLinkClientServerServerDescriptor> clientServers = new RowTable<>();
 
-    public ZLinkInMemoryLocationStore() {
+    public ZLinkInMemoryLocationRepository() {
         this(Clock.systemUTC(), System::nanoTime, Duration.ZERO);
     }
 
-    public ZLinkInMemoryLocationStore(Clock clock) {
+    public ZLinkInMemoryLocationRepository(Clock clock) {
         this(clock, System::nanoTime, Duration.ZERO);
     }
 
-    ZLinkInMemoryLocationStore(Clock clock, LongSupplier monotonicNanos, Duration releaseWait) {
+    ZLinkInMemoryLocationRepository(
+            Clock clock, LongSupplier monotonicNanos, Duration releaseWait) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, releaseWait);
-        this.opaque = new ZLinkInMemoryProviderLocationStore(clock);
+        this.opaque = ZLinkInMemoryLocationStoreFactory.createEmpty(clock);
         this.authority =
                 new ZLinkInMemoryAuthorityStore(
                         stateLane,

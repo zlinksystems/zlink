@@ -19,7 +19,7 @@ import systems.zlink.framework.locations.etcd.EtcdTestServer;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreFactory;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -58,7 +58,10 @@ final class ZLinkActorCreationStoreContentionTest {
                 var etcd = server == null ? null : new ZLinkEtcdLocationStore(server.options())) {
             var store =
                     new RecordingStore(
-                            etcd == null ? new ZLinkInMemoryProviderLocationStore() : etcd,
+                            etcd == null
+                                    ? ZLinkInMemoryLocationStoreFactory.createEmpty(
+                                            java.time.Clock.systemUTC())
+                                    : etcd,
                             actorLimit,
                             creationCount,
                             "authority\0actor\0" + idPrefix,
