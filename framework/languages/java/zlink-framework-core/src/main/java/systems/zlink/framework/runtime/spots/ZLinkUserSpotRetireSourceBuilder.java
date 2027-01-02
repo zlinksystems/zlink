@@ -88,10 +88,6 @@ final class ZLinkUserSpotRetireSourceBuilder {
         return pendingBoundaries.cancelledByDirectClose();
     }
 
-    boolean hasPendingBoundary() {
-        return pendingBoundaries.hasPendingReservation();
-    }
-
     ZLinkUserSpotRetireSourceBuilder(
             String meshName,
             RoutingId localNodeRid,

@@ -15,6 +15,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Gate;
+import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.HeldCall;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Kind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -29,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkHostCloseOrderTest {
     @Test
@@ -68,6 +72,74 @@ final class ZLinkHostCloseOrderTest {
                 closed.get(5, TimeUnit.SECONDS);
             } finally {
                 clearGates();
+            }
+        }
+    }
+
+    @Test
+    void directCloseDuringDescriptorRollbackAfterDeadlineReturnsShutdownRequested()
+            throws Exception {
+        var prepareEntered = new CompletableFuture<Void>();
+        var prepareResult = new CompletableFuture<ServiceWireV1.ServiceRecord>();
+        try (var hosts =
+                new Hosts(
+                        null,
+                        node ->
+                                (ZLinkInternalMeshNode)
+                                        Proxy.newProxyInstance(
+                                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                                (proxy, method, args) -> {
+                                                    if (method.getName()
+                                                            .equals(
+                                                                    "requestCanonicalRelocationPrepare")) {
+                                                        prepareEntered.complete(null);
+                                                        return prepareResult;
+                                                    }
+                                                    try {
+                                                        return method.invoke(node, args);
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                }))) {
+            hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var descriptorKey = new AtomicReference<ZLinkStoreKey>();
+            var rollbackGate = new Gate();
+            hosts.sourceStore.onWrite =
+                    request -> {
+                        if (descriptorKey.get() == null) {
+                            request.mutations().stream()
+                                    .filter(
+                                            mutation ->
+                                                    mutation.key().value().contains("mesh-node"))
+                                    .findFirst()
+                                    .ifPresent(
+                                            mutation ->
+                                                    descriptorKey.compareAndSet(
+                                                            null, mutation.key()));
+                        }
+                    };
+            var move = hosts.relocate(Duration.ofMillis(250)).toCompletableFuture();
+            try {
+                await(hosts.sourceStore.relocatingPublished);
+                await(prepareEntered);
+                assertTrue(descriptorKey.get() != null);
+                hosts.sourceStore.heldWrite.set(new HeldCall(descriptorKey.get(), rollbackGate));
+                await(rollbackGate.entered);
+
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                awaitCondition(
+                        () -> hosts.source.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                rollbackGate.release.complete(null);
+                prepareResult.completeExceptionally(new IllegalStateException("test cleanup"));
+
+                var result = move.get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, result.reason());
+                closed.get(5, TimeUnit.SECONDS);
+            } finally {
+                rollbackGate.release.complete(null);
+                prepareResult.completeExceptionally(new IllegalStateException("test cleanup"));
             }
         }
     }
@@ -249,12 +321,13 @@ final class ZLinkHostCloseOrderTest {
                 await(entered);
                 long next = ZLinkSerialExecutionQueueTestAccess.nextSequence(lane);
                 var move = hosts.relocate(Duration.ofSeconds(30));
-                var retire = ZLinkFrameworkRuntimeTestAccess.spotRetire(hosts.source);
                 if (lane.sharedSpotGate() == null) {
                     awaitCondition(
                             () -> ZLinkSerialExecutionQueueTestAccess.nextSequence(lane) > next);
                 } else {
-                    awaitCondition(() -> ZLinkSpotRuntimeTestAccess.hasPendingBoundary(retire));
+                    await(hosts.sourceStore.relocatingPublished);
+                    awaitCondition(
+                            () -> ZLinkSerialExecutionQueueTestAccess.hasSharedGateWork(lane));
                 }
                 start.complete(null);
                 var closed = await(closing);

@@ -79,10 +79,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         return pendingBoundaries.cancelledByDirectClose();
     }
 
-    boolean hasPendingBoundary() {
-        return pendingBoundaries.hasPendingReservation();
-    }
-
     //  Command 42 sender. A bound Session cannot relocate when the peer does
     //  not support the exact seal/high-water barrier.
     private final ZLinkSessionRelocationPeerClient sessionSealer;
