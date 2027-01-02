@@ -10,6 +10,7 @@ namespace Zlink.Framework.Locations.Etcd.Tests;
 internal sealed class EtcdProxy : IAsyncDisposable
 {
     private readonly TcpListener listener;
+    private readonly Func<CancellationToken, ValueTask<TcpClient>> acceptClient;
     private readonly CancellationTokenSource stop = new();
     private readonly List<Task> connections = [];
     private readonly Uri upstream;
@@ -70,7 +71,8 @@ internal sealed class EtcdProxy : IAsyncDisposable
         int? prefix = null,
         bool pause = false,
         int port = 0,
-        Stopwatch? clock = null
+        Stopwatch? clock = null,
+        Func<CancellationToken, ValueTask<TcpClient>>? acceptClient = null
     )
     {
         Clock = clock ?? Stopwatch.StartNew();
@@ -78,6 +80,7 @@ internal sealed class EtcdProxy : IAsyncDisposable
         this.prefix = prefix;
         listener = new(IPAddress.Loopback, port);
         listener.Start(0);
+        this.acceptClient = acceptClient ?? (token => listener.AcceptTcpClientAsync(token));
         Available = Clock.Elapsed;
         if (!pause)
             Resume();
@@ -85,17 +88,45 @@ internal sealed class EtcdProxy : IAsyncDisposable
         accepting = Accept(stop.Token);
     }
 
+    internal static bool IsExpectedCloseFailure(Exception error, bool stopRequested) =>
+        stopRequested
+        && error
+            is OperationCanceledException
+                or ObjectDisposedException
+                or SocketException
+                {
+                    SocketErrorCode: SocketError.OperationAborted or SocketError.Interrupted,
+                };
+
     private async Task Accept(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
-            var client = await listener.AcceptTcpClientAsync(token);
+            TcpClient client;
+            try
+            {
+                client = await acceptClient(token);
+            }
+            catch (Exception error)
+                when (IsExpectedCloseFailure(error, token.IsCancellationRequested))
+            {
+                return;
+            }
             var session = new Session(Clock.Elapsed);
             var first = Interlocked.Increment(ref Count) == 1;
             (first ? Accepted : NextAccepted).TrySetResult(session.Accepted);
             connections.Add(Relay(client, first, session, token));
             if (first)
-                await next.Task.WaitAsync(token);
+            {
+                try
+                {
+                    await next.Task.WaitAsync(token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+            }
         }
     }
 
@@ -246,18 +277,20 @@ internal sealed class EtcdProxy : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await stop.CancelAsync();
-        listener.Stop();
         try
         {
+            await stop.CancelAsync();
+            listener.Stop();
             await accepting;
+            try
+            {
+                await Task.WhenAll(connections);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        try
+        finally
         {
-            await Task.WhenAll(connections);
+            stop.Dispose();
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        stop.Dispose();
     }
 }
