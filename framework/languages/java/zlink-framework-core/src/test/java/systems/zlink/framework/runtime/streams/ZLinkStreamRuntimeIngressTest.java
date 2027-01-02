@@ -4554,7 +4554,8 @@ final class ZLinkStreamRuntimeIngressTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void failedBindChecksSealDeadlineAndRecordsOnlyLiveResults(boolean expired) throws Exception {
+    void failedBindReturnsAndRecordsBindingAbsentRegardlessOfWaitDuration(boolean delayed)
+            throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
         var stream = new PendingBindingStream();
         var clock = new AtomicLong();
@@ -4590,17 +4591,13 @@ final class ZLinkStreamRuntimeIngressTest {
                         .toCompletableFuture();
         stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertFalse(pending.isDone());
-        if (expired) clock.addAndGet(Duration.ofDays(1).toNanos());
+        if (delayed) clock.addAndGet(Duration.ofDays(1).toNanos());
         stream.installation.completeExceptionally(new IllegalStateException("bind failed"));
         assertThrows(CompletionException.class, binding::join);
         var absent = ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT;
-        if (expired) {
-            assertNull(pending.get(5, TimeUnit.SECONDS));
-            var changed = sessionSeal(seal.relocation(), ref, PEER_A, 2);
-            assertEquals(absent, sealResult(runtime, ref, changed));
-            return;
-        }
-        assertEquals(absent, pending.get(5, TimeUnit.SECONDS).result());
+        var reply = pending.get(5, TimeUnit.SECONDS);
+        org.junit.jupiter.api.Assertions.assertNotNull(reply);
+        assertEquals(absent, reply.result());
         assertEquals(absent, sealResult(runtime, ref, seal));
         var changed = sessionSeal(seal.relocation(), ref, PEER_A, 2);
         var failure =
@@ -4608,6 +4605,280 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(
                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
+    }
+
+    @Test
+    void installedSealReconcilesImmediatelyAndRepliesSealedAfterLateIngressDrain()
+            throws Exception {
+        var inFlightStarted = new CountDownLatch(1);
+        var inFlightRelay = new CompletableFuture<Void>();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> relayBoundActorAsync(
+                            RoutingId sessionRid,
+                            String actorId,
+                            long sourceSessionSequence,
+                            ZLinkStreamHeader header,
+                            List<Message> parts) {
+                        if (actorId.equals("slow-drain-actor")
+                                && header.packetName().equals("slow-relay")) {
+                            inFlightStarted.countDown();
+                            return inFlightRelay;
+                        }
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var clock = new AtomicLong();
+        var stateLane = new ZLinkStateLane();
+        var fixture =
+                startReplacement(
+                        stream,
+                        stateLane,
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        clock::get,
+                        new HashMap<>(),
+                        Duration.ofSeconds(30));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkBackendActorRef ref = bindLocalActor(fixture, session, "slow-drain-actor");
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(ref.actorId()).orElseThrow();
+        TestSession.dispatchHook =
+                (current, dispatch) ->
+                        dispatch.packetName().equals("slow-relay")
+                                ? owner.find(ref.actorId())
+                                        .orElseThrow()
+                                        .relay(dispatch, ZLinkMessage.empty())
+                                : null;
+        stream.enqueue(PEER_A, frame("slow-relay", "{}"));
+        assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS));
+
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(111, 112),
+                        ref,
+                        PEER_A,
+                        bindingGeneration);
+        try {
+            var pending =
+                    fixture.runtime()
+                            .handleSessionRelocationSeal(
+                                    MESH, seal.session().nodeRid(), ref.nodeRid(), seal)
+                            .toCompletableFuture();
+            stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertFalse(pending.isDone(), "command 43 must wait for accepted ingress to drain");
+            assertEquals(
+                    RoutingId.from("relocation-target"),
+                    fixture.requestedPeer().get(),
+                    "peer reconcile must start when the seal is installed");
+            assertEquals(7L, fixture.requestedGeneration().get());
+
+            clock.addAndGet(Duration.ofSeconds(31).toNanos());
+            inFlightRelay.complete(null);
+            var reply = pending.get(5, TimeUnit.SECONDS);
+            org.junit.jupiter.api.Assertions.assertNotNull(
+                    reply, "installed live seal must not drop command 43 after late drain");
+            assertTrue(reply.sealed());
+            assertEquals(0, stream.disconnectCalls.get());
+        } finally {
+            inFlightRelay.complete(null);
+        }
+    }
+
+    @Test
+    void expiredSealClosesSessionAndDoesNotReplySealedWhenIngressFinishesLate() throws Exception {
+        var inFlightStarted = new CountDownLatch(1);
+        var inFlightRelay = new CompletableFuture<Void>();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> relayBoundActorAsync(
+                            RoutingId sessionRid,
+                            String actorId,
+                            long sourceSessionSequence,
+                            ZLinkStreamHeader header,
+                            List<Message> parts) {
+                        if (actorId.equals("expired-drain-actor")
+                                && header.packetName().equals("slow-relay")) {
+                            inFlightStarted.countDown();
+                            return inFlightRelay;
+                        }
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var fixture = startReplacement(stream, Duration.ofMillis(40));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkBackendActorRef ref = bindLocalActor(fixture, session, "expired-drain-actor");
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(ref.actorId()).orElseThrow();
+        TestSession.dispatchHook =
+                (current, dispatch) ->
+                        dispatch.packetName().equals("slow-relay")
+                                ? owner.find(ref.actorId())
+                                        .orElseThrow()
+                                        .relay(dispatch, ZLinkMessage.empty())
+                                : null;
+        stream.enqueue(PEER_A, frame("slow-relay", "{}"));
+        assertTrue(inFlightStarted.await(5, TimeUnit.SECONDS));
+
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(113, 114),
+                        ref,
+                        PEER_A,
+                        bindingGeneration);
+        var pending =
+                fixture.runtime()
+                        .handleSessionRelocationSeal(
+                                MESH, seal.session().nodeRid(), ref.nodeRid(), seal)
+                        .toCompletableFuture();
+        try {
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> pending.get(5, TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertInstanceOf(
+                    ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+        } finally {
+            inFlightRelay.complete(null);
+        }
+        assertEquals(
+                List.of(
+                        "error:Session relocation route update timed out: expired-drain-actor",
+                        "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void pendingBindExceedingSealTimeoutStillInstallsSealAndArmsDeadlineFromInstall()
+            throws Exception {
+        TestSession.replacementMode = ReplacementMode.PENDING;
+        var stream = new PendingBindingStream();
+        FakeStream transport = stream;
+        var clock = new AtomicLong();
+        var stateLane = new ZLinkStateLane();
+        var fixture =
+                startReplacement(
+                        stream,
+                        stateLane,
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        clock::get,
+                        new HashMap<>(),
+                        Duration.ofMillis(120));
+        var runtime = fixture.runtime();
+        runtimes.add(runtime);
+        var session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor =
+                fixture.actors()
+                        .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = fixture.actors().currentRef(actor);
+        var binding =
+                runtime.sessionActors("stream", PEER_A)
+                        .bind(new ActorRef(ref.actorId(), ref.generation(), MESH, ref.nodeRid()))
+                        .toCompletableFuture();
+        stream.acknowledged.get(5, TimeUnit.SECONDS);
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(115, 116), ref, PEER_A, 1);
+        var pending =
+                runtime.handleSessionRelocationSeal(MESH, ref.nodeRid(), ref.nodeRid(), seal)
+                        .toCompletableFuture();
+        stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertFalse(pending.isDone());
+        assertNull(fixture.requestedPeer().get());
+
+        clock.addAndGet(Duration.ofDays(1).toNanos());
+        Thread.sleep(180);
+        assertFalse(pending.isDone());
+        assertEquals(0, transport.disconnectCalls.get());
+
+        stream.installation.complete(null);
+        binding.get(5, TimeUnit.SECONDS);
+        var reply = pending.get(5, TimeUnit.SECONDS);
+        org.junit.jupiter.api.Assertions.assertNotNull(reply);
+        assertTrue(reply.sealed());
+        assertEquals(RoutingId.from("relocation-target"), fixture.requestedPeer().get());
+        assertEquals(
+                List.of(
+                        "error:Session relocation route update timed out: " + REPLACEMENT_ACTOR,
+                        "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void sealSkipsSelfTargetReconcileAndIgnoresReconcileHookFailure() throws Exception {
+        var stream = new FakeStream();
+        var fixture = startReplacement(stream);
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkBackendActorRef ref = bindLocalActor(fixture, session, "self-target-actor");
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(ref.actorId()).orElseThrow();
+        var selfTargetSeal =
+                new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(117, 118),
+                        new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                "actor-owner", 11, ref.nodeRid(), 3, "store-v1"),
+                        ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(ref, 3, 7, 11),
+                        new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                RoutingId.from("session-owner-node"),
+                                3,
+                                "session-owner",
+                                5,
+                                PEER_A,
+                                bindingGeneration),
+                        RoutingId.from("session-owner-node"),
+                        3);
+        var selfReply =
+                fixture.runtime()
+                        .handleSessionRelocationSeal(
+                                MESH,
+                                selfTargetSeal.session().nodeRid(),
+                                ref.nodeRid(),
+                                selfTargetSeal)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+        org.junit.jupiter.api.Assertions.assertNotNull(selfReply);
+        assertTrue(selfReply.sealed());
+        assertNull(
+                fixture.requestedPeer().get(),
+                "peer reconcile must not be requested when target is the Session owner itself");
+
+        ZLinkBackendActorRef hookRef = bindLocalActor(fixture, session, "hook-failure-actor");
+        long hookBindingGeneration = owner.boundBindingGeneration(hookRef.actorId()).orElseThrow();
+        var hookSeal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(119, 120),
+                        hookRef,
+                        PEER_A,
+                        hookBindingGeneration);
+        var hookReply =
+                owner.applyRelocationSealCommand(
+                                hookSeal,
+                                () -> {
+                                    throw new IllegalStateException("reconcile hook failed");
+                                })
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+        org.junit.jupiter.api.Assertions.assertNotNull(hookReply);
+        assertTrue(hookReply.sealed());
     }
 
     @Test
