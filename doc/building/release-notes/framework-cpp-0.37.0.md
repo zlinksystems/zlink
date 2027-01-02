@@ -7,7 +7,7 @@
 - The inter-server wire format has changed to protobuf, so 0.37.0 servers do not connect to 0.36.x or older servers. Do not mix 0.36.x and 0.37.0 servers; upgrade all servers together. (#66)
 - The Location Store creation terminal record (`creation-operation-terminal-v2`) also moved to protobuf. With no migration, deploy after the deadline plus five minutes of any in-flight creation. (#66)
 - 0.37.0 servers refuse to start against a Location Store previously used by 0.36.x or earlier. Provision a fresh Location Store before deploying. (#624)
-- etcd is now the only official Location Store provider; the Redis and PostgreSQL Location Store providers have been removed. (#624)
+- etcd is now the only official Location Store provider; the Redis and PostgreSQL Location Store providers have been removed. Prebuilt and Conan packages for all four platforms include the etcd library, so applications do not need to prepare it separately. (#624, #1597)
 - The separate Relocation Store has been removed; host relocation now runs using the Location Store alone. Remove Relocation Store registration from server configuration. (#624)
 
 ## Public API and new features
@@ -23,7 +23,13 @@
 - The Protobuf extension no longer exposes `register_payload_serializer`. Use generated Protobuf DTOs or register a custom serializer with the Framework serializer registry. (#114)
 - When draining a host fails to roll back and the host terminates, `Relocate` always completes with `Blocked`/`RelocationFailed`. (#2072)
 - Existing Actors and Spots continue running within their execution-right window while the Location Store is unreachable instead of stopping immediately. (#624)
+- Waiting messages now have a memory limit (5% of the host memory limit, up to 512 MiB); when reached, receiving pauses and senders wait. (#56)
+- When creating an Actor or Spot, if the first host refuses before reserving a slot, creation now retries on another host, reducing creation failures seen by applications. (#1898)
+- Default worker thread counts now derive from `budget = max(2, available CPUs - Core I/O threads)` (default 4 Core I/O threads): completion workers `max(2, budget / 2)` and channel handler workers `max(2, budget - completion)`. Explicitly configured values remain unchanged. (#550)
 - Removed the default 16 MiB message size limit on ClientServer channels. Set an explicit limit via options if needed. (#1355)
+- `actor_ref_t::mesh_name()` now returns the actual mesh name even on a host with a single MeshNode. (#1853)
+- Fixed a bug where hosts with multiple MeshNodes could route to the wrong MeshNode by matching both `MeshName` and `RID`. (#1838, #1853)
+- Fixed Runtime monitoring active Spot counts so Spots that have relocated out are no longer counted as active. (#2002)
 - When an Actor joins a Spot, the Session route switch is now published before Actor lifecycle callbacks run. (#1300)
 - An Actor returning to its Entry Spot now waits for Entry Spot `onJoinedActor` to finish before processing its next message. (#1794)
 - Calling `leaveActor` inside a remote Join's `onJoinedActor` is now supported. (#1794)

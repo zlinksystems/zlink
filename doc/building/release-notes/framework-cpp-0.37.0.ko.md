@@ -7,7 +7,7 @@
 - 서버 사이의 메시지 형식이 protobuf로 바뀌어 0.36.x 이하 서버와는 연결되지 않습니다. 0.36.x와 0.37.0을 섞어 운영하지 말고 모든 서버를 함께 올리세요. (#66)
 - Location Store의 생성 완료 기록(`creation-operation-terminal-v2`)도 protobuf 형식으로 바뀌었습니다. 별도 이관 없이, 진행 중이던 생성 작업의 기한(deadline)에서 5분이 지난 뒤 배포하세요. (#66)
 - 0.36.x 이하 버전이 사용하던 Location Store로는 서버가 시작되지 않습니다. 새 Location Store를 준비해 배포하세요. (#624)
-- 공식 Location Store provider를 etcd 하나로 통일하고 Redis·PostgreSQL Location Store provider를 제거했습니다. (#624)
+- 공식 Location Store provider를 etcd 하나로 통일하고 Redis·PostgreSQL Location Store provider를 제거했습니다. 4개 플랫폼 prebuilt·Conan 패키지에 etcd 라이브러리가 함께 포함되므로 앱이 별도로 준비하지 않아도 됩니다. (#624, #1597)
 - 별도 Relocation Store를 제거해 Host 이전이 Location Store만으로 동작합니다. 서버 설정에서 Relocation Store 등록을 제거하세요. (#624)
 
 ## 공개 API 및 새 기능
@@ -23,7 +23,13 @@
 - Protobuf 확장에서 `register_payload_serializer`를 제거했습니다. Protobuf 생성 DTO를 사용하거나 Framework serializer registry에 사용자 serializer를 등록하세요. (#114)
 - 서버를 비우다 되돌리지 못해 host가 끝나면 `Relocate`의 결과가 언제나 `Blocked`/`RelocationFailed`입니다. (#2072)
 - Location Store에 연결할 수 없는 동안에도 기존 Actor와 Spot이 즉시 중단되지 않고 실행권 유효 범위 안에서 계속 동작합니다. (#624)
+- 처리를 기다리는 메시지의 메모리에 상한(host 메모리 한도의 5%, 최대 512 MiB)이 생겨, 상한에 닿으면 받기를 멈추고 보내는 쪽이 기다립니다. (#56)
+- Actor나 Spot을 만들 때 첫 host가 자리를 잡기 전에 거절하면 다른 host에서 다시 시도해, 앱이 받던 생성 실패가 줄어듭니다. (#1898)
+- 기본 worker 스레드 수가 Core I/O 스레드(기본 4개)를 뺀 예산 `budget = max(2, 가용 CPU 수 - Core I/O 스레드 수)` 기준으로 조정됩니다(완료 worker `max(2, budget / 2)`, 채널 핸들러 worker `max(2, budget - 완료 worker)`). 직접 지정한 값은 그대로 유지됩니다. (#550)
 - ClientServer 채널의 기본 16 MiB 메시지 크기 제한을 제거했습니다. 필요하면 옵션으로 직접 상한을 지정하세요. (#1355)
+- `actor_ref_t::mesh_name()`이 MeshNode가 하나인 host에서도 실제 Mesh 이름을 돌려줍니다. (#1853)
+- 한 host에 MeshNode가 여럿일 때 `MeshName`과 `RID`를 함께 비교해, 다른 MeshNode로 잘못 라우팅되던 문제를 고쳤습니다. (#1838, #1853)
+- 이전이 끝난 Spot이 Runtime monitoring의 활성 Spot 개수에 남지 않도록 고쳤습니다. (#2002)
 - Actor가 Spot에 참여할 때 Actor 생명주기 콜백보다 먼저 Session 경로 전환이 게시됩니다. (#1300)
 - Entry Spot으로 돌아온 Actor의 다음 메시지가 Entry Spot `onJoinedActor` 이후에 실행됩니다. (#1794)
 - 원격 Join의 `onJoinedActor` 안에서도 `leaveActor`를 호출할 수 있습니다. (#1794)
