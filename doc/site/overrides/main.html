@@ -16,6 +16,16 @@
 
 {% block extrahead %}
   {{ super() }}
+  {% if page and page.canonical_url %}
+    {%- if page.canonical_url.endswith("/") -%}
+      {%- set markdown_url = page.canonical_url ~ "index.md" -%}
+    {%- elif page.canonical_url.endswith(".html") -%}
+      {%- set markdown_url = page.canonical_url[:-5] ~ ".md" -%}
+    {%- else -%}
+      {%- set markdown_url = page.canonical_url ~ "/index.md" -%}
+    {%- endif -%}
+    <link rel="alternate" type="text/markdown" href="{{ markdown_url }}">
+  {% endif %}
   {% if is_zlink_homepage %}
     <script type="application/ld+json">
       {
