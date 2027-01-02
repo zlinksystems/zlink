@@ -709,6 +709,7 @@ export class ZLinkStoreLocationResolvers
       return await this.executeSpotRowRead(key, cacheKey, cacheEpoch, cached, signal);
     }
 
+    let retrying = false;
     for (;;) {
       throwIfAborted(signal);
       const step = await this.lane.run(() => {
@@ -802,9 +803,10 @@ export class ZLinkStoreLocationResolvers
         throw error;
       }
 
-      if (step.kind === 'init' || row !== undefined) {
+      if (step.kind === 'init' || row !== undefined || retrying) {
         return row;
       }
+      retrying = true;
     }
   }
 
@@ -1434,6 +1436,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       return unwrapSpotReadOutcome(outcome);
     }
 
+    let retrying = false;
     for (;;) {
       throwIfAborted(signal);
       const step = await this.lane.run(() => this.beginOrJoinReadCore(key));
@@ -1454,7 +1457,8 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       }
 
       if (outcome.kind === 'ready') return outcome.target;
-      if (step.isInitiator) return unwrapSpotReadOutcome(outcome);
+      if (step.isInitiator || retrying) return unwrapSpotReadOutcome(outcome);
+      retrying = true;
     }
   }
 
