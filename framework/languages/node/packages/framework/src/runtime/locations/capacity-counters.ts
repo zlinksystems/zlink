@@ -8,7 +8,7 @@ import {
   ZLinkFrameworkException
 } from '../../contracts';
 import type { ZLinkCapacityVector } from './internal-location-contracts';
-import { storeKey } from './in-memory-provider-location-store';
+import { storeKey } from './provider-store-helpers';
 import { canonicalPlacementObjectKind, routingIdHexSegment } from './opaque-record-key';
 import { readStoreCounter } from './provider-write-request';
 

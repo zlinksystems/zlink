@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -65,7 +66,7 @@ function createManualClock() {
 }
 
 test('ZLinkLocationRuntime fires onOwnerAdmissionChanged(false) at fencing deadline even while renewOwnerLease hangs', async () => {
-  const baseStore = new framework.ZLinkInMemoryLocationStore();
+  const baseStore = new framework.ZLinkInMemoryLocationRepository();
   let hangRenew = false;
   let releaseRenew;
   const origRenew = baseStore.renewOwnerLease.bind(baseStore);
@@ -128,7 +129,7 @@ test('ZLinkLocationRuntime fires onOwnerAdmissionChanged(false) at fencing deadl
 });
 
 test('ClientServer server sets router.peerWeight=0 on fencing, preserves weight edits while fenced, and restores on lease recovery', async () => {
-  const baseStore = new framework.ZLinkInMemoryLocationStore();
+  const baseStore = new framework.ZLinkInMemoryLocationRepository();
   let hangRenew = false;
   let releaseRenew;
   const origRenew = baseStore.renewOwnerLease.bind(baseStore);
@@ -180,7 +181,7 @@ test('ClientServer server sets router.peerWeight=0 on fencing, preserves weight 
         sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const sockets = new ZLinkChannelSocketRegistry(registration, adapter, {});
   const discovery = new framework.ZLinkClientServerLocationRuntime(
@@ -340,7 +341,7 @@ test('Fenced Server dispatcher returns Rejected error reply for requests and dro
 
 test('ClientServer discovery follows announced owner admission when live ownerAdmissionOpen disagrees during start', async () => {
   const clock = createManualClock();
-  const store = new framework.ZLinkInMemoryLocationStore(
+  const store = new framework.ZLinkInMemoryLocationRepository(
     () => new Date(clock.monotonicNowMs()),
     clock.monotonicNowMs
   );
@@ -375,7 +376,7 @@ test('ClientServer discovery follows announced owner admission when live ownerAd
         sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
@@ -447,7 +448,7 @@ test('ClientServer discovery follows announced owner admission when live ownerAd
 
 test('ClientServer discovery does not evaluate the deadline clock ahead of the owner admission notice on start', async () => {
   const clock = createManualClock();
-  const store = new framework.ZLinkInMemoryLocationStore(
+  const store = new framework.ZLinkInMemoryLocationRepository(
     () => new Date(clock.monotonicNowMs()),
     clock.monotonicNowMs
   );
@@ -523,7 +524,7 @@ test('ClientServer discovery does not evaluate the deadline clock ahead of the o
         sendHandlers: [{ packetName: 'notice', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const sockets = new ZLinkChannelSocketRegistry(
     registration,

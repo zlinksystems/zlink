@@ -43,6 +43,7 @@ export type {
   ZLinkStoreWriteRequest,
   ZLinkStoreWriteResult
 } from './Locations/Stores';
+export { ZLinkInMemoryLocationStore } from './Locations/ZLinkInMemoryLocationStore';
 export { ZLinkLocationRole } from './Locations/Values';
 export { ZLinkFrameworkRuntimeState, ZLinkObjectRole } from './Locations/Rows';
 export type {

@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
@@ -8,7 +9,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 async function open(t) {
   const c = { mono: 1000, wallShift: 0, fail: false, failProvider: false };
-  const backing = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(1000));
+  const backing = createEmptyInMemoryLocationStoreForTesting(() => new Date(1000));
   const provider = {
     read: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.read(...a)),
     write: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.write(...a)),

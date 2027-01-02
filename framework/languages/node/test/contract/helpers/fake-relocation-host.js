@@ -1,10 +1,7 @@
 'use strict';
 
-const {
-  ZLinkFrameworkRuntimeHost,
-  ZLinkInMemoryProviderLocationStore,
-  createFrameworkRegistration
-} = require('../../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../fixtures/in-memory-location-store');
+const { ZLinkFrameworkRuntimeHost, createFrameworkRegistration } = require('../../../packages/framework/dist/internal');
 
 function createFakeConnectableSocket(kind) {
   const socket = {
@@ -214,7 +211,7 @@ async function createFakeRelocationHost({
   spotNodes,
   nodeRid = 'source',
   pollingIntervalMs = 5,
-  provider = new ZLinkInMemoryProviderLocationStore(),
+  provider = createEmptyInMemoryLocationStoreForTesting(),
   peersForMesh,
   start = true
 }) {

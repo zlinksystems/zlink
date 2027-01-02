@@ -1,5 +1,5 @@
 import type { ZLinkStoreKey } from '../../contracts';
-import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './provider-store-helpers';
 import type { ZLinkAggregateFence } from './internal-location-contracts';
 
 export const AGGREGATE_PREFIX = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate:';
