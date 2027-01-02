@@ -1,9 +1,0 @@
-{
-  "id": "matchA",
-  "locationEndpoint": "http://127.0.0.1:2379",
-  "locationNamespace": "zlink",
-  "meshEndpoint": "tcp://127.0.0.1:0",
-  "streamEndpoint": null,
-  "bootstrapMatchmaking": true,
-  "roomCapacity": 2147483647
-}

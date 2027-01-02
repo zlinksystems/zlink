@@ -1,5 +1,7 @@
 # Node/TypeScript Tutorial
 
+이 튜토리얼은 `Server`와 `Client`가 서로 다른 프로세스에서 같은 메시를 사용한다. 두 프로세스가 Spot과 Actor의 위치를 공유하려면 etcd가 필요하다. 모든 역할을 한 프로세스에서 실행하면 메모리 저장소로 충분하다. 외부 서비스 없이 첫 요청을 보내려면 [시작 안내](../quickstart/README.ko.md)를 따라 한다.
+
 기능별 guide가 코드를 읽는 프로그램이다. 이 디렉터리는
 [`../../dotnet/tutorial/`](../../dotnet/tutorial/)의 **Channel 메시징과 id로 호출하는 Spot**을
 Node로 구현한다. Actor·STREAM은 다루지 않는다.

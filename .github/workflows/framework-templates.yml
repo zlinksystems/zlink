@@ -268,7 +268,7 @@ jobs:
 
   # The templates name the version of this commit, which the registry may not have yet.
   location-image:
-    if: needs.plan.outputs.source == 'local' && needs.plan.outputs.count != '0'
+    if: needs.plan.outputs.source == 'local' && (needs.plan.outputs.count != '0' || needs.plan.outputs.cpp_count != '0')
     name: Local Location server image
     runs-on: ubuntu-24.04
     needs: plan
@@ -544,10 +544,10 @@ jobs:
           include-hidden-files: true
 
   template-cpp:
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.cpp_count != '0' && needs.packages-cpp.result != 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.cpp_count != '0' && needs.packages-cpp.result != 'failure' && needs.location-image.result != 'failure' }}
     name: ${{ matrix.lang }} ${{ matrix.template }}
     runs-on: ${{ fromJSON(needs.plan.outputs.cpp_runner) }}
-    needs: [plan, packages-cpp]
+    needs: [plan, packages-cpp, location-image]
     strategy:
       fail-fast: false
       # The self-hosted build PC is shared; two template builds at a time.
@@ -593,6 +593,15 @@ jobs:
         with:
           name: template-packages-${{ matrix.package }}
           path: ${{ env.PACKAGES_DIR }}
+
+      - uses: actions/download-artifact@v7
+        if: env.TEMPLATE_SOURCE == 'local'
+        with:
+          name: template-location-server-image
+
+      - name: Load the Location server image of this commit
+        if: env.TEMPLATE_SOURCE == 'local'
+        run: docker load -i location-server-image.tar.gz
 
       - name: Build and run the e2e
         shell: bash

@@ -2,6 +2,8 @@
 
 # C++ Tutorial
 
+This tutorial runs `Server` and `Client` in separate processes on the same mesh. They need etcd to share Spot and Actor locations. An in-memory store suffices when one process hosts all roles. Follow the [quickstart](../quickstart/README.md) to send your first request without external services.
+
 The program the feature guides read their code from. Follow the chapters one by one and this
 program grows in the same order. It is the `.NET Tutorial` ported to C++: the four kinds of
 Channel messaging (RouteMesh request and one-way, node direct call, ClientServer, Fanout),

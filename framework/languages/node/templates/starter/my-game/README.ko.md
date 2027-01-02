@@ -8,12 +8,12 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario connect`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-Session node 한 개가 WebSocket으로 STREAM 연결을 받습니다. Location server는 object 위치와 lease를 저장합니다. 호스팅, 진단, stdin 제어와 연결 검증을 제공합니다. 게임 패킷, 인증, Actor, Spot, Entry, 구독은 등록하지 않습니다.
+`./run-server.sh`를 실행하면 한 프로세스에서 플레이어 접속, 방, Ping API와 메모리 위치 저장소가 함께 실행됩니다. 같은 프로그램에 구성 이름을 주면 역할별로 나눠 실행할 수 있습니다.
 
 ```mermaid
 flowchart LR
-    Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / lease| Location["Location server"]
+    Client["STREAM 클라이언트"] -->|WebSocket| Server["single: 접속, 방, API, 메모리 저장소"]
+
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 그 게임에 맞는 노드, Spot, Actor, 메시지를 설계합니다. 이 템플릿의 이름을 바꾸거나 폴더 안에서 직접 수정해 새 게임으로 사용하지 않습니다.
@@ -22,7 +22,7 @@ flowchart LR
 
 ## 준비 및 빌드
 
-Docker와 Compose v2를 준비합니다. 로컬 서버는 Node.js 22 이상과 npm이 필요합니다. Windows 래퍼는 PowerShell 7을 UTF-8과 프로세스 범위 실행 정책으로 실행합니다.
+Node.js 22 이상과 npm, Bash 또는 PowerShell 7이 필요합니다. Docker와 Compose v2는 컨테이너 빌드와 격리된 컨테이너 시험에서만 사용합니다. 로컬 빌드는 `npm ci` 후 `npm run build`를 실행합니다.
 
 공개 Framework 0.34.0과 binding 1.26.0을 사용합니다. 아래 명령은 TypeScript를 컴파일하고 기본 typed JSON serializer에 사용하는 schema를 생성합니다. Docker는 `Dockerfile`에 명시된 Node.js와 Docker CLI 이미지 버전을 사용하며 재사용 가능한 build layer를 유지합니다.
 
@@ -48,15 +48,15 @@ Docker와 Compose v2를 준비합니다. 로컬 서버는 Node.js 22 이상과 n
 .\run-e2e.cmd
 ```
 
-PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Location server와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드와 Location server를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
+`run-server`는 패키지를 설치하고 빌드한 뒤 기본 구성 `single`을 실행합니다. Ctrl+C로 종료합니다. 포트를 바꾸려면 실행 전에 `STREAM_BIND=ws://127.0.0.1:7010`을 지정합니다.
 
-e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 격리 `connect`에서는 drain과 종료도 검사합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 이때도 Location server는 Docker에서 실행합니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
+`run-e2e`는 `.logs/server.json`에 기록된 서버에 연결합니다. Docker 없이 별도 프로세스에서 연결과 배치 중단, 종료까지 확인하려면 `./run-e2e.sh --local` 또는 `.\run-e2e.cmd -Local`을 실행합니다. 기존 빌드를 재사용할 때는 `--no-build` 또는 `-NoBuild`를 추가합니다.
 
 `.logs/run-<id>/`에는 노드 설정, `*.out.log`, `*.err.log`, `*.flow.log`와 실패 상세 파일을 저장합니다. 연결 e2e는 별도 폴더에 client 결과를 저장합니다. Docker 빌드와 정리 로그는 `.logs/docker-<project>/`에 저장합니다.
 
 ## 클라이언트 연결
 
-기본 Session listener는 `server/config/session.json`의 `ws://127.0.0.1:0`입니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh와 Location server는 내부 endpoint입니다.
+`players`의 기본 주소는 `ws://0.0.0.0:7000`입니다. 같은 PC에서는 `ws://127.0.0.1:7000`으로 접속합니다. 포트를 0으로 지정하면 `READY`에서 OS가 배정한 포트를 확인할 수 있습니다.
 
 공개 connector가 STREAM handshake를 완료한 뒤 연결을 닫습니다. 게임 패킷을 추가할 때는 typed DTO와 handler, e2e 시나리오를 함께 추가합니다.
 
@@ -70,11 +70,11 @@ e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결�
 
 | Client        | Connector 설치                                                                                                                                                                                           | 문서                                                                                                                                                                         |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unity         | Native와 Editor는 NuGetForUnity로 `Zlink.Stream.Connector`를 복원합니다. WebGL은 `com.zlink.stream-connector.webgl` UPM Git 패키지를 사용합니다.                                                         | [Unity README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Unity/README.md)                                                                 |
-| Unreal        | `framework/languages/cpp/connector/engines/unreal`을 `Plugins/ZLinkStreamConnector`에 복사하고 `ThirdParty/ZLink`에 native connector를 패키징합니다.                                                     | [Unreal README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Unreal/README.md)                                                               |
+| Unity         | Native와 Editor는 NuGetForUnity로 `Zlink.Stream.Connector`를 복원합니다. WebGL은 `com.zlink.stream-connector.webgl` UPM Git 패키지를 사용합니다.                                                         | [Unity README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Unity/README.md)                                                                  |
+| Unreal        | `framework/languages/cpp/connector/engines/unreal`을 `Plugins/ZLinkStreamConnector`에 복사하고 `ThirdParty/ZLink`에 native connector를 패키징합니다.                                                     | [Unreal README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Unreal/README.md)                                                                |
 | Godot         | .NET은 NuGet 패키지 `Zlink.Stream.Connector`를 설치하고 `dotnet restore`를 실행합니다. GDExtension은 Framework prebuilt와 호환되는 `godot-cpp`로 빌드합니다. .NET 예제는 Web export를 지원하지 않습니다. | [.NET](https://docs.zlink.systems/dotnet/guide/stream-connector/12-engine-integration/), [C++](https://docs.zlink.systems/cpp/guide/stream-connector/12-engine-integration/) |
 | Cocos Creator | Web target은 `npm install @zlink-systems/stream-connector@<version>`으로 설치합니다.                                                                                                                     | [TypeScript 엔진 통합](https://docs.zlink.systems/node/guide/stream-connector/12-engine-integration/)                                                                        |
-| Axmol         | `framework/languages/cpp/connector/engines/axmol`을 `third_party/zlink_axmol_connector`로 복사하고 `zlink::stream_connector`를 링크합니다.                                                               | [Axmol README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Axmol/README.md)                                                                 |
+| Axmol         | `framework/languages/cpp/connector/engines/axmol`을 `third_party/zlink_axmol_connector`로 복사하고 `zlink::stream_connector`를 링크합니다.                                                               | [Axmol README](https://github.com/zlinksystems/zlink/blob/main/framework/languages/engines/Axmol/README.md)                                                                  |
 | 브라우저      | `npm install @zlink-systems/stream-connector@<version>`으로 설치하고 package root를 import합니다.                                                                                                        | [TypeScript connector](https://docs.zlink.systems/node/guide/stream-connector/)                                                                                              |
 | C++           | Framework prebuilt를 설치하고 `find_package(zlink_stream_connector_cpp CONFIG REQUIRED)`로 `zlink::stream_connector`를 링크합니다.                                                                       | [C++ connector](https://docs.zlink.systems/cpp/guide/stream-connector/)                                                                                                      |
 | .NET          | `dotnet add package Zlink.Stream.Connector --version <version>`                                                                                                                                          | [.NET connector](https://docs.zlink.systems/dotnet/guide/stream-connector/)                                                                                                  |
@@ -111,7 +111,7 @@ try {
 
 ## Docker e2e
 
-서버가 실행 중이지 않으면 runner와 각 노드를 컨테이너에서 실행합니다. 노드는 runner의 network namespace를 공유하므로 루프백과 OS 할당 포트를 사용할 수 있습니다. Runner는 고유 Compose 프로젝트와 실행별 Location server를 쓰고 종료 시 해당 실행의 자원을 정리합니다. 시나리오 또는 정리 실패 시 종료 코드는 0이 아닙니다.
+Docker로 실행하면 서버와 클라이언트가 네트워크를 공유합니다. 실행마다 고유한 Compose 프로젝트를 만들고 끝나면 해당 컨테이너를 정리합니다.
 
 `connect`는 connector를 연결하고 해제합니다. 격리 실행은 drain marker와 정상 종료도 확인합니다.
 
@@ -140,8 +140,27 @@ try {
 - **ObjectGeneration.** 같은 ID에 속하는 서로 다른 논리 인스턴스를 구분합니다. [가이드](https://docs.zlink.systems/node/guide/server/34-activation-lifetime/#object-generation)
 - **준비 상태.** Host가 Framework의 `Serving`을 관찰한 뒤 `READY`를 출력합니다. [가이드](https://docs.zlink.systems/node/guide/server/12-operations/#wait-for-serving)
 
-## 배포 순서
+## 여러 대로 실행하기
 
-Location server를 준비하고 `locationEndpoint`와 `locationNamespace`(기본값 `zlink`)를 설정합니다. `node dist/server/session/main.js server/config/session.json`을 시작하고 `READY`의 실제 STREAM 주소를 사용합니다. Docker `node` 이미지에서는 설정을 `/template/node.json`에 마운트하고 stdin을 유지합니다.
+`npm ci`와 `npm run build`로 한 번 빌드합니다. `docker compose up -d location`으로 공유 저장소를 초기화한 뒤 세 터미널에서 같은 프로그램을 실행합니다. `HOST_IP`는 각 서버가 다른 서버에 알릴 주소입니다. 같은 PC에서는 아래처럼 루프백 주소를 씁니다. 세 프로세스에 같은 `ETCD_ENDPOINT`를 지정합니다. 기본값은 `http://127.0.0.1:2379`이고 네임스페이스는 `zlink`입니다.
+
+```bash
+HOST_IP=127.0.0.1 node dist/server/main.js api
+HOST_IP=127.0.0.1 node dist/server/main.js room
+HOST_IP=127.0.0.1 node dist/server/main.js session
+```
+
+| 구성            | 역할                           | 수신 주소                                  |
+| --------------- | ------------------------------ | ------------------------------------------ |
+| `single` (기본) | rooms, api, api-calls, players | 루프백 TCP 자동 포트 두 개와 `STREAM_BIND` |
+| `session`       | room-calls, api-calls, players | TCP 7102와 `STREAM_BIND`                   |
+| `room`          | rooms, api-calls               | TCP 7101                                   |
+| `api`           | api                            | TCP 7201                                   |
+
+[server/main.ts](server/main.ts)에서 구성을 선택하고 [server/parts.ts](server/parts.ts)에서 같은 역할을 등록합니다. 모르는 이름이면 시작 전에 오류를 냅니다. 구성을 바꾸려면 서버를 다시 시작합니다. 시작 로그에서 실제 주소를 확인할 수 있습니다.
+
+```text
+Started layout=single store=in-memory roles=rooms,api,api-calls,players listeners=game=tcp://127.0.0.1:34555,api=tcp://127.0.0.1:34863,players=ws://127.0.0.1:7000
+```
 
 클라이언트 연결을 닫은 뒤 stdin으로 `drain`을 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인하고 `shutdown`을 보낸 뒤 정상 종료를 확인합니다.

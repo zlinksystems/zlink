@@ -22,7 +22,7 @@ for argument in "$@"; do
   esac
 done
 mkdir -p "$ROOT/.logs"
-if ! $attach && ! $local_mode && ! $build_only && ! $check_only && server_running; then
+if [[ " ${arguments[*]} " != *" --multi "* ]] && ! $attach && ! $local_mode && ! $build_only && ! $check_only && server_running; then
   attach=true
 fi
 if $attach; then

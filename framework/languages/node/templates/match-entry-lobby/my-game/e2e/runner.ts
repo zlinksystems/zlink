@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
@@ -16,14 +16,10 @@ import {
   type Endpoints,
   type Foreground
 } from './run-support';
-import {
-  Limits,
-  Scenarios,
-  Control,
-  NodeEntrypoints,
-  type NodeRole
-} from '../server/shared/constants';
-import type { NodeConfig } from '../server/shared/config';
+import { Limits, Scenarios, Control, type NodeRole } from '../server/shared/constants';
+import type { NodeConfig as HostConfig } from '../server/shared/config';
+
+type NodeConfig = Omit<HostConfig, 'meshEndpoint'> & { locationEndpoint: string };
 
 // Scenario failures are nested AggregateErrors; print every level so the cause reaches the CI log (#5312).
 inspect.defaultOptions.depth = null;
@@ -112,11 +108,13 @@ class NodeProcess {
     args: string[],
     logDir: string,
     sequence: number,
+    environment: Record<string, string>,
     foreground: boolean
   ) {
     this.out = createWriteStream(`${logDir}/${config.id}-${sequence}.out.log`);
     const err = createWriteStream(`${logDir}/${config.id}-${sequence}.err.log`);
     this.child = spawn(command, args, {
+      env: { ...process.env, ...environment },
       detached: foreground,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
@@ -245,7 +243,12 @@ async function main(): Promise<void> {
     checkStructure(args[1]);
     return;
   }
-  const selected = selectScenarios(args);
+  const multi = args.includes('--multi');
+  const requested = selectScenarios(args.filter((arg) => arg !== '--multi'));
+  const selected = multi ? requested : requested.filter((name) => name !== 'update');
+  if (selected.length !== requested.length)
+    console.log('Skipping update: node replacement requires --multi.');
+  if (!selected.length) throw new Error('update requires --multi');
   checkStructure();
   let passed = 0;
   const { interrupt, dispose } = createInterrupt();
@@ -256,7 +259,7 @@ async function main(): Promise<void> {
       const runId = randomUUID();
       const logDir = `.logs/run-${runId}`;
       mkdirSync(logDir, { recursive: true });
-      if (await runCluster(name, runId, logDir, undefined, interrupt)) {
+      if (await runCluster(name, runId, logDir, multi, undefined, interrupt)) {
         console.log(`✓ ${name}`);
         passed++;
       } else if (interrupt.signal.aborted) {
@@ -274,6 +277,7 @@ async function runCluster(
   name: string | undefined,
   runId: string,
   logDir: string,
+  multi: boolean,
   foreground?: Foreground,
   interrupt?: RunInterrupt
 ): Promise<boolean> {
@@ -439,11 +443,18 @@ async function runCluster(
     }
   }
   async function start(config: NodeConfig, role: NodeRole): Promise<NodeProcess> {
-    const path = `${logDir}/${config.id}.json`;
-    writeFileSync(path, JSON.stringify(config, null, 2));
-    const entrypoint = `dist/${NodeEntrypoints[role].replace(/\.ts$/, '.js')}`;
+    const environment: Record<string, string> = {
+      NODE_ID: config.id,
+      HOST_IP: '127.0.0.1',
+      MESH_PORT: '0',
+      ETCD_ENDPOINT: config.locationEndpoint,
+      STREAM_BIND: config.streamEndpoint ?? '',
+      ROOM_CAPACITY: String(config.roomCapacity),
+      BOOTSTRAP_MATCHMAKING: String(config.bootstrapMatchmaking)
+    };
     let command = process.execPath;
-    let args = ['--require', './dist/server/shared/diagnostics.js', entrypoint, path];
+    let args = ['--require', './dist/server/shared/diagnostics.js', 'dist/server/main.js'];
+    if (role !== 'single') args.push(role);
     stopSignal?.throwIfAborted();
     if (dockerProject) {
       const container = `${dockerProject}-${config.id.toLowerCase()}-${runId}-${all.length}`;
@@ -463,62 +474,64 @@ async function runCluster(
           ownerLabel,
           '--network',
           `container:${runner}`,
+          ...Object.entries(environment).flatMap(([key, value]) => ['-e', key + '=' + value]),
           image,
-          ...args.slice(0, -1),
-          '/template/node.json'
+          ...args
         ],
-        `${config.id}-create-${all.length}`,
-        stopSignal
-      );
-      await docker(
-        ['cp', path, `${container}:/template/node.json`],
-        `${config.id}-config-${all.length}`,
+        config.id + '-create-' + all.length,
         stopSignal
       );
       command = 'docker';
       args = ['start', '-a', '-i', container];
     }
-    const node = new NodeProcess(config, role, command, args, logDir, all.length, !!foreground);
+    const node = new NodeProcess(
+      config,
+      role,
+      command,
+      args,
+      logDir,
+      all.length,
+      environment,
+      !!foreground
+    );
     all.push(node);
     nodes.set(config.id, node);
     return node;
   }
   try {
     stopSignal?.throwIfAborted();
-    console.log('[location] Starting');
-    const location = await startLocation();
-    console.log('[location] Ready');
-    const structure = JSON.parse(readFileSync('zlink.structure.json', 'utf8')) as {
-      nodes: { role: string; config: string | null }[];
-    };
-    const applicationNodes = structure.nodes
-      .filter((n) => n.role === 'match' || n.role === 'session')
-      .map((node) => {
-        assert(node.config);
-        return {
-          role: node.role as NodeRole,
-          config: JSON.parse(readFileSync(node.config, 'utf8')) as NodeConfig
-        };
+    const location = multi ? await startLocation() : '';
+    // Bootstrap before another match host can receive the fixed Spot.
+    const applicationNodes: { role: NodeRole; config: NodeConfig }[] = [];
+    function add(role: NodeRole, id: string, bootstrapMatchmaking: boolean) {
+      applicationNodes.push({
+        role,
+        config: {
+          id,
+          bootstrapMatchmaking,
+          locationEndpoint: location,
+          roomCapacity: role === 'match' ? RunRoomCapacity : 2147483647,
+          streamEndpoint:
+            role === 'match'
+              ? null
+              : foreground
+                ? process.env.STREAM_BIND || 'ws://0.0.0.0:7000'
+                : 'ws://127.0.0.1:0'
+        }
       });
-    // The bootstrap owner must create Matchmaking before other placement hosts start.
-    applicationNodes.sort(
-      (a, b) =>
-        Number(a.role === 'session') - Number(b.role === 'session') ||
-        Number(b.config.bootstrapMatchmaking) - Number(a.config.bootstrapMatchmaking)
-    );
+    }
+    if (multi) {
+      add('match', 'matchA', true);
+      add('match', 'matchB', false);
+      add('session', 'session', false);
+    } else add('single', 'single', true);
     for (const node of applicationNodes) {
       stopSignal?.throwIfAborted();
-      const cfg = node.config;
-      if (!foreground && node.role === 'match') cfg.roomCapacity = RunRoomCapacity;
-      cfg.locationEndpoint = location;
-      cfg.locationNamespace = 'zlink';
-      cfg.meshEndpoint = 'tcp://127.0.0.1:0';
-      if (node.role === 'session') cfg.streamEndpoint = 'ws://127.0.0.1:0';
-      const started = await start(cfg, node.role);
+      const started = await start(node.config, node.role);
       await started.ready(stopSignal);
     }
     const ready = await Promise.all([...nodes.values()].map((n) => n.ready(stopSignal)));
-    const session = [...nodes.values()].find((n) => n.role === 'session');
+    const session = [...nodes.values()].find((n) => n.role !== 'match');
     assert(session);
     const endpoint = ready.find((r) => r.id === session.config.id)!.endpoint;
     if (foreground) {
@@ -632,7 +645,9 @@ export async function serve(
   publish: Foreground['publish']
 ): Promise<void> {
   checkStructure();
-  process.exitCode = (await runCluster(undefined, runId, logDir, { signal, publish })) ? 0 : 1;
+  process.exitCode = (await runCluster(undefined, runId, logDir, false, { signal, publish }))
+    ? 0
+    : 1;
 }
 
 export async function attach(args: string[], endpoints: Endpoints): Promise<void> {

@@ -32,6 +32,14 @@ encoding.
 
 ---
 
+## Running one process or several
+
+When connections, rooms and APIs run in one process, register the in-memory Location Store (`zlink::framework::in_memory_location_store_t`) from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID. For automatic failover, cluster three Location servers on separate machines and register all three addresses in the application.
+
+When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.
+
 ## Systems It Is Built For
 
 It's designed for systems where several server processes split responsibilities and

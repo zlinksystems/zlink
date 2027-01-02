@@ -2,6 +2,8 @@
 
 # C++ Tutorial
 
+이 튜토리얼은 `Server`와 `Client`가 서로 다른 프로세스에서 같은 메시를 사용한다. 두 프로세스가 Spot과 Actor의 위치를 공유하려면 etcd가 필요하다. 모든 역할을 한 프로세스에서 실행하면 메모리 저장소로 충분하다. 외부 서비스 없이 첫 요청을 보내려면 [시작 안내](../quickstart/README.ko.md)를 따라 한다.
+
 기능별 guide가 코드를 읽는 프로그램이다. 각 장은 이전 단계에 기능을 추가한다. `.NET Tutorial`의
 C++ 구현이며, Channel 메시징(RouteMesh 요청·단방향, node 직접 호출, ClientServer, Fanout), handler
 filter, runtime weight 변경, Spot, Actor, Location, STREAM,

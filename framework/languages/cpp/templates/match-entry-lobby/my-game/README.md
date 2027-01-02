@@ -16,16 +16,29 @@ flowchart LR
 
 This source serves both `action-entry-lobby` and `fps-entry-lobby`. The structure ID is `action-entry-lobby`.
 
+With no argument, `single` hosts sessions, matchmaking and rooms in one process. Locations live in memory until shutdown. The default suite runs hit, wall, input and reconnect. Stop the server and run `./run-e2e.sh --multi` or `.\run-e2e.cmd -Multi` to run those four scenarios plus the update scenario that replaces a node.
+
+For a distributed deployment, start etcd with `docker compose up -d --wait location`. Export the same ETCD_ENDPOINT in each terminal. Wait for READY from each server before starting the next one.
+
+```bash
+export ETCD_ENDPOINT="http://$(docker compose port location 2379)"
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./build/bin/my-game-server match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./build/bin/my-game-server match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./build/bin/my-game-server session
+```
+
+Set HOST_IP to an address reachable by peers. NODE_ID defaults to the layout name. ROOM_CAPACITY limits rooms per host. Only the first match host should bootstrap matchmaking (BOOTSTRAP_MATCHMAKING defaults to true). `STREAM_BIND` = `ws://0.0.0.0:7000`, `ETCD_ENDPOINT` = `http://127.0.0.1:2379`.
+
 ## Server and e2e
 
-Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose to run the Location server.
+Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and, for distributed tests, Docker Compose to run the Location server.
 
 | Shell | Start the server | Run e2e in a second terminal |
 | --- | --- | --- |
 | Bash | `./run-server.sh` | `./run-e2e.sh` |
 | Windows (PowerShell 7) | `.\run-server.cmd` | `.\run-e2e.cmd` |
 
-Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Location server. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `update`, which replaces a Play node.
+Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the host. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `update`, which replaces a Play node.
 
 Each run saves node stdout (`*.out.log`), stderr (`*.err.log`), Framework message-flow (`*.flow.log`) and failure details (`failure.log`, on failure) under `.logs/run-<id>/`. Build and Docker Compose logs are also under `.logs/`. See [한국어](README.ko.md).
 
@@ -39,7 +52,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Location server (`EtcdEndpoint`) addresses are internal endpoints; nodes share the same `LocationNamespace` (`zlink` by default).
+Connect to the WebSocket endpoint reported in READY. Use a reachable host and port for external clients.
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The WebSocket listener supports native and browser clients.
 
@@ -136,7 +149,7 @@ Bash:
 
 ```sh
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --scenario hit,wall,input,reconnect
 ./run-e2e.sh --check-structure
 ```
 
@@ -144,11 +157,11 @@ PowerShell:
 
 ```powershell
 .\run-e2e.cmd
-.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update
+.\run-e2e.cmd -Scenario hit,wall,input,reconnect
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project and container names, so each run has its own Location server. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Settings are passed to each node as environment variables; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
@@ -164,7 +177,7 @@ The scripts and runner check `zlink.structure.json`, start a uniquely named Loca
 
 The wire contracts are in `server/shared/contracts.hpp`. This template answers `SessionInfoRequest` with a typed `SessionInfo` push; Framework 0.30.2 added a typed Session reply through `reply_packet` (#1785), and the template has not switched to it. `RoomViewRequest` asks the authoritative Room for its current view. Requests and pushes use the Framework default typed JSON serializer. The Framework message model carries only finite JSON numbers, so nonfinite input reaches only the domain checks. The runner never retries a failed scenario.
 
-Each scenario uses isolated LocationNamespace values set to the server namespace (zlink by default) and node containers, with Room capacity set to one per play node (match). After relocation fills the surviving host, only the replacement has capacity for a new Room. Deployment capacity is configured independently.
+Each scenario uses its own node containers, with Room capacity set to one per play node (match). After relocation fills the surviving host, only the replacement has capacity for a new Room. Deployment capacity is configured independently.
 
 Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the safe shutdown observation budget is the follow duration plus the existing relocation observation budget; the relocation operation deadline is unchanged.
 
@@ -212,9 +225,7 @@ Validated against the published Framework 0.35.0 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-1. Start the Location server and give all node configurations the same deployment-specific `EtcdEndpoint` and `LocationNamespace`.
-2. Start the Matchmaking bootstrap owner (`my-game-match server/config/match-a.json`), then other play nodes (match) (`my-game-match server/config/match-b.json`), then the session node (`my-game-session server/config/session.json`). Every role has its own executable; configuration does not select the role.
-3. Keep Room capacity available on surviving hosts. Write `drain` to the selected play node's stdin. Wait for all three relocation markers, then write `shutdown` and require `STOPPED` and exit code zero.
-4. Start its replacement with the same node settings and `BootstrapMatchmaking` disabled. Require `READY` before accepting new work. Framework owns Actor placement, membership, binding and relocation; application adapters preserve only queue and combat state.
+1. Keep Room capacity available on surviving hosts. Write `drain` to the selected play node's stdin. Wait for all three relocation markers, then write `shutdown` and require `STOPPED` and exit code zero.
+2. Start its replacement with the same node settings and `BOOTSTRAP_MATCHMAKING=false`. Require `READY` before accepting new work. Framework owns Actor placement, membership, binding and relocation; application adapters preserve only queue and combat state.
 
 The map spans x=[0,100] and y=[0,100]. Players spawn at (40,10) and (60,10). A move carries a delta with length at most 2; accepted movement is limited to 10 units per second, with a full 2-unit budget on the first move. The closed vertical wall at x=50, y=[20,60] blocks movement and intersecting shots, including endpoint contact. Shots have range 80, deal 25 damage against 100 initial HP, and require 250 ms between accepted shots. A player's sequence is shared by movement and shooting; rejected actions do not consume it. The maximum accepted sequence is 9007199254740991. Room snapshots store remaining movement and fire times in milliseconds, then restore them against the destination node's monotonic clock. A disconnected player's Room state remains until application lifecycle policy removes it.

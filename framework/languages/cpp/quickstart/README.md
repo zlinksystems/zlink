@@ -20,7 +20,7 @@ framework prebuilt from GitHub Releases.
 
 Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
 
-The same as the tutorial's, minus Docker (this project uses no etcd):
+Install the following tools:
 
 | Tool | Windows | Linux / WSL |
 |---|---|---|
@@ -187,3 +187,13 @@ README. Specific to this project:
 - `Client/main.cpp`'s `peer_connections().connect(...)` and the HTTP handler shape. A real
   service moves from manual connection to a location store (etcd); the tutorial's Location step
   shows that.
+
+## Adding rooms and players
+
+The quickstart connects directly to an endpoint and needs no Location Store.
+
+When connections, rooms and APIs run in one process, register the in-memory Location Store (`zlink::framework::in_memory_location_store_t`) from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID.
+
+When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.

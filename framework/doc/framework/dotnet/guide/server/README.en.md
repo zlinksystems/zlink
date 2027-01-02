@@ -13,10 +13,12 @@ A `.NET` application framework for building **server systems where real-time
 messaging matters** out of several cooperating processes. It goes straight into
 `ASP.NET Core`, so there is no separate runtime to move to.
 
-A single on-premises node that uses Spots and Actors still requires a Location Store.
-The Framework reserves its built-in in-memory Location Store for internal tests.
-For development and single-node on-premises deployments, run one Location server, `zlink-location`, alongside the app.
-For automatic failover, join three Location servers on different machines into one cluster, and register all three addresses in the app.
+When connections, rooms and APIs run in one process, register the in-memory Location Store (`ZLinkInMemoryLocationStore`) from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID. For automatic failover, cluster three Location servers on separate machines and register all three addresses in the application.
+
+When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.
+
 [Limits and Guarantees by Feature](04-capabilities.en.md) lists the size limits, the required stores and what the app does itself.
 See the registration examples in [Store setup](25-location.en.md#store-setup) and [Single-process chat server](#single-process-chat).
 
@@ -151,11 +153,7 @@ The session, Spots, Actor, and factory in this registration are application type
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddZLinkFramework(options =>
 {
-    options.AddLocationStore(new ZLinkEtcdLocationStore(o =>
-    {
-        o.Endpoints.Add("http://127.0.0.1:2379");
-        o.Namespace = "zlink";
-    }));
+    options.AddLocationStore(new ZLinkInMemoryLocationStore());
 
     var objects = options.AddRouteMesh("chat")
         .Listen("tcp://127.0.0.1:7201")

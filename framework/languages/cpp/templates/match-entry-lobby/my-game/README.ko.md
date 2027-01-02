@@ -1,5 +1,18 @@
 # my-game — Match entry lobby
 
+인자 없이 실행하면 기본 구성 `single`에서 세션과 매칭, 방을 한 프로세스에 등록합니다. 위치는 메모리에 저장하며 종료 시 사라집니다. 기본 시험은 hit, wall, input, reconnect를 실행합니다. 여러 서버로 시험하려면 서버를 종료하고 `./run-e2e.sh --multi` 또는 `.\run-e2e.cmd -Multi`를 실행합니다. 같은 네 시험에 노드 교체 시험 update가 추가됩니다.
+
+분산 구성은 먼저 `docker compose up -d --wait location`으로 etcd를 시작합니다. 각 터미널에서 같은 ETCD_ENDPOINT를 설정하고 앞 서버의 READY를 확인한 뒤 다음 서버를 시작합니다.
+
+```bash
+export ETCD_ENDPOINT="http://$(docker compose port location 2379)"
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./build/bin/my-game-server match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./build/bin/my-game-server match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./build/bin/my-game-server session
+```
+
+분산 구성에서 HOST_IP는 다른 노드가 접근할 주소입니다. NODE_ID 기본값은 구성 이름입니다. 방 수는 ROOM_CAPACITY로 제한합니다. 최초 match만 BOOTSTRAP_MATCHMAKING=true(기본값)로 시작합니다. `STREAM_BIND` = `ws://0.0.0.0:7000`, `ETCD_ENDPOINT` = `http://127.0.0.1:2379`.
+
 ## 메시지 계약과 연결 종료
 
 1. 공유 DTO에 null 허용과 JSON 표현을 선언합니다.
@@ -45,7 +58,7 @@ Docker는 Ubuntu 24.04에서 빌드합니다. `bootstrap.cmake`가 `framework-cp
 | --- | --- | --- |
 | Docker 빌드 | `./run-e2e.sh --build-only` | `.\run-e2e.cmd -BuildOnly` |
 | 구조 검사 | `./run-e2e.sh --check-structure` | `.\run-e2e.cmd -CheckStructure` |
-| 시나리오 지정 | `./run-e2e.sh --scenario hit,wall,input,reconnect,update` | `.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update` |
+| 시나리오 지정 | `./run-e2e.sh --scenario hit,wall,input,reconnect` | `.\run-e2e.cmd -Scenario hit,wall,input,reconnect` |
 | 로컬 격리 실행 | `./run-e2e.sh --local` | `.\run-e2e.cmd -Local` |
 
 `--check-structure`와 `-CheckStructure`는 구조만 검사합니다. Docker 빌드 검사가 끝나면 이번 실행의 이미지 태그를 삭제하고 빌드 레이어는 캐시에 남깁니다. 로컬 빌드를 재사용하려면 `--local --no-build` 또는 `-Local -NoBuild`를 사용합니다.
@@ -56,7 +69,7 @@ GCC 13 이상 또는 Visual Studio 2022 17.4 이상과 CMake 3.24 이상, Ninja�
 
 ## 클라이언트 연결
 
-Session 설정의 `StreamEndpoint`는 `ws://127.0.0.1:0`입니다. 운영체제가 포트를 정하면 Session은 `READY`에 실제 `streamEndpoint`를 게시합니다. 로컬에서는 `run-server`가 표시하는 주소를 사용합니다. 컨테이너 외부에서 접근해야 할 때는 인터페이스와 포트를 배포 구성에서 지정합니다. mesh와 Location server 주소는 내부 연결에 사용합니다.
+접속할 때는 READY에 표시된 실제 WebSocket 주소를 사용합니다. 외부 클라이언트는 접속 가능한 호스트와 포트를 지정합니다.
 
 ### 첫 패킷
 
@@ -141,13 +154,11 @@ int main (int argc, char **argv)
 
 ## 배포
 
-배포마다 Location server 주소를 설정하고, `LocationNamespace`를 서버 namespace와 맞춥니다. 기본 namespace는 `zlink`입니다. 고정 Matchmaking Spot을 만드는 Play 노드의 READY를 기다린 뒤 나머지 Play 노드를 시작합니다. 각 노드의 실제 주소와 구성은 `server/config/` 및 `zlink.structure.json`에서 확인합니다. 실행 파일에는 구성 JSON 경로를 전달합니다.
 
 계획된 업데이트에서는 대상 노드의 stdin으로 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 차례로 기다립니다. `shutdown`을 보낸 뒤 `STOPPED`와 종료 코드 0을 확인합니다. 교체 노드를 같은 구성으로 띄우고 `READY` 후 새 요청을 받습니다. 검증 중 lifecycle 작업이 실패하면 배포 절차를 중단합니다.
 
 ### 구성과 상태 소유
 
-Matchmaking bootstrap 소유자는 `my-game-match server/config/match-a.json`으로 시작합니다. READY를 기다린 뒤 match-b와 Session을 띄웁니다. 교체 노드는 같은 역할 설정을 쓰고 `BootstrapMatchmaking`을 끕니다. Framework가 배치와 relocation을 소유합니다.
 
 맵 범위는 X와 Y가 각각 0–100입니다. 플레이어는 `(40,10)`과 `(60,10)`에서 시작합니다. X=50, Y=20–60의 닫힌 벽은 끝점 접촉을 포함해 이동과 사격을 막습니다. 이동 한 번은 최대 2, 속도는 초당 10입니다. 첫 이동은 2를 사용할 수 있습니다. 사격은 범위 80, 데미지 25, 간격 250 ms이며 초기 HP는 100입니다. 이동과 사격이 입력 순서를 공유하며 최대 순서는 `9007199254740991`입니다. 거부된 입력은 순서를 소모하지 않습니다. Room snapshot은 남은 이동 및 사격 시간을 밀리초 단위로 저장하고 목적지의 monotonic clock으로 복원합니다.
 

@@ -17,6 +17,7 @@ COPY --from=build /template/node_modules node_modules
 COPY --from=build /template/dist dist
 COPY package.json ./
 ENTRYPOINT ["node"]
+CMD ["dist/server/main.js"]
 
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 FROM node AS runner

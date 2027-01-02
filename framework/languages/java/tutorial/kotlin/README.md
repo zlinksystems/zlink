@@ -1,5 +1,7 @@
 # Kotlin Tutorial
 
+This tutorial runs `Server` and `Client` in separate processes on the same mesh. They need etcd to share Spot and Actor locations. An in-memory store suffices when one process hosts all roles. Follow the [quickstart](../../quickstart/README.md) to send your first request without external services.
+
 Full walkthrough (all 12 stages, the Kotlin/Java surface split, and the
 `--8<--` snippet markers the guide reads) is in
 [`README.ko.md`](./README.ko.md). This file only covers the six sections the

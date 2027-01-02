@@ -1,5 +1,7 @@
 # .NET Tutorial
 
+This tutorial runs `Server` and `Client` in separate processes on the same mesh. They need etcd to share Spot and Actor locations. An in-memory store suffices when one process hosts all roles. Follow the [quickstart](../quickstart/README.md) to send your first request without external services.
+
 A program that the feature-by-feature guide reads code out of. Follow the
 chapters one at a time and this program grows in that same order.
 

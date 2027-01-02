@@ -164,3 +164,13 @@ WebStorm에서 `quickstart/` project를 연다. npm tool window 또는 각 scrip
   `requestToChannel(...).submit<Greeting>()` 호출을 유지하는 `Client/main.ts`.
 - 실제 서비스에서는 수동 peer connection 대신 Redis와 같은 Location Store를 주로 사용한다.
   이 quickstart는 해당 서비스 의존성을 사용하지 않는다.
+
+## 방과 플레이어를 추가할 때
+
+이 예제는 주소를 직접 지정하므로 위치 저장소가 필요 없다.
+
+접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 저장소 `ZLinkInMemoryLocationStore`를 등록한다. 종료하면 위치 기록이 사라진다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 된다.
+
+여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정한다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있다.
+
+RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꾼다.

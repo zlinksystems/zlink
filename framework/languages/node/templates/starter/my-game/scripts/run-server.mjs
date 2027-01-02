@@ -87,7 +87,22 @@ async function main() {
     await attach(args, state.endpoints);
     return;
   }
-  assert((mode === '--serve' || mode === '--build') && !args.length, 'Usage: run-server');
+  assert(mode === '--serve' || mode === '--build', 'Usage: run-server [single|session|room|api]');
+  const [layout = 'single'] = args;
+  if (!['single', 'session', 'room', 'api'].includes(layout))
+    throw new Error(`Unknown layout: ${layout}. Expected: single, session, room, api.`);
+  assert(args.length <= 1, 'Usage: run-server [single|session|room|api]');
+  if (layout !== 'single') {
+    const dir = `.logs/${layout}-${randomUUID()}`;
+    mkdirSync(dir, { recursive: true });
+    await build(dir);
+    const child = spawn(process.execPath, ['dist/server/main.js', layout], { stdio: 'inherit' });
+    process.exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code) => resolve(code ?? 1));
+    });
+    return;
+  }
   assert(!runningServer(), 'A server is already starting or running. Stop it with Ctrl+C.');
   const runId = randomUUID();
   const logDir = `.logs/run-${runId}`;
@@ -112,7 +127,7 @@ async function main() {
   try {
     await build(logDir, abort.signal);
     if (abort.signal.aborted) return;
-    console.log('Build complete. Starting servers...');
+    console.log('Build complete. Starting server...');
     const { serve } = await import('../dist/e2e/runner.js');
     await serve(runId, logDir, abort.signal, (endpoints) => publish({ endpoints }));
   } finally {

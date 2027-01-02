@@ -1,5 +1,18 @@
 # MyGame Match Entry 로비
 
+인자 없이 실행하면 기본 구성 `single`에서 세션과 매칭, 방을 한 프로세스에 등록합니다. 위치는 메모리에 저장하며 종료 시 사라집니다. 기본 시험은 hit, wall, input, reconnect를 실행합니다. 여러 서버로 시험하려면 서버를 종료하고 `./run-e2e.sh --multi` 또는 `.\run-e2e.cmd -Multi`를 실행합니다. 같은 네 시험에 노드 교체 시험 update가 추가됩니다.
+
+분산 구성은 먼저 `docker compose up -d --wait location`으로 etcd를 시작합니다. 각 터미널에서 같은 ETCD_ENDPOINT를 설정하고 앞 서버의 READY를 확인한 뒤 다음 서버를 시작합니다.
+
+```bash
+export ETCD_ENDPOINT="http://$(docker compose port location 2379)"
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 node dist/server/main.js match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false node dist/server/main.js match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 node dist/server/main.js session
+```
+
+분산 구성에서 HOST_IP는 다른 노드가 접근할 주소입니다. NODE_ID 기본값은 구성 이름입니다. 방 수는 ROOM_CAPACITY로 제한합니다. 최초 match만 BOOTSTRAP_MATCHMAKING=true(기본값)로 시작합니다. `STREAM_BIND` = `ws://0.0.0.0:7000`, `ETCD_ENDPOINT` = `http://127.0.0.1:2379`.
+
 ## 메시지 계약과 연결 종료
 
 1. 공유 DTO에 null 허용과 JSON 표현을 선언합니다.
@@ -54,15 +67,15 @@ Docker와 Compose v2를 준비합니다. 로컬 서버는 Node.js 22 이상과 n
 .\run-e2e.cmd
 ```
 
-PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Location server와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드와 Location server를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
+PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 메모리 저장소를 쓰는 서버 한 대를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 서버를 종료합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
 
-e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 연결 실행에서는 노드 교체가 필요한 `update`를 제외하고 이유를 출력합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 이때도 Location server는 Docker에서 실행합니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
+e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 연결 실행에서는 노드 교체가 필요한 `update`를 제외하고 이유를 출력합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 여러 대를 시험할 때만 Docker에서 etcd를 띄웁니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
 
 `.logs/run-<id>/`에는 노드 설정, `*.out.log`, `*.err.log`, `*.flow.log`와 실패 상세 파일을 저장합니다. 연결 e2e는 별도 폴더에 client 결과를 저장합니다. Docker 빌드와 정리 로그는 `.logs/docker-<project>/`에 저장합니다.
 
 ## 클라이언트 연결
 
-기본 Session listener는 `server/config/session.json`의 `ws://127.0.0.1:0`입니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh와 Location server는 내부 endpoint입니다.
+접속할 때는 READY에 표시된 실제 WebSocket 주소를 사용합니다. 외부 클라이언트는 접속 가능한 호스트와 포트를 지정합니다.
 
 먼저 `QueueRequest(playerId, mode)`를 전송합니다. 기본 mode는 `duel`입니다. 같은 mode의 두 이용자에게 `MatchFound(roomId)`와 `RoomView` push가 도착합니다. Actor 바인딩 뒤 `SessionInfoRequest`는 request/reply를 사용합니다.
 
@@ -141,7 +154,7 @@ try {
 
 ```powershell
 .\run-e2e.cmd
-.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update
+.\run-e2e.cmd -Scenario hit,wall,input,reconnect
 .\run-e2e.cmd -CheckStructure
 ```
 
@@ -167,6 +180,5 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 ## 배포 순서
 
-Location server를 준비하고 `locationEndpoint`와 `locationNamespace`(기본값 `zlink`)를 설정합니다. 먼저 `match-a.json`으로 `dist/server/match/main.js`를 시작합니다. Matchmaking의 `getOrCreate`가 끝나고 `READY`가 출력된 뒤 같은 entrypoint로 match-b를 시작합니다. 이후 Session을 시작합니다. Matchmaking이 이동한 node를 교체할 때는 `bootstrapMatchmaking`을 false로 설정합니다.
 
 운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Location server는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.
