@@ -1149,6 +1149,10 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationOperation = operation;
     operation.promise = (async () => {
       await Promise.resolve();
+      const endDiscardTracking =
+        typeof this.actorManager?.beginRelocationDiscardTracking === 'function'
+          ? this.actorManager.beginRelocationDiscardTracking()
+          : undefined;
       try {
         return await this.runRelocation(
           operation.mode,
@@ -1157,6 +1161,7 @@ export class ZLinkFrameworkRuntimeHost
           this.shutdownRequested.signal
         );
       } finally {
+        endDiscardTracking?.();
         if (this.relocationOperation === operation) {
           this.relocationOperation = undefined;
           this.relocationOperationKey = undefined;

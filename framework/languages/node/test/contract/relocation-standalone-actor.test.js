@@ -360,6 +360,7 @@ async function standaloneActorFixture({
   assert.equal(sourceDigest(input.expectedStoreVersion), expected.digestSha256);
 
   const sender = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => source.owner,
     registration: {
       spotNodes: new Map([
         [

@@ -165,6 +165,16 @@ public final class ZLinkLocationRuntimeTestAccess {
                 });
     }
 
+    public static CompletionStage<Void> discardAfterFence(
+            ZLinkLocationRuntime runtime, String key, Runnable afterFence) {
+        return runtime.discardAfterFenceForTest(key, afterFence);
+    }
+
+    public static int queuedTurns(ZLinkLocationRuntime runtime) {
+        return systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess
+                .queuedTurnCount(runtime.stateLane);
+    }
+
     /** Occupies {@code runtime}'s state lane until {@code release} completes. */
     public static CompletionStage<Void> holdStateLane(
             ZLinkLocationRuntime runtime,
