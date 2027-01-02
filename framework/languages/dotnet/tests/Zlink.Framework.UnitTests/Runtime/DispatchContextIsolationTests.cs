@@ -345,7 +345,7 @@ public sealed class DispatchContextIsolationTests
                 FlowOrigin = ZLinkFlowOrigin.Inbound,
             };
             var lease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, bodyMsg.Size);
-            var received = storagePool.Rent();
+            var received = Received.Create();
             var view = new ZLinkMultipartPayloadView(bodyMsg, [0, 0, 0, bodyMsg.Size]);
             Assert.True(identity.TryBeginAcceptedWork());
             var work = new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
@@ -996,7 +996,7 @@ public sealed class DispatchContextIsolationTests
                 FlowOrigin = ZLinkFlowOrigin.Inbound,
             };
             var lease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, bodyMsg.Size);
-            var received = storagePool.Rent();
+            var received = Received.Create();
             var view = new ZLinkMultipartPayloadView(bodyMsg, [0, 0, 0, bodyMsg.Size]);
             Assert.True(identity.TryBeginAcceptedWork());
             var work = new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
@@ -1165,7 +1165,7 @@ public sealed class DispatchContextIsolationTests
                 null
             );
             var lease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, bodyMsg.Size);
-            var received = storagePool.Rent();
+            var received = Received.Create();
             var view = new ZLinkMultipartPayloadView(bodyMsg, [0, 0, 0, bodyMsg.Size]);
             Assert.True(identity.TryBeginAcceptedWork());
             return new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
@@ -1199,7 +1199,7 @@ public sealed class DispatchContextIsolationTests
                 null
             );
             var lease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, bodyMsg.Size);
-            var received = storagePool.Rent();
+            var received = Received.Create();
             var view = new ZLinkMultipartPayloadView(bodyMsg, [0, 0, 0, bodyMsg.Size]);
             Assert.True(identity.TryBeginAcceptedWork());
             return new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
@@ -1532,7 +1532,7 @@ public sealed class DispatchContextIsolationTests
             null
         );
         var lease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, bodyMsg.Size);
-        var received = storagePool.Rent();
+        var received = Received.Create();
         var view = new ZLinkMultipartPayloadView(bodyMsg, [0, 0, 0, bodyMsg.Size]);
         Assert.True(identity.TryBeginAcceptedWork());
         var work = new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
