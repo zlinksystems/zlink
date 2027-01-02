@@ -382,11 +382,38 @@ A call names only the channel name. It does not name which node will receive it.
     --8<-- "framework/languages/java/tutorial/java/Client/src/main/java/systems/zlink/tutorial/client/ClientApplication.java:channel-request-call"
     ```
 
+    !!! warning "Do not block threads in reply callbacks"
+
+        Non-async callbacks such as `thenApply`, `thenAccept`, or `whenComplete` attached to the
+        `CompletionStage` returned by `submit(...)` run on the Framework's completion-delivery
+        threads. If those callbacks hold a thread with `Thread.sleep`, database calls, or file
+        reads, even a few overlapping callbacks delay reply delivery for other requests. Offload
+        slow or blocking work to an application executor with `*Async(..., appExecutor)`.
+
+        ```java
+        route.requestToChannel("profile", profileReq)
+                .submit(Contracts.PlayerProfile.class)
+                .thenAcceptAsync(profile -> saveToDatabase(profile), appExecutor);
+        ```
+
 === "Kotlin"
 
     ```kotlin
     --8<-- "framework/languages/java/tutorial/kotlin/Client/src/main/kotlin/systems/zlink/tutorial/client/PlayerEndpoints.kt:channel-request-call"
     ```
+
+    !!! warning "Do not block threads in reply callbacks"
+
+        Non-async callbacks such as `thenApply`, `thenAccept`, or `whenComplete` attached to the
+        `CompletionStage` from `submit()` run on the Framework's completion-delivery threads. If
+        those callbacks hold a thread with `Thread.sleep`, database calls, or file reads, even a few
+        overlapping callbacks delay reply delivery for other requests. Offload blocking work to an
+        application executor (`*Async(..., appExecutor)`) or `withContext(Dispatchers.IO)`.
+
+        ```kotlin
+        val profile = route.requestToChannel<PlayerProfile>("profile", request).await()
+        withContext(Dispatchers.IO) { saveToDatabase(profile) }
+        ```
 
 === "Node/TypeScript"
 

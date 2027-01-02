@@ -3159,6 +3159,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_bound_session_close_order PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
+    test_cpp_framework_bound_session_send_source_acceptance
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_send_source_acceptance.cpp
+    "framework-unit;framework-regression;framework-actor;stream")
+  target_include_directories(test_cpp_framework_bound_session_send_source_acceptance PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
     test_cpp_framework_bound_session_reply_order
     tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_reply_order.cpp
     "framework-unit;framework-regression;framework-actor;stream")

@@ -42,7 +42,11 @@ import {
   validateJsonDecodeType
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
-import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import {
+  encodeFrameworkJsonV1Utf8,
+  parseFrameworkJsonV1,
+  withBorrowedFrameworkJsonV1Utf8
+} from '../messaging/framework-json-v1';
 import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
@@ -437,7 +441,7 @@ export function encodeChannelErrorReplyParts(
     metadata,
     request.flowId,
     request.flowOrigin,
-    encodeJsonText(null),
+    encodeFrameworkJsonV1Utf8(null),
     forService
   );
 }
@@ -678,6 +682,9 @@ function encodePayload(
   let declaredType;
   let contentType: string;
   let message: MessageLike;
+  const isRecord = forService === 'record' || forService === 'record-buffer';
+  let jsonSchema: ZLinkJsonSchema | undefined;
+  let useBorrowedJson = false;
   try {
     if (isZLinkMessage(value) && value.isEncoded()) {
       const payload = value.toEncodedPayload();
@@ -696,13 +703,40 @@ function encodePayload(
         const payload = selected.serializer.serialize(value);
         contentType = selected.contentType;
         message = borrowEncodedPayload(payload) ?? payload.data();
+      } else if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
+        contentType = BINARY_CONTENT_TYPE;
+        message = value;
       } else {
-        contentType = contentTypeOf(value);
-        message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+        contentType = JSON_CONTENT_TYPE;
+        jsonSchema = readZLinkPacketJsonContract(packetName)?.[contractPart];
+        if (isRecord) {
+          useBorrowedJson = true;
+          message = EMPTY_BUFFER;
+        } else {
+          message = encodeFrameworkJsonV1Utf8(value, jsonSchema);
+        }
       }
     }
   } catch (error) {
     throw markPayloadEncodeFailure(error);
+  }
+  if (useBorrowedJson) {
+    return writeBorrowedJsonChannelOutput(
+      kind,
+      channelName,
+      packetName,
+      contentType,
+      request,
+      correlationId,
+      deadlineUnixMs,
+      topic,
+      contractPart,
+      metadata,
+      createFlow,
+      value,
+      jsonSchema,
+      forService
+    );
   }
   const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
   return writeChannelOutput(
@@ -726,19 +760,6 @@ function encodePayload(
   );
 }
 
-function toMessageLike(value: unknown, schema?: ZLinkJsonSchema): MessageLike {
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
-    return value;
-  }
-  return encodeJsonText(value, schema);
-}
-
-function contentTypeOf(value: unknown): string {
-  return Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)
-    ? BINARY_CONTENT_TYPE
-    : JSON_CONTENT_TYPE;
-}
-
 function isMessage(value: unknown): value is Message {
   return (
     typeof value === 'object' &&
@@ -747,8 +768,60 @@ function isMessage(value: unknown): value is Message {
   );
 }
 
-function encodeJsonText(value: unknown, schema?: ZLinkJsonSchema): string {
-  return stringifyFrameworkJsonV1(value, schema);
+const EMPTY_BUFFER = Buffer.alloc(0);
+const NO_OUTPUT_ERROR = Symbol('no-output-error');
+
+function writeBorrowedJsonChannelOutput(
+  kind: ZLinkChannelMessageKind,
+  channelName: string,
+  packetName: string,
+  contentType: string,
+  request: ZLinkChannelEnvelopeHeader | undefined,
+  correlationId: string | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  contractPart: 'payload' | 'reply',
+  metadata: ReadonlyMap<string, string>,
+  createFlow: boolean,
+  value: unknown,
+  jsonSchema: ZLinkJsonSchema | undefined,
+  forService: ChannelRecordTarget | 'record-buffer'
+): Buffer | readonly MessageLike[] {
+  let outputError: unknown = NO_OUTPUT_ERROR;
+  try {
+    return withBorrowedFrameworkJsonV1Utf8(value, jsonSchema, (borrowedBytes) => {
+      try {
+        const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
+        return writeChannelOutput(
+          kind,
+          channelName,
+          packetName,
+          contentType,
+          request === undefined
+            ? correlationIdForOutboundKind(kind, correlationId)
+            : request.correlationId,
+          deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
+          topic ?? null,
+          contractPart === 'reply' ? undefined : null,
+          contractPart === 'reply' ? undefined : null,
+          undefined,
+          applicationMetadataRecord(metadata),
+          flow?.flowId,
+          flow?.flowOrigin,
+          borrowedBytes,
+          forService
+        );
+      } catch (err) {
+        outputError = err;
+        throw err;
+      }
+    });
+  } catch (error) {
+    if (Object.is(error, outputError)) {
+      throw error;
+    }
+    throw markPayloadEncodeFailure(error);
+  }
 }
 
 function writeChannelParts(

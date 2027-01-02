@@ -142,30 +142,54 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
         return this;
     }
 
-    public async ValueTask Async()
+    public ValueTask Async()
     {
-        var cancellationToken = runtime.GetSendCancellationToken();
-        runtime.EnsureChannelOperationAdmitted();
-        _submission.Claim();
-        if (runtime.IsClientServerClientChannel(channelName))
+        try
         {
-            var record = EncodeClientServerRecord();
-            var csResult = await runtime
-                .SendClientServerChannelAsync(
-                    channelName,
+            var cancellationToken = runtime.GetSendCancellationToken();
+            runtime.EnsureChannelOperationAdmitted();
+            _submission.Claim();
+            if (runtime.TryResolveClientServerClientRuntime(channelName, out var clientRuntime))
+            {
+                var record = EncodeClientServerRecord();
+                return clientRuntime!.SendRecordAcceptedAsync(
                     record,
                     cancellationToken,
-                    runtime.OutboundDrainingToken
-                )
-                .ConfigureAwait(false);
-            ZLinkOneWaySubmitOutcome.EnsureAccepted(csResult, "Channel send");
-            return;
-        }
+                    runtime.OutboundDrainingToken,
+                    "Channel send"
+                );
+            }
 
-        var parts = EncodePayloadParts(out var metadata);
-        var result = await runtime
-            .SendToChannelAsync(channelName, parts, cancellationToken, metadata)
-            .ConfigureAwait(false);
+            var parts = EncodePayloadParts(out var metadata);
+            var pending = runtime.SendToChannelAsync(
+                channelName,
+                parts,
+                cancellationToken,
+                metadata
+            );
+            if (pending.IsCompletedSuccessfully)
+            {
+                ZLinkOneWaySubmitOutcome.EnsureAccepted(pending.Result, "Channel send");
+                return ValueTask.CompletedTask;
+            }
+
+            return AwaitChannelSendAsync(pending);
+        }
+        catch (Exception failure)
+        {
+            return RethrowAsync(failure);
+        }
+    }
+
+    private static async ValueTask RethrowAsync(Exception failure)
+    {
+        await ValueTask.CompletedTask;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static async ValueTask AwaitChannelSendAsync(ValueTask<ZLinkOneWaySubmitResult> pending)
+    {
+        var result = await pending.ConfigureAwait(false);
         ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Channel send");
     }
 

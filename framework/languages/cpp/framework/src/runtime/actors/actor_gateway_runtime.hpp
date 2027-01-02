@@ -30,6 +30,7 @@ namespace zlink::framework::runtime::protocol
 struct bound_session_replaced_t;
 struct bound_session_send_t;
 struct actor_route_fence_t;
+struct request_source_fence_t;
 struct session_relocation_route_t;
 } // namespace zlink::framework::runtime::protocol
 
@@ -547,6 +548,13 @@ class actor_gateway_runtime_t
     std::optional<actor_bound_session_route_t>
     resolve_bound_session_push_route (const actor_ref_t &actor_ref,
                                       const actor_bound_session_route_t &staged_route) const;
+    std::optional<runtime::protocol::request_source_fence_t>
+    match_bound_session_send_source (const std::string &actor_id,
+                                     std::uint64_t actor_object_generation,
+                                     const std::vector<std::uint8_t> &source_node_routing_id,
+                                     std::uint64_t source_node_generation,
+                                     const std::vector<std::uint8_t> &source_session_routing_id,
+                                     std::uint64_t source_binding_generation) const;
     bool actor_bound (std::string actor_id) const;
     bool actor_disconnected (std::string actor_id) const;
     actor_context_t actor_context (const actor_ref_t &actor_ref,
