@@ -737,6 +737,293 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
     }
 
+    internal ValueTask SendRecordAcceptedAsync(
+        Message record,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        string operationName
+    )
+    {
+        if (
+            cancellationToken.IsCancellationRequested
+            || _stopToken.IsCancellationRequested
+            || !TryEnterSubmit()
+        )
+        {
+            record.Dispose();
+            return FailOneWayOutcome(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+
+        if (!cancellationToken.CanBeCanceled || cancellationToken.Equals(_stopToken))
+            return SendRecordAcceptedWithSharedEpochAsync(
+                record,
+                cancellationToken,
+                outboundDrainingToken,
+                operationName
+            );
+
+        var submissionCancellation = SubmissionCancellation.ForSubmission(cancellationToken);
+        string? sentPacketName = null;
+        SendSubmission submission;
+        try
+        {
+            if (_flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true)
+                sentPacketName = TryReadRecordHeader(record)?.MessageName;
+            submission = _dealer.Send().Message(record).Async(submissionCancellation.Token);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            submissionCancellation.Dispose();
+            return FailOneWayOutcome(MapSendSubmitFailure(error), operationName);
+        }
+        catch (ObjectDisposedException)
+        {
+            submissionCancellation.Dispose();
+            return FailOneWayOutcome(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || submissionCancellation.Token.IsCancellationRequested
+            )
+        {
+            submissionCancellation.Dispose();
+            return FailOneWayOutcome(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        catch
+        {
+            submissionCancellation.Dispose();
+            throw;
+        }
+        finally
+        {
+            ExitSubmit();
+            record.Dispose();
+        }
+
+        if (submission.Result == SubmitResult.Ok)
+        {
+            submissionCancellation.Complete();
+            TraceSentSend(sentPacketName);
+            return ValueTask.CompletedTask;
+        }
+
+        return AwaitBackpressuredSendAcceptedAsync(
+            submission.Admitted,
+            sentPacketName,
+            cancellationToken,
+            outboundDrainingToken,
+            submissionCancellation,
+            operationName
+        );
+    }
+
+    private ValueTask SendRecordAcceptedWithSharedEpochAsync(
+        Message record,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        string operationName
+    )
+    {
+        var epochToken = Volatile.Read(ref _activeSendDrainEpoch).Token;
+        string? sentPacketName = null;
+        SendSubmission submission;
+        try
+        {
+            if (_flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true)
+                sentPacketName = TryReadRecordHeader(record)?.MessageName;
+            submission = _dealer.Send().Message(record).Async(epochToken);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            return FailOneWayOutcome(MapSendSubmitFailure(error), operationName);
+        }
+        catch (ObjectDisposedException)
+        {
+            return FailOneWayOutcome(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || epochToken.IsCancellationRequested
+            )
+        {
+            return FailOneWayOutcome(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        finally
+        {
+            ExitSubmit();
+            record.Dispose();
+        }
+
+        if (submission.Result == SubmitResult.Ok)
+        {
+            TraceSentSend(sentPacketName);
+            return ValueTask.CompletedTask;
+        }
+
+        return AwaitBackpressuredSharedSendAcceptedAsync(
+            submission.Admitted,
+            sentPacketName,
+            cancellationToken,
+            outboundDrainingToken,
+            epochToken,
+            operationName
+        );
+    }
+
+    internal async ValueTask AwaitBackpressuredSharedSendAcceptedAsync(
+        Task admitted,
+        string? sentPacketName,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        CancellationToken epochToken,
+        string operationName
+    )
+    {
+        try
+        {
+            if (!admitted.IsCompleted)
+            {
+                var published = Volatile.Read(ref _publishedDrainSignal);
+                if (
+                    published is null
+                    || !published.Token.Equals(outboundDrainingToken)
+                    || outboundDrainingToken.IsCancellationRequested
+                )
+                {
+                    EnsureOutboundDrainSignalTracked(outboundDrainingToken);
+                }
+            }
+            await admitted.ConfigureAwait(false);
+            TraceSentSend(sentPacketName);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(MapSendSubmitFailure(error), operationName);
+        }
+        catch (ObjectDisposedException)
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || epochToken.IsCancellationRequested
+            )
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+    }
+
+    internal async ValueTask AwaitBackpressuredSendAcceptedAsync(
+        Task admitted,
+        string? sentPacketName,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        SubmissionCancellation submissionCancellation,
+        string operationName
+    )
+    {
+        submissionCancellation.MarkBackpressured();
+        try
+        {
+            if (!admitted.IsCompleted)
+            {
+                TrackBackpressuredSubmission(
+                    submissionCancellation,
+                    admitted,
+                    outboundDrainingToken
+                );
+                bool removed;
+                try
+                {
+                    // Classify drain cancellation before observing the admission outcome.
+                    await admitted.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+                finally
+                {
+                    removed = TryRemoveBackpressuredSubmission(submissionCancellation);
+                }
+                if (
+                    !removed
+                    && await submissionCancellation
+                        .WasCanceledByDrainAsync(admitted, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                        new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                        operationName
+                    );
+                    return;
+                }
+            }
+            await admitted.ConfigureAwait(false);
+            TraceSentSend(sentPacketName);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(MapSendSubmitFailure(error), operationName);
+        }
+        catch (ObjectDisposedException)
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                operationName
+            );
+        }
+        finally
+        {
+            submissionCancellation.Dispose();
+        }
+    }
+
+    private static ValueTask FailOneWayOutcome(
+        ZLinkOneWaySubmitResult result,
+        string operationName
+    )
+    {
+        try
+        {
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(result, operationName);
+            return ValueTask.CompletedTask;
+        }
+        catch (Exception error)
+        {
+            return ValueTask.FromException(error);
+        }
+    }
+
     internal async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSendAsync(
         Task admitted,
         string? sentPacketName,
