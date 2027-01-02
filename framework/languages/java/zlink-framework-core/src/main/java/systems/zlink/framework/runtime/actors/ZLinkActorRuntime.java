@@ -513,12 +513,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
     }
 
-    public java.util.function.BooleanSupplier watchLocalDestroy(String actorId, long generation) {
-        var context = actorRegistry.currentContext(actorId);
-        if (context == null || context.objectGeneration() != generation) {
-            return () -> false;
-        }
-        return () -> context.state.destroyedLocally();
+    public record RelocationActorSnapshot(
+            ZLinkActor actor, long generation, java.util.function.BooleanSupplier destroyed) {}
+
+    public RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actorRegistry.relocationSnapshot(actorId);
     }
 
     /**
@@ -5859,6 +5858,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 return previous == null;
                             });
             if (added) signalCountChanged();
+        }
+
+        private RelocationActorSnapshot relocationSnapshot(String actorId) {
+            return inStateLane(
+                    () -> {
+                        var entry = byId.get(actorId);
+                        if (entry == null) return null;
+                        var state = entry.context().state;
+                        var ref = state.actorRef();
+                        if (ref == null) return null;
+                        return new RelocationActorSnapshot(
+                                entry.actor(), ref.generation(), state::destroyedLocally);
+                    });
         }
 
         DefaultActorContext currentContext(String actorId) {
