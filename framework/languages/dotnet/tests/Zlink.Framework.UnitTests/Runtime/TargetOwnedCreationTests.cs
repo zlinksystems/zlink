@@ -686,12 +686,17 @@ public sealed class TargetOwnedCreationTests
         var (_, repository, owner, target) = await SetupRepositoryAsync();
         var operation = new ZLinkCreationOperationId(RoutingId.From("src"), 1, 79, 80);
         var request = CreateActorRequest("actor-backoff", target, owner, operation);
+        using var deadline = new CancellationTokenSource();
+        var firstAttempt = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var attempts = 0;
         var observed = new ObservingRepository(repository)
         {
             OnReserve = (_, req, _) =>
             {
-                Interlocked.Increment(ref attempts);
+                if (Interlocked.Increment(ref attempts) == 1)
+                    firstAttempt.TrySetResult();
                 req.OnReserving?.Invoke(1);
                 return ValueTask.FromException<ZLinkObjectReserveResult>(
                     new IOException("store transient failure")
@@ -699,17 +704,13 @@ public sealed class TargetOwnedCreationTests
             },
         };
         var tracker = new ZLinkTargetReservationTracker(observed, () => true);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await ZLinkTargetReservation.ReserveAsync(
-                observed,
-                tracker,
-                request,
-                () => true,
-                deadline.Token
-            )
-        );
+        var reservation = ZLinkTargetReservation
+            .ReserveAsync(observed, tracker, request, () => true, deadline.Token)
+            .AsTask();
+        await firstAttempt.Task.WaitAsync(TimeSpan.FromMilliseconds(250));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(250));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reservation);
         Assert.InRange(attempts, 1, 10);
     }
 

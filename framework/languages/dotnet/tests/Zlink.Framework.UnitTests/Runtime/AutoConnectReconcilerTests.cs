@@ -1137,21 +1137,24 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     [Fact]
     public async Task Hung_AutoConnect_Read_Enters_FailStatic_At_The_Lease_Renew_Bound()
     {
-        // The first tick has to finish within this bound too, also when it is the first code of
-        // the process to run and pays for its compilation.
-        var fixture = await FixtureAsync(options =>
-            options.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(250)
-        );
+        var bound = TimeSpan.FromMilliseconds(250);
+        var fixture = await FixtureAsync(options => options.OwnerLeaseRenewTimeout = bound);
+        var clock = new ControllableTimeProvider();
+        fixture.Time.TimerFactory = clock.CreateTimer;
         await fixture.PublishPeerAsync("r1", "tcp://r:1");
         await fixture.Reconciler.TickAsync();
         Assert.Single(fixture.Reconciler.ActiveTargets);
 
         fixture.PeerResolver.HangUntilCancelled = true;
-        var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        await fixture.Reconciler.TickAsync();
-        elapsed.Stop();
-
-        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1));
+        var read = fixture.Reconciler.TickAsync().AsTask();
+        await fixture.PeerResolver.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.False(read.IsCompleted);
+        Assert.True(clock.HasTimerDueIn(bound));
+        var lastTick = TimeSpan.FromTicks(1);
+        clock.AdvanceMonotonic(bound - lastTick);
+        Assert.False(read.IsCompleted);
+        clock.AdvanceMonotonic(lastTick);
+        await read.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.True(fixture.Reconciler.StoreFailed);
         Assert.Empty(fixture.Executor.Disconnected);
         Assert.Single(fixture.Reconciler.ActiveTargets);
@@ -1493,6 +1496,8 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     {
         public bool Fail { get; set; }
 
+        public TaskCompletionSource ReadStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool HangUntilCancelled { get; set; }
 
         public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
@@ -1503,7 +1508,10 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
             if (Fail)
                 throw new InvalidOperationException("store unreachable");
             if (HangUntilCancelled)
+            {
+                ReadStarted.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
             return await inner.ListLiveMeshNodesAsync(meshName, cancellationToken);
         }
     }

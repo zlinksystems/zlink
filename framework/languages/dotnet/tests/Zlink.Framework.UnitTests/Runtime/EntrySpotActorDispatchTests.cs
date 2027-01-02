@@ -4387,28 +4387,15 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 .AsTask();
             await disconnectStarted.Task;
 
-            using var bindDeadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-            var deadlineReached = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            using var deadlineRegistration = bindDeadline.Token.Register(() =>
-                deadlineReached.TrySetResult()
-            );
             var bindTask = BindDuplicateSessionAsync(
                 runtime,
                 actorRef,
                 sessionNode,
                 "session-incoming",
                 2,
-                replies,
-                bindDeadline.Token
+                replies
             );
-
-            var completion = await Task.WhenAny(bindTask, deadlineReached.Task);
-            if (completion == deadlineReached.Task)
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bindTask);
-            Assert.Same(bindTask, completion);
-            await bindTask;
+            await bindTask.WaitAsync(TimeSpan.FromMilliseconds(100));
 
             Assert.False(disconnectTask.IsCompleted);
             Assert.Equal(RequestResult.Ok, replies[^1].Result);
