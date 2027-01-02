@@ -11,7 +11,7 @@ const nestjs = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
   ZLinkEntrySpotActivation,
-  ZLinkInMemoryProviderLocationStore
+  createEmptyInMemoryLocationStoreForTesting
 } = require('../../packages/framework/dist/internal');
 const connector = require('../../packages/stream-connector/dist');
 const {
@@ -66,7 +66,7 @@ function destroyedInTurn(kind) {
 
 /** Records and gates the Location Store calls that carry one Actor's authority. */
 class ObservedStore {
-  base = new ZLinkInMemoryProviderLocationStore();
+  base = createEmptyInMemoryLocationStoreForTesting();
   log = [];
   closingError = new Error('Controlled Closing write failure');
   deletions = { [TARGET]: deferred(), [OTHER]: deferred() };

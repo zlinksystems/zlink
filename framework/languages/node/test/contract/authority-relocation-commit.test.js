@@ -7,7 +7,7 @@ const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
   ZLinkHostServiceRelocationRuntime,
   ZLinkInMemoryAuthorityStore,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkFrameworkRuntimeState,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
@@ -16,7 +16,7 @@ const {
 const {
   PROVIDER_STORAGE_NAMESPACE_PREFIX,
   storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   aggregateDescriptor,
   aggregateRequest,
@@ -115,7 +115,7 @@ for (const [name, makeStore] of [
 ]) {
   for (const settlement of ['commitAggregate', 'abortAggregate'])
     test(`${name} marks every member only until ${settlement}`, async () => {
-      const store = makeStore(new ZLinkInMemoryProviderLocationStore());
+      const store = makeStore(createEmptyInMemoryLocationStoreForTesting());
       const owner = async (ownerId, leaseGeneration) =>
         store instanceof ZLinkInMemoryAuthorityStore
           ? { ownerId, leaseGeneration }
@@ -147,7 +147,7 @@ for (const [name, makeStore] of [
     });
 
   test(`${name} aggregate representative attempt replacement fences the previous commit`, async () => {
-    const provider = name === 'Provider' ? new ZLinkInMemoryProviderLocationStore() : undefined;
+    const provider = name === 'Provider' ? createEmptyInMemoryLocationStoreForTesting() : undefined;
     const store = makeStore(provider);
     const source =
       store instanceof ZLinkInMemoryAuthorityStore
@@ -370,7 +370,7 @@ test('in-memory relocation commit allows the target descriptor generation to cha
 });
 
 test('provider relocation commit allows target liveness to end after prepare', async () => {
-  const store = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const store = new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting());
   const source = await store.claimOwnerLease('source-owner', 60_000);
   const target = await store.claimOwnerLease('target-owner', 60_000);
   const prepared = await prepareRelocation(store, source.token, target.token);
@@ -401,7 +401,7 @@ test('provider relocation commit allows target liveness to end after prepare', a
 });
 
 test('provider relocation commit allows the target descriptor generation to change after prepare', async () => {
-  const store = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const store = new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting());
   const source = await store.claimOwnerLease('source-owner', 60_000);
   const target = await store.claimOwnerLease('target-owner', 60_000);
   const prepared = await prepareRelocation(store, source.token, target.token);
@@ -437,7 +437,7 @@ test('provider relocation commit allows the target descriptor generation to chan
 
 for (const state of ['missing', 'replaced']) {
   test(`repository cleanup retires a ${state} participant before renewal`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const store = new ZLinkLocationStoreRepository(provider);
     const source = await store.claimOwnerLease('source-owner', 60_000);
     const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -479,7 +479,7 @@ for (const state of ['missing', 'replaced']) {
 }
 
 test('committed markers retry independently and do not replace a later payload', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = new ZLinkLocationStoreRepository(provider);
   const source = await store.claimOwnerLease('source-owner', 60_000);
   const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -553,7 +553,7 @@ test('committed markers retry independently and do not replace a later payload',
 });
 
 test('provider relocation publishes the committed record before materialization', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const write = provider.write.bind(provider);
   const store = new ZLinkLocationStoreRepository(provider);
   const source = await store.claimOwnerLease('source-owner', 60_000);
@@ -636,7 +636,7 @@ test('provider relocation publishes the committed record before materialization'
 
 for (const count of [0, 1, 9]) {
   test(`target commit writes ${count} accepted reply rows in the owner batch`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const store = new ZLinkLocationStoreRepository(provider);
     const source = await store.claimOwnerLease('source-owner', 60_000);
     const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -706,7 +706,7 @@ for (const count of [0, 1, 9]) {
 
 for (const bound of ['keys', 'bytes']) {
   test(`reply rows that exceed the commit batch ${bound} leave owner and rows unchanged`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const store = new ZLinkLocationStoreRepository(provider);
     const source = await store.claimOwnerLease('source-owner', 60_000);
     const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -783,7 +783,7 @@ test('etcd exposes committed reply rows to a second repository and versions the 
 });
 
 test('aborted aggregate hides and clears matching relocation alongside marker and inventory', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = new ZLinkLocationStoreRepository(provider);
   const source = await store.claimOwnerLease('source-owner', 60_000);
   const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -834,7 +834,7 @@ test('commit and attempt replacement converge when cleanup retires inventory whi
 
   // 1. Concurrent cleanup during commit -> stale (not DATA_LOST).
   {
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const setupStore = new ZLinkLocationStoreRepository(backing);
     const source = await setupStore.claimOwnerLease('source-owner', 60_000);
     const target = await setupStore.claimOwnerLease('target-owner', 60_000);
@@ -866,7 +866,7 @@ test('commit and attempt replacement converge when cleanup retires inventory whi
 
   // 2. Concurrent cleanup during attempt replacement -> conflict (not DATA_LOST).
   {
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const setupStore = new ZLinkLocationStoreRepository(backing);
     const source = await setupStore.claimOwnerLease('source-owner', 60_000);
     const target = await setupStore.claimOwnerLease('target-owner', 60_000);
@@ -900,7 +900,7 @@ test('commit and attempt replacement converge when cleanup retires inventory whi
 
   // 3. True corruption (prepared aggregate intact, root missing) -> DATA_LOST for both.
   {
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const store = new ZLinkLocationStoreRepository(backing);
     const source = await store.claimOwnerLease('source-owner', 60_000);
     const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -930,7 +930,7 @@ test('commit and attempt replacement converge when cleanup retires inventory whi
 });
 
 test('retried commit after normalized target cleanup adopts committed target without rollback', async () => {
-  const backing = new ZLinkInMemoryProviderLocationStore();
+  const backing = createEmptyInMemoryLocationStoreForTesting();
   const store = new ZLinkLocationStoreRepository(backing);
   const source = await store.claimOwnerLease('source-owner', 60_000);
   const target = await store.claimOwnerLease('target-owner', 60_000);
@@ -1006,7 +1006,7 @@ test('retried commit after normalized target cleanup adopts committed target wit
 });
 
 test('commit converges to alreadyCommitted when committed inventory page is deleted before root', async () => {
-  const backing = new ZLinkInMemoryProviderLocationStore();
+  const backing = createEmptyInMemoryLocationStoreForTesting();
   let interceptPreparedRead = false;
   let rootKeyToPreserve = null;
   let pageKeyToDelete = null;
@@ -1068,7 +1068,7 @@ test('commit converges to alreadyCommitted when committed inventory page is dele
 });
 
 test('aborted relocation retry does not adopt later relocation normalized on same target', async () => {
-  const backing = new ZLinkInMemoryProviderLocationStore();
+  const backing = createEmptyInMemoryLocationStoreForTesting();
   let holdAuthorityRead = false;
   let releaseRead;
   const readHeld = new Promise((resolve) => {

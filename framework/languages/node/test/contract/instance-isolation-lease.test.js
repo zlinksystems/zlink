@@ -49,7 +49,7 @@ async function startHost(t) {
   Injectable()(PingHandler);
   nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
   const storeNow = () => new Date(performance.timeOrigin + performance.now());
-  const provider = new framework.ZLinkInMemoryProviderLocationStore(storeNow);
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting(storeNow);
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)

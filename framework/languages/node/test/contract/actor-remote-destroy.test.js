@@ -6,7 +6,7 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind, ZLinkPeerState } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   M6bServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -27,7 +27,7 @@ const actorId = 'remote-player';
 const authorityKey = { value: 'authority\0actor\0' + actorId };
 
 async function startActors(t, beforeCreate) {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   class Entry {
     constructor(context) {
       this.context = context;

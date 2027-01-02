@@ -11,7 +11,7 @@ const {
   ZLinkMessage,
   ZLinkPeerState
 } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -27,7 +27,7 @@ for (const kind of ['Actor', 'User Spot']) {
     const phase = (label) => t.diagnostic(`${label} +${Math.round(performance.now() - started)}ms`);
     const hostClock = fixedRidHostClock(t);
     const mesh = 'remote-creation-payload';
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const received = [];
     function receive(request) {

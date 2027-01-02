@@ -7,7 +7,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const {
   ServiceRelocationAuthorityError,
@@ -59,7 +59,7 @@ async function until(predicate, signal, description) {
 async function relocate(t, kind, afterPreserve, afterRelocation) {
   const mesh = `restore-${randomUUID()}`;
   const key = encodeAuthorityKey(kind.objectKind, spotId);
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const handled = { source: [], target: [] };
   const ticks = { source: 0, target: 0, later: 0 };
   const apps = [];

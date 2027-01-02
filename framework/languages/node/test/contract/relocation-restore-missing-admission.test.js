@@ -6,7 +6,7 @@ const test = require('node:test');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   frameworkRelocationFailureCode
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
@@ -25,7 +25,7 @@ for (const [closeState, expectedKind, expectedName] of [
       const mesh = 'join-close-' + randomUUID();
       const actorId = 'player';
       const spotId = 'room';
-      const locations = new ZLinkInMemoryProviderLocationStore();
+      const locations = createEmptyInMemoryLocationStoreForTesting();
       const clock = fixedRidHostClock(t);
       const restoreEntered = deferred();
       const releaseRestore = deferred();

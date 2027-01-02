@@ -231,7 +231,7 @@ async function startHost(t) {
 
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
     ;
   builder.configureLocations().pollingIntervalMs(20);
   builder.configureDispatch().messageFlow('normal');

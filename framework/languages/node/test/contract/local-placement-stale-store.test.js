@@ -17,7 +17,7 @@ for (const weight of [0, 100]) {
     async () => {
       const host = new framework.ZLinkFrameworkRuntimeHost({
         registration: framework.createFrameworkRegistration({
-          locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+          locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
           spotNodes: {
             play: {
               router: { bind: 'tcp://127.0.0.1:0' },

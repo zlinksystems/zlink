@@ -11,8 +11,8 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -43,7 +43,7 @@ test(
       releasePending.resolve();
     });
 
-    const locations = new ZLinkInMemoryProviderLocationStore();
+    const locations = createEmptyInMemoryLocationStoreForTesting();
     const write = locations.write.bind(locations);
     const rowWrites = [];
     t.mock.method(locations, 'write', async (request, signal) => {

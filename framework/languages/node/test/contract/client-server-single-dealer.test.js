@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -149,7 +150,7 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
   const endpoint = router1.options.lastEndpoint;
   const registration = framework.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } }, },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const factory = new ZLinkNodeBackendAdapterFactory();
   const channelAdapter = factory.createChannelAdapter();
@@ -245,7 +246,7 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
 });
 
 test('owner lease release removes only that automatic Server and subsequent requests use the other Ready Server', async () => {
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
   const makeServer = (routingId, serverName, ownerLeaseTtlMs) => {
     const registration = framework.createFrameworkRegistration({
       channels: {
@@ -343,7 +344,7 @@ test('owner lease release removes only that automatic Server and subsequent requ
 });
 
 test('same-endpoint automatic descriptor replacement keeps the connection and the replacement Server receives a request', async () => {
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
   const makeServer = (routingId, generation) => {
     const registration = framework.createFrameworkRegistration({
       channels: {

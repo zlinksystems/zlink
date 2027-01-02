@@ -9,8 +9,8 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 function deferred() {
@@ -31,7 +31,7 @@ for (const request of [false, true]) {
       const meshName = `join-${suffix}`;
       const sourceRid = `source-${suffix}`;
       const targetRid = `target-${suffix}`;
-      const locationStore = new ZLinkInMemoryProviderLocationStore();
+      const locationStore = createEmptyInMemoryLocationStoreForTesting();
       const moveEntered = deferred();
       const releaseMove = deferred();
       const commitEntered = deferred();

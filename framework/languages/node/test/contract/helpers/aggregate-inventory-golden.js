@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const schema = require(schemaPath('service-wire-v1.schema.json'));
 const {
   PROVIDER_STORAGE_NAMESPACE_PREFIX
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 function providerKey(goldenKey) {
   assert(goldenKey.startsWith('golden:'));

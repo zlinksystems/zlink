@@ -16,13 +16,13 @@ const {
   ZLinkHostServiceRelocationRuntime,
   ZLinkRouteMeshRuntimeCoordinator,
   ZLinkStreamBindingRuntime,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
 const {
-  ZLinkInMemoryLocationStore
+  ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
 const {
   AUTHORITY_PREIMAGE_PREFIX
@@ -84,12 +84,12 @@ async function inventoryKeys(provider) {
 
 function fixture(t, backend, beforeDelete = async () => {}) {
   const deletes = [];
-  const provider = backend === 'InMemory' ? undefined : new ZLinkInMemoryProviderLocationStore();
+  const provider = backend === 'InMemory' ? undefined : createEmptyInMemoryLocationStoreForTesting();
   const store =
     provider === undefined
-      ? new ZLinkInMemoryLocationStore()
+      ? new ZLinkInMemoryLocationRepository()
       : new ZLinkLocationStoreRepository(provider);
-  const writeTarget = provider ?? ZLinkInMemoryProviderLocationStore.prototype;
+  const writeTarget = provider ?? framework.ZLinkInMemoryLocationStore.prototype;
   const write = writeTarget.write;
   let inventoryProvider = provider;
   // The in-memory Store creates its own provider. Observe the receiver of its public inventory writes.
@@ -675,7 +675,7 @@ async function markedAuthorities(provider) {
 async function twoHosts(t, beforeWrite, members = ['member-0', 'member-1']) {
   const clock = fixedRidHostClock(t);
   const meshName = 'mesh';
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const joins = [];
   const apps = [];
   let closeResult;
@@ -1071,7 +1071,7 @@ for (const first of ['source', 'target']) {
 
 /** Two User Spots in one aggregate, up to the point where it can be prepared. */
 async function plannedAggregate(ownerTransitions = ['newOwner', 'newOwner']) {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = new ZLinkLocationStoreRepository(provider);
   const source = await registerNode(store, 'source');
   const target = await registerNode(store, 'target');

@@ -47,7 +47,7 @@ function deferred() {
 async function createDiscardedJoinHarness(t) {
   let now = 1_000;
   const storeNow = () => new Date(now);
-  const provider = new internal.ZLinkInMemoryProviderLocationStore(storeNow);
+  const provider = internal.createEmptyInMemoryLocationStoreForTesting(storeNow);
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     storeNow,

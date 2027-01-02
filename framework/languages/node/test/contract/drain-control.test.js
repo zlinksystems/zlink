@@ -765,7 +765,7 @@ test('Retire rollback reconciles a committed descriptor when only the Store resp
       ),
       registration: framework.createFrameworkRegistration({
         applicationVersion: 2n,
-        locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+        locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
         spotNodes: {
           game: {
             router: { bind: 'inproc://retire-rollback-local-placement' },

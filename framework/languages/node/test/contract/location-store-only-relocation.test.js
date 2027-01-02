@@ -9,8 +9,8 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const timeout = 60_000;
 const objectId = 'moving-object';
@@ -41,7 +41,7 @@ async function until(read, label, timeoutMs = 15_000) {
 
 function createLocationStoreOnlyFixture(t, options = {}) {
   const mesh = `location-store-only-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const running = new Map();
   let joined;
 

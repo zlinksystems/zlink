@@ -8,8 +8,8 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../../packages/framework/dist');
 const nest = require('../../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const channel = 'events';
 // 'configured' is subscribed in configure(), 'decorated' by the handler decorator. No User Spot
@@ -54,7 +54,7 @@ async function until(read, label, timeoutMs = 10_000) {
  */
 function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource = false } = {}) {
   const mesh = `relocated-spot-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const running = new Map();
   const handled = [];
   const beats = [];

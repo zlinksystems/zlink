@@ -9,7 +9,7 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const {
   ActorLifecycleKind,
-  ZLinkInMemoryProviderLocationStore
+  createEmptyInMemoryLocationStoreForTesting
 } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
@@ -46,7 +46,7 @@ async function until(read, label, timeoutMs = 15_000) {
  */
 function relocationHosts(t, executionMode = PerActor) {
   const mesh = `per-actor-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const running = new Map();
   const reads = [];
   const closings = [];

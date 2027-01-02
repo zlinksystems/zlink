@@ -105,7 +105,7 @@ class PlacementActorFactory {
 // In-memory provider store whose transport a scenario can take away.
 class ToggleLocationStore {
   constructor() {
-    this.inner = new framework.ZLinkInMemoryProviderLocationStore();
+    this.inner = framework.createEmptyInMemoryLocationStoreForTesting();
     this.available = true;
   }
 

@@ -8,7 +8,8 @@ const nestjs = require('../../packages/nestjs/dist');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkRuntimeState,
-  ZLinkSpotCreateState
+  ZLinkSpotCreateState,
+  ZLinkInMemoryLocationStore
 } = require('../../packages/framework/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -22,7 +23,7 @@ test('User Spot context Close commits and releases its authority through the hos
   }
   Injectable({ scope: Scope.TRANSIENT })(RoomSpot);
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder
     .addRouteMesh('context-close')
@@ -87,14 +88,14 @@ for (const expire of [false, true]) {
     class Other {}
     Injectable({ scope: Scope.TRANSIENT })(Other);
     const {
-      ZLinkInMemoryProviderLocationStore
+      EmptyLocationStoreForTesting
     } = require('../../packages/framework/dist/internal');
     let observe = false;
     let observed;
     const authorityRead = new Promise((resolve) => {
       observed = resolve;
     });
-    class ObservedStore extends ZLinkInMemoryProviderLocationStore {
+    class ObservedStore extends EmptyLocationStoreForTesting {
       async read(key, signal) {
         const result = await super.read(key, signal);
         if (observe && key.value.includes('closing-room')) observed();

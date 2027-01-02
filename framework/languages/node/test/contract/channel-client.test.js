@@ -3947,7 +3947,7 @@ test('CH-002 manual endpoint round-robin distributes requests across three serve
 });
 
 test('DSC-008 requestToChannel traffic survives location scale-out and scale-in', async () => {
-  const locationProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const locationProvider = framework.createEmptyInMemoryLocationStoreForTesting();
   const locationQuery = new framework.ZLinkLocationStoreRepository(locationProvider);
   const providerA = createScaleoutProvider(locationProvider, 'tcp://127.0.0.1:0', 'provider-a');
   const providerB = createScaleoutProvider(locationProvider, 'tcp://127.0.0.1:0', 'provider-b');
@@ -4063,7 +4063,7 @@ test('DSC-008 requestToChannel traffic survives location scale-out and scale-in'
 });
 
 test('DSC-009 same routing id different endpoint replaces located provider', async () => {
-  const locationStore = new framework.ZLinkInMemoryLocationStore();
+  const locationStore = new framework.ZLinkInMemoryLocationRepository();
   // Location rows only; no socket binds or connects these endpoints.
   const providerV1Endpoint = 'tcp://127.0.0.1:9431';
   const providerV2Endpoint = 'tcp://127.0.0.1:9432';

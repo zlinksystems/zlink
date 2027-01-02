@@ -8,8 +8,8 @@ const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeMultipartPayload
@@ -34,7 +34,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 
 function providerFailure(signal) {
-  const repository = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const repository = new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting());
   // The provider checks this expired absolute deadline before reading authority.
   return repository.commit(
     { key: { kind: 'instance_spot', globalId: 'room' } },
@@ -71,7 +71,7 @@ for (const phase of ['commit', 'after-reserve', 'shutdown', 'initialization']) {
         7n
       );
       runtime.setDispatchErrorReporter({ metrics }, 'mesh');
-      const repository = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+      const repository = new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting());
       const record = {
         kind: 'instanceSpot',
         activation: 'missing',

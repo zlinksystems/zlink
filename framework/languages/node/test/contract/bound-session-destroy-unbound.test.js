@@ -6,7 +6,7 @@ const test = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 const {
@@ -96,7 +96,7 @@ function createBoundSessionActorFixture(
   { meshPrefix, relocation = false, bindPackets, createHandlers }
 ) {
   const mesh = `${meshPrefix}-${randomUUID().slice(0, 8)}`;
-  const locations = new ZLinkInMemoryProviderLocationStore();
+  const locations = createEmptyInMemoryLocationStoreForTesting();
   const closing = [];
   let sessionApp;
   t.after(async () => {
@@ -337,7 +337,7 @@ for (const topology of ['two-node', 'same-process']) {
 
 test('late command 57 does not unbind a newer incarnation and lost 57 still orders previous unbound before new bound', { timeout: 60_000 }, async (t) => {
   const mesh = `rg-${randomUUID().slice(0, 8)}`;
-  const locations = new ZLinkInMemoryProviderLocationStore();
+  const locations = createEmptyInMemoryLocationStoreForTesting();
   const closing = [];
   t.after(async () => {
     for (const close of closing.reverse()) await close();

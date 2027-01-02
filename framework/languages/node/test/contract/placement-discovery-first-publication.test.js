@@ -279,7 +279,7 @@ function emptyMeshCreate(t, kind) {
   const sources = resolver();
   const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+      locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
       spotNodes: {
         play: {
           router: { bind: 'tcp://local-play', routingId: 'local-client' },

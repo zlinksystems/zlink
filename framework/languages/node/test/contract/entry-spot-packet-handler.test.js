@@ -5,7 +5,7 @@ const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 
 test(
   'an Entry Spot handler receives a send and replies to a request',
@@ -54,7 +54,7 @@ test(
     handler('EntryAsk')(AskHandler);
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder
       .addRouteMesh('play')
       .listen('tcp://127.0.0.1:0')

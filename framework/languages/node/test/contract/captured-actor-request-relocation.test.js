@@ -5,8 +5,8 @@ const test = require('node:test');
 const { inspect } = require('node:util');
 const framework = require('../../packages/framework/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  EmptyLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   actorId,
   sourceRid,
@@ -28,7 +28,7 @@ for (const requester of ['source', 'independent host']) {
       const terminalStored = deferred();
       const requesterRid = requester === 'source' ? sourceRid : destinationRid;
 
-      class ReplyTerminalGate extends ZLinkInMemoryProviderLocationStore {
+      class ReplyTerminalGate extends EmptyLocationStoreForTesting {
         async write(request, signal) {
           const mutation = actorReplyMutation(request);
           if (mutation?.row.state === 'terminalReceived') {

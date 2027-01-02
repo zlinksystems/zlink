@@ -13,8 +13,8 @@ const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const nestjs = require('../../../packages/nestjs/dist');
 const internal = require('../../../packages/framework/dist/internal');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const [kind, late] = process.argv.slice(2);
 const MESH = 'held-handler-mesh';
@@ -386,7 +386,7 @@ async function waitForHeldReply(requests, timeoutMs) {
 
 async function main() {
   const port = await freePort();
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const publisherPort = publisherLeaves ? await freePort() : undefined;
   const serverApp = await server(store, port, publisherPort);
   const from = remote ? await caller(store, port, publisherPort) : serverApp;
@@ -447,7 +447,7 @@ async function main() {
     facts.result = shutdown.value ?? shutdown.error;
     if (!shutdown.done) return;
     const next = await within(
-      server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
+      server(createEmptyInMemoryLocationStoreForTesting(), port, publisherPort),
       5_000
     );
     facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';

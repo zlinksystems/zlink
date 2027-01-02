@@ -9,7 +9,7 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const protobuf = require('protobufjs');
 const nest = require('../../packages/nestjs/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 
 const MESH = 'join-protobuf-reply';
 const { root } = protobuf.parse('syntax = "proto3"; message Reply { string text = 1; }');
@@ -46,7 +46,7 @@ async function waitFor(condition, description) {
 }
 
 test('a Join completion carries the reply of OnActorJoin', { timeout: 120_000 }, async (t) => {
-  const locations = new ZLinkInMemoryProviderLocationStore();
+  const locations = createEmptyInMemoryLocationStoreForTesting();
   const completions = new Map();
   const apps = [];
   t.after(async () => {

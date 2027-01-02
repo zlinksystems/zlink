@@ -66,7 +66,7 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   await discovery.requestSources.observeLiveDescriptors('play', rows);
   const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+      locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
       spotNodes: {
         play: { router: { bind: 'tcp://local-play', routingId: 'node-a' }, objectRole: 'client' }
       }

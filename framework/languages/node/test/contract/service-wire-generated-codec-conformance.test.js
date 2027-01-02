@@ -37,8 +37,8 @@ const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
 function pointer(document, value) {
@@ -327,7 +327,7 @@ function checkStoredRelocationState({ phase, payloadHex }) {
 }
 
 async function checkAggregateInventory({ input, expected }) {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const inventory = new ZLinkAggregateInventoryStore(provider);
   const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
   const digest = await inventory.store({

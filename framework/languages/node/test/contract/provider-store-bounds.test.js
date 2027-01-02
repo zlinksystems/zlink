@@ -8,7 +8,7 @@ const {
 const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
 
 test('in-memory Store counts key and expected version bytes in encoded batch bounds', async () => {
-  const store = new internal.ZLinkInMemoryProviderLocationStore();
+  const store = internal.createEmptyInMemoryLocationStoreForTesting();
   const conditions = Array.from({ length: 1024 }, (_, index) => ({
     kind: 'version',
     key: { value: `metadata/${index}` },
@@ -18,7 +18,7 @@ test('in-memory Store counts key and expected version bytes in encoded batch bou
 });
 
 test('in-memory Store validates expected version bounds before checking conditions', async () => {
-  const store = new internal.ZLinkInMemoryProviderLocationStore();
+  const store = internal.createEmptyInMemoryLocationStoreForTesting();
   for (const value of ['', 'v'.repeat(4097), '가'.repeat(1366)]) {
     await assert.rejects(
       store.write({
@@ -37,7 +37,7 @@ test('in-memory Store validates expected version bounds before checking conditio
 });
 
 test('owner lease renewal preserves an unapplied provider error', async () => {
-  const inner = new internal.ZLinkInMemoryProviderLocationStore();
+  const inner = internal.createEmptyInMemoryLocationStoreForTesting();
   const failure = new Error('node-store provider write failed');
   let failWrites = false;
   const provider = {
@@ -60,7 +60,7 @@ test('owner lease renewal preserves an unapplied provider error', async () => {
 });
 
 test('owner lease claim preserves an error before a late provider commit', async () => {
-  const inner = new internal.ZLinkInMemoryProviderLocationStore();
+  const inner = internal.createEmptyInMemoryLocationStoreForTesting();
   const failure = new Error('node-store pending commit response failed');
   let pending;
   const provider = {
@@ -91,7 +91,7 @@ for (const invalid of [
   { bytes: new Uint8Array(internal.ZLINK_PROVIDER_MAX_VALUE_BYTES + 1) }
 ]) {
   test(`invalid Store batch leaves all values and versions unchanged (${invalid.retentionMs ?? 'size'})`, async () => {
-    const store = new internal.ZLinkInMemoryProviderLocationStore();
+    const store = internal.createEmptyInMemoryLocationStoreForTesting();
     const first = { value: 'batch/first' };
     await store.write({
       conditions: [],
@@ -119,7 +119,7 @@ for (const provider of ['memory', 'etcd']) {
   test(`${provider} Store returns Expired for malformed bounded cursors`, async () => {
     const store =
       provider === 'memory'
-        ? new internal.ZLinkInMemoryProviderLocationStore()
+        ? internal.createEmptyInMemoryLocationStoreForTesting()
         : new ZLinkEtcdLocationStore({
             endpoints: ['http://127.0.0.1:1'],
             namespace: 'node-store-invalid-cursor',
@@ -141,7 +141,7 @@ for (const provider of ['memory', 'etcd']) {
 }
 
 test('in-memory Store expires malformed offsets for an active snapshot', async () => {
-  const store = new internal.ZLinkInMemoryProviderLocationStore();
+  const store = internal.createEmptyInMemoryLocationStoreForTesting();
   await store.write({
     conditions: [],
     mutations: [
@@ -165,7 +165,7 @@ test('in-memory Store expires malformed offsets for an active snapshot', async (
 });
 
 test('in-memory Store limits each encoded scan page and preserves the snapshot', async () => {
-  const store = new internal.ZLinkInMemoryProviderLocationStore();
+  const store = internal.createEmptyInMemoryLocationStoreForTesting();
   for (let index = 0; index < 5; index += 1) {
     await store.write({
       conditions: [],

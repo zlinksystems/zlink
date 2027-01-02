@@ -22,7 +22,7 @@ function descriptor(owner, overrides = {}) {
 
 test('in-memory fanout descriptor store fences lifecycle, revision, and immutable identity', async () => {
   let now = new Date(Date.UTC(2026, 6, 24, 0, 0, 0));
-  const store = new internal.ZLinkInMemoryLocationStore(() => now);
+  const store = new internal.ZLinkInMemoryLocationRepository(() => now);
   const owner = await store.claimOwnerLease('publisher-owner', 30_000);
   assert.equal(owner.kind, 'claimed');
 
@@ -101,7 +101,7 @@ test('in-memory fanout descriptor store fences lifecycle, revision, and immutabl
 test('location runtime owner exposes the dedicated fanout capability from in-memory stores', () => {
   const host = new internal.ZLinkFrameworkRuntimeHost({
     registration: internal.createFrameworkRegistration({
-      locations: { useInMemoryStores: true }
+      locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
     })
   });
 
@@ -130,7 +130,7 @@ test('automatic fanout registration requires only the opaque location provider S
     locations: { storeInstance: {} }
   }), /Location Store must implement read, write, and scan/);
 
-  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
   assert.doesNotThrow(() => internal.createFrameworkRegistration({
     channels: { events: { routingId: 'publisher', publisher: { bind: 'tcp://127.0.0.1:9501' } } },
     locations: { storeInstance: provider }

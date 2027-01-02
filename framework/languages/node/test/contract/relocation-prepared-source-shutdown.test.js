@@ -7,7 +7,7 @@ const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const {
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
@@ -37,7 +37,7 @@ test(
     const targetRid = 'target';
     const spotId = 'room';
     const key = encodeAuthorityKey('user_spot', spotId);
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const reader = new ZLinkLocationStoreRepository(provider);
     const held = deferred();
     const release = deferred();

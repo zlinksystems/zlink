@@ -9,8 +9,8 @@ const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const {
   ServiceStatefulRuntime
@@ -30,7 +30,7 @@ test(
     const ownerRoutingId = `owner-${run}`;
     const requesterRoutingId = `requester-${run}`;
     const targetRoutingId = `target-${run}`;
-    const locationStore = new ZLinkInMemoryProviderLocationStore();
+    const locationStore = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const handled = [];
 

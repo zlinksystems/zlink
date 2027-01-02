@@ -9,8 +9,8 @@ const {
   ZLinkActorHandoffCoordinator
 } = require('../../packages/framework/dist/runtime/actors/actor-handoff');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   actorId,
   timeout,
@@ -82,7 +82,7 @@ for (const requester of ['source', 'independent host']) {
     async (t) => {
       const { client, relocate, releaseCapture } = await startCapturedActorRequestRelocation(
         t,
-        new ZLinkInMemoryProviderLocationStore(),
+        createEmptyInMemoryLocationStoreForTesting(),
         requester === 'independent host',
         replies
       );

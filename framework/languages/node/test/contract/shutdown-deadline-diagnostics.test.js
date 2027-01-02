@@ -101,7 +101,7 @@ test(
       }
     }
     Injectable({ scope: Scope.TRANSIENT })(Spot);
-    const builder = nest.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+    const builder = nest.zlinkFramework().options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
     builder
       .addRouteMesh(meshName)
       .listen('tcp://127.0.0.1:0')
@@ -160,7 +160,7 @@ for (const scoped of [false, true]) {
         .bind('ws://127.0.0.1:0')
         .registerSession(SessionFactory);
       if (scoped) {
-        builder.options({ locations: { useInMemoryStores: true } });
+        builder.options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
         builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').objects().client();
         stream.enableActorDispatch();
       }
@@ -291,7 +291,7 @@ test('Host relocation section 14 closing workers', testOptions, async (t) => {
     }
   }
   for (const spot of [Failed, Other]) Injectable({ scope: Scope.TRANSIENT })(spot);
-  const builder = nest.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  const builder = nest.zlinkFramework().options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
   builder
     .addRouteMesh(meshName)
     .listen('tcp://127.0.0.1:0')

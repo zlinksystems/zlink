@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   ZLinkFrameworkErrorKind,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus,
@@ -26,7 +26,7 @@ const leaseKey = (ownerId) => `owner-lease\0${ownerId}`;
 
 /** One Store and the repositories of two hosts. The caller creates records on the target. */
 async function twoHosts() {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const host = async (name) => {
     const repository = new ZLinkLocationStoreRepository(store);
     const lease = await repository.claimOwnerLease(name, LEASE_TTL_MS);

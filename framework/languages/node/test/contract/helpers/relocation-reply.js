@@ -1,6 +1,6 @@
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   RelocationReplyStore
 } = require('../../../packages/framework/dist/runtime/locations/relocation-reply-store');
@@ -16,7 +16,7 @@ const defaultIdentity = {
 
 function replyFixture(writer = { ownerId: 'target', leaseGeneration: 1n }) {
   let now = 0;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   const lease = (owner) => ({
     kind: 'value',
     key: { value: `test-lease:${owner.ownerId}` },

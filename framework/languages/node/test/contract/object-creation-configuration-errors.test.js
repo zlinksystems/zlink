@@ -156,7 +156,7 @@ test('host without Location Store or MeshNodes rejects User Spot and Actor creat
 });
 
 test('omitted inMesh without object-role Mesh rejects User Spot and Actor creation with NotConfigured', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -186,7 +186,7 @@ test('omitted inMesh without object-role Mesh rejects User Spot and Actor creati
 });
 
 test('omitted inMesh with multiple object-role Meshes rejects User Spot and Actor creation with InvalidOperation', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -221,7 +221,7 @@ test('omitted inMesh with multiple object-role Meshes rejects User Spot and Acto
 });
 
 test('omitted inMesh with multiple object-role Meshes rejects Actor creation even when one Mesh registers the factory', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -254,7 +254,7 @@ test('omitted inMesh with multiple object-role Meshes rejects Actor creation eve
 });
 
 test('unknown inMesh rejects User Spot and Actor creation with NotFound', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -285,7 +285,7 @@ test('unknown inMesh rejects User Spot and Actor creation with NotFound', async 
 });
 
 test('inMesh without object role rejects User Spot and Actor creation with NotFound', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -319,7 +319,7 @@ test('inMesh without object role rejects User Spot and Actor creation with NotFo
 });
 
 test('unknown or route-only inMesh rejects Actor creation with NotFound even when factory is registered elsewhere', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -355,7 +355,7 @@ test('unknown or route-only inMesh rejects Actor creation with NotFound even whe
 });
 
 test('closed admission rejects User Spot and Actor creation before Mesh configuration errors', async () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { host, spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -535,7 +535,7 @@ test('closed admission rejects User Spot and Actor creation before missing Locat
 test('Mesh configuration errors are checked before reading existing Ready authority', async (t) => {
   const getStoreReads = mockReadyAuthorities(t);
 
-  const multiProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const multiProvider = framework.createEmptyInMemoryLocationStoreForTesting();
   const multi = createObjectCreationHarness({
     locations: { storeInstance: multiProvider },
     spotNodes: {
@@ -567,7 +567,7 @@ test('Mesh configuration errors are checked before reading existing Ready author
     ZLinkFrameworkErrorKind.NotFound
   );
 
-  const routeOnlyProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const routeOnlyProvider = framework.createEmptyInMemoryLocationStoreForTesting();
   const routeOnly = createObjectCreationHarness({
     locations: { storeInstance: routeOnlyProvider },
     spotNodes: {
@@ -598,7 +598,7 @@ test('Mesh configuration errors are checked before reading existing Ready author
 
 test('valid object Mesh reads Ready authority and returns existing User Spot, Actor, and Instance Spot', async (t) => {
   const getStoreReads = mockReadyAuthorities(t);
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { host, spots, actors } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -685,7 +685,7 @@ test('missing Location Store rejects Instance Spot send and request with NotConf
 });
 
 test('closed relocation admission does not block missing Instance Spot placement on a serving peer', async (t) => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const { host } = createObjectCreationHarness({
     locations: { storeInstance: provider },
     spotNodes: {
@@ -778,7 +778,7 @@ test('closed relocation admission does not block missing Instance Spot placement
   assert.deepEqual(sentTargets, ['node-peer']);
   assert.deepEqual(requestedTargets, ['node-peer']);
 
-  const multiProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const multiProvider = framework.createEmptyInMemoryLocationStoreForTesting();
   const multi = createObjectCreationHarness({
     locations: { storeInstance: multiProvider },
     spotNodes: {
@@ -844,7 +844,7 @@ test('closed admission does not block existing Ready Instance Spot send and requ
     (host) =>
       host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown)
   ]) {
-    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
     const { host } = createObjectCreationHarness({
       locations: { storeInstance: provider },
       spotNodes: {
@@ -938,7 +938,7 @@ test('missing Instance Spot cold activation classifies object Mesh selection err
       ZLinkFrameworkErrorKind.NotFound
     ]
   ]) {
-    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
     const { host } = createObjectCreationHarness({
       locations: { storeInstance: provider },
       spotNodes

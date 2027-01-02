@@ -26,7 +26,7 @@ test(
   { timeout: 30_000 },
   async (t) => {
     const mesh = `node-1716-${process.pid}`;
-    const provider = new internal.ZLinkInMemoryProviderLocationStore();
+    const provider = internal.createEmptyInMemoryLocationStoreForTesting();
     const entered = deferred();
     const release = deferred();
     class Ask {}

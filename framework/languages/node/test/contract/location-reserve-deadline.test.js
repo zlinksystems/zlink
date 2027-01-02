@@ -4,8 +4,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-  ZLinkInMemoryLocationStore,
-  ZLinkInMemoryProviderLocationStore,
+  EmptyLocationStoreForTesting,
+  ZLinkInMemoryLocationRepository,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
@@ -36,7 +36,7 @@ const requests = {
 };
 
 /** Holds the reads of the target node from `hold` on and counts the writes after it. */
-class HeldStore extends ZLinkInMemoryProviderLocationStore {
+class HeldStore extends EmptyLocationStoreForTesting {
   writes = 0;
   reading = deferred();
   answer = undefined;
@@ -90,7 +90,7 @@ for (const kind of ['actor', 'user_spot'])
       const rows = new HeldStore();
       const store = provider
         ? new ZLinkLocationStoreRepository(rows)
-        : new ZLinkInMemoryLocationStore();
+        : new ZLinkInMemoryLocationRepository();
       const request = requests[kind](await targetOf(store));
       let submitted = 0;
       const reserve = (deadline) =>

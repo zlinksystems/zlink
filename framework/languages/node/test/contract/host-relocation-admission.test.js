@@ -20,8 +20,8 @@ const {
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 const {
   ZLinkRetiringRollbackError
@@ -88,7 +88,7 @@ for (const executionMode of [
     async (t) => {
       const nonce = randomUUID().slice(0, 8);
       const mesh = `reloc-admit-${modeName.toLowerCase()}-${nonce}`;
-      const provider = new ZLinkInMemoryProviderLocationStore();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const apps = [];
       const leaveCalls = [];
       const joinCompletions = [];
@@ -422,7 +422,7 @@ test(
   async (t) => {
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-wait-${nonce}`;
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const joinEntered = deferred();
     const releaseJoin = deferred();
@@ -655,7 +655,7 @@ async function queryHostStoreState(host, mesh) {
 
 async function startHeldJoinPair(t, nonce) {
   const mesh = `reloc-wait-${nonce}`;
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const apps = [];
   const joinEntered = deferred();
   const releaseJoin = deferred();
@@ -1095,7 +1095,7 @@ test(
     const connector = require('../../packages/stream-connector/dist');
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-target-wait-${nonce}`;
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const clients = [];
     const leaveCalls = [];

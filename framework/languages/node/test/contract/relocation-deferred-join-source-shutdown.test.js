@@ -10,7 +10,7 @@ const { NestFactory } = require('@nestjs/core');
 const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
 const { Message } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -66,7 +66,7 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
     const roomId = 'target-room';
     let destination = roomId;
     const key = encodeAuthorityKey('actor', actorId);
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const settlementStarted = deferred();
     const releaseSettlement = deferred();
     const settlementFinished = deferred();

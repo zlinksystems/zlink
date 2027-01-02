@@ -14,8 +14,8 @@ const {
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -221,7 +221,7 @@ test(
     const mesh = `join-norm-read-${nonce}`;
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const actorKey = `authority\0actor\0${actorId}`;
     let injectOnce = false;
     let injected = false;
@@ -301,7 +301,7 @@ test(
     const mesh = `join-norm-write-${nonce}`;
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const actorKey = `authority\0actor\0${actorId}`;
     let injectOnce = false;
     let failures = 0;
@@ -414,7 +414,7 @@ test(
     const mesh = `host-norm-write-${nonce}`;
     const spotId = `room-${nonce}`;
     const spotKey = `authority\0spot\0${spotId}`;
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     let injectOnce = false;
     let injected = false;
     let targetOwner;

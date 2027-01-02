@@ -45,8 +45,8 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -134,7 +134,7 @@ function makeSpotRecord(spotId, stableType, operation, overrides = {}) {
 async function createRepoFixture(opts = {}) {
   let nowMs = opts.initialNowMs ?? Date.now();
   const now = () => new Date(nowMs);
-  const provider = new ZLinkInMemoryProviderLocationStore(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const repo = new ZLinkLocationStoreRepository(
     provider,
     now,

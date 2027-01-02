@@ -134,7 +134,7 @@ test(
     }
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
     builder
       .addRouteMesh('game')
       .listen('tcp://127.0.0.1:0')

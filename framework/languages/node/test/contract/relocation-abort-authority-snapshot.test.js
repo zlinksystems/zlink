@@ -3,11 +3,11 @@ const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const {
   ZLinkHostServiceRelocationRuntime,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/internal');
 const {
-  ZLinkInMemoryLocationStore
+  ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
 const {
   encodeAuthorityKey
@@ -23,10 +23,10 @@ const spotId = 'room-abort';
 const key = encodeAuthorityKey('user_spot', spotId);
 
 for (const [backend, createStore] of [
-  ['InMemory', () => new ZLinkInMemoryLocationStore()],
+  ['InMemory', () => new ZLinkInMemoryLocationRepository()],
   [
     'provider repository',
-    () => new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore())
+    () => new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting())
   ]
 ]) {
   for (const scenario of [

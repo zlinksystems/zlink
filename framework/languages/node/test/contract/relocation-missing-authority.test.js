@@ -59,7 +59,7 @@ function holdRequest(actorHandoff, { route }) {
  */
 async function destroyedAfterJoin(t) {
   const clock = fixedRidHostClock(t);
-  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
   const targetJoined = deferred();
   const sourceCompletions = [];
   const releaseReads = deferred();

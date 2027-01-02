@@ -526,7 +526,7 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
     decodeStreamFrame, decodeStreamHeader, ZLinkStreamCodec, ZLinkStreamMessageKind
   } = require('../../packages/framework/dist/runtime/streams/protocol');
   const clock = fixedRidHostClock(t);
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   const meshName = 'protobuf-relay';
   const actorId = 'remote-protobuf-actor';
 

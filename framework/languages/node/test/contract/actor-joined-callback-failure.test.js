@@ -9,8 +9,8 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -36,7 +36,7 @@ for (const { from, to, remote } of [
       `${remote ? 'remote' : 'same-node'} Join ${from} to ${to}, OnJoinedActor ${throws ? 'throws' : 'returns'}`,
       { timeout: 40_000 },
       async () => {
-        const locations = new ZLinkInMemoryProviderLocationStore();
+        const locations = createEmptyInMemoryLocationStoreForTesting();
         const apps = [];
         const events = [];
         let armed = false;

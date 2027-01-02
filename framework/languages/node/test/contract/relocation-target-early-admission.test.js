@@ -15,8 +15,8 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { ServiceWireFrameworkErrorCode: code } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
@@ -57,7 +57,7 @@ for (const kind of ['actor', 'user_spot']) {
       const sourceRid = `source-${nonce}`;
       const targetRid = `target-${nonce}`;
       const observerRid = `observer-${nonce}`;
-      const locationStore = new ZLinkInMemoryProviderLocationStore();
+      const locationStore = createEmptyInMemoryLocationStoreForTesting();
       const join = deferred();
       const committed = deferred();
       const open = deferred();

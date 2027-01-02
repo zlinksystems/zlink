@@ -1034,7 +1034,7 @@ test('ZLinkActorManager create notifies Entry Spot after native actor creation',
 });
 
 test('ZLinkActorManager claims location before activation and releases on destroy', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const nodeA = await locationLifecycleNode(store, 'owner-a', 'node-a');
   const nodeB = await locationLifecycleNode(store, 'owner-b', 'node-b');
   let activatedA = 0;
@@ -1107,7 +1107,7 @@ test('ZLinkActorManager claims location before activation and releases on destro
 });
 
 test('remote actor takeover fences a stale source release by location generation', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
 
@@ -1145,7 +1145,7 @@ test('remote actor takeover fences a stale source release by location generation
 });
 
 test('remote actor takeover preserves moving source state until the commit reply installs the target ref', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
   class PlayerActor {
@@ -1196,7 +1196,7 @@ test('remote actor takeover preserves moving source state until the commit reply
 });
 
 test('remote actor takeover cleans up a steady source once', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
   await liveUserSpotAuthority(store, 'play', 'room-target', 9n);
@@ -1239,7 +1239,7 @@ test('remote actor takeover cleans up a steady source once', async () => {
 });
 
 test('ZLinkActorManager rolls location claim back when activation fails', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const node = await locationLifecycleNode(store, 'owner-a', 'node-a');
 
   class FailingFactory {
@@ -4152,7 +4152,7 @@ test('DefaultZLinkActorManager adopts native actor ref before creating routed ac
 });
 
 test('DefaultZLinkActorManager adopts remote native actor ref without claiming actor location', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const owner = await locationLifecycleNode(store, 'owner-a', 'node-a');
   const remote = await locationLifecycleNode(store, 'owner-b', 'node-b');
 

@@ -12,8 +12,8 @@ const {
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -82,7 +82,7 @@ test(
     const mesh = `join-preserve-${nonce}`;
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
-    const backing = new ZLinkInMemoryProviderLocationStore();
+    const backing = createEmptyInMemoryLocationStoreForTesting();
     const actorKey = `authority\0actor\0${actorId}`;
     const apps = [];
     const events = [];

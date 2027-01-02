@@ -13,7 +13,7 @@ const {
 
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`User Spot placement validates a ${leaseState} descriptor owner lease`, async (t) => {
-    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
     const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
@@ -116,7 +116,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
 
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`Actor placement validates a ${leaseState} descriptor owner lease`, async (t) => {
-    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
     const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },

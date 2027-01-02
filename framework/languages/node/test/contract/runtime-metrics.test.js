@@ -468,7 +468,7 @@ test('OBS-B2/B3 observable gauges use bounded labels and isolate snapshot failur
 
 
 test('capacity repository starts without a confirmed Store observation', () => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
   const repository = new (require('../../packages/framework/dist/runtime/locations/location-store-repository').ZLinkLocationStoreRepository)(provider);
   assert.equal(typeof repository.confirmedCapacity, 'function');
   assert.equal(repository.confirmedCapacity({ meshName: 'unobserved', rid: 'local' }), undefined);
@@ -550,7 +550,7 @@ test('channel terminal metrics normalize all five outcomes including caller canc
 test('host capacity metrics use the repository observation rather than the publication descriptor', () => {
   const registration = framework.createFrameworkRegistrationWithBuilder(builder =>
     builder
-      .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+      .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
       .addRouteMesh('metric-mesh').objects().server());
   const { host, meshRuntime: hostMesh } = createMeshHost({ registration });
   host.routeMeshCoordinator.snapshot = () => ({ peers: [], channels: [], readyPeerCount: 0 });
@@ -576,8 +576,8 @@ test('Store operation metrics classify owner claims and exclude normal conflicts
   const sink = collector();
   const metrics = new framework.ZLinkRuntimeMetrics(sink.provider);
   const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
-  const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository({
     read: provider.read.bind(provider), scan: provider.scan.bind(provider),
     async write(request, signal) {
@@ -629,8 +629,8 @@ test('Location input, codec, normal conflicts, expiry and recovery health do not
   const sink = collector();
   const metrics = new framework.ZLinkRuntimeMetrics(sink.provider);
   const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
-  const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(provider, undefined, metrics);
   await repository.claimOwnerLease('owner', 15000);
   assert.equal((await repository.claimOwnerLease('owner', 15000)).kind, 'conflict');
@@ -651,8 +651,8 @@ test('owner claim confirmation is a read and is counted once', async () => {
   const sink = collector();
   const metrics = new framework.ZLinkRuntimeMetrics(sink.provider);
   const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
-  const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   await new ZLinkLocationStoreRepository(provider).claimOwnerLease('owner', 15000);
   let reads = 0;
   const repository = new ZLinkLocationStoreRepository({

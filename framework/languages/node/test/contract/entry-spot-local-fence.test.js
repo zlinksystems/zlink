@@ -15,7 +15,7 @@ test('the published Entry Spot ID resolves its local Actor Join fence', async (t
   const meshName = 'game';
   const nodeRid = 'game-node';
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh(meshName).objects().server();
   });
   const mesh = registration.spotNodes.get(meshName);
@@ -98,7 +98,7 @@ test('the published Entry Spot ID resolves its local Actor Join fence', async (t
 test('Message Follow notification selects the MeshNode by MeshName when RIDs match', async (t) => {
   const sharedRid = 'shared-fixed-rid';
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
     for (const meshName of ['first', 'second']) {
       builder
         .addRouteMesh(meshName)

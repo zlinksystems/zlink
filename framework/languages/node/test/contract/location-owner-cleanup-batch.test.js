@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-  ZLinkInMemoryProviderLocationStore,
+  EmptyLocationStoreForTesting,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
@@ -25,7 +25,7 @@ const {
   validateStoreWriteRequest
 } = require('../../packages/framework/dist/runtime/locations/provider-store-input');
 
-class RecordingProvider extends ZLinkInMemoryProviderLocationStore {
+class RecordingProvider extends EmptyLocationStoreForTesting {
   recordedWrites = [];
   recordedReads = [];
   recordedScans = [];

@@ -39,8 +39,8 @@ const {
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -118,7 +118,7 @@ function makeSpotRecord(spotId, stableType, operation, overrides = {}) {
 }
 
 async function createRepoFixture(opts = {}) {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const origWrite = provider.write.bind(provider);
   const countingProvider = Object.create(provider);
@@ -886,7 +886,7 @@ test('User Spot reply encoding failure returns SpotMoving when the reservation e
   assert.equal(discarded, 1);
 });
 
-// ---- Real host tests (NestJS + ZLinkInMemoryProviderLocationStore) ----
+// ---- Real host tests (NestJS + createEmptyInMemoryLocationStoreForTesting) ----
 
 class TestActor {
   constructor(context) {
@@ -900,7 +900,7 @@ class TestActorFactory {
 }
 
 function createProviderWithWriteHook(onWrite) {
-  const inner = new ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const wrapped = {
     read: (key, signal) => inner.read(key, signal),

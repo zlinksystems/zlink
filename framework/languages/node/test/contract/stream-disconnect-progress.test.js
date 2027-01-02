@@ -12,7 +12,7 @@ const nestjs = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 // Existing test store implements the public location-store SPI; no runtime
 // object, Actor state, callback queue or socket is obtained through this import.
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 
 const STAGE_MS = 5000;
 const DISCONNECT_BUDGET_MS = 8_000;
@@ -166,7 +166,7 @@ test(
     try {
       const builder = nestjs
         .zlinkFramework()
-        .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.options({ requestTimeoutMs: 2_000 });
       builder.configureDispatch().messageFlow('normal');
       builder

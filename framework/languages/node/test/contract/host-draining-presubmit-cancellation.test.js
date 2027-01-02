@@ -29,7 +29,7 @@ const {
   ZLinkFrameworkRuntimeState: RuntimeState,
   ZLinkFrameworkTerminationOutcome: TerminationOutcome,
   ZLinkFrameworkTerminationReason: TerminationReason,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository
 } = framework;
 
@@ -560,7 +560,7 @@ test(
     const targetRid = 'target';
     const spotId = 'room';
     const key = encodeAuthorityKey('user_spot', spotId);
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const reader = new ZLinkLocationStoreRepository(provider);
     const heldCommit = deferred();
     const releaseCommit = deferred();

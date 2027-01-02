@@ -55,7 +55,7 @@ for (const [remote, join, hold] of [
         : `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
       { timeout: 20000 },
       async (t) => {
-        const provider = new framework.ZLinkInMemoryProviderLocationStore();
+        const provider = framework.createEmptyInMemoryLocationStoreForTesting();
         const apps = [];
         t.after(async () => {
           for (const app of apps.reverse()) await app.close();

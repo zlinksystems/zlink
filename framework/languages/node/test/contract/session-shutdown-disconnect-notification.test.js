@@ -11,7 +11,7 @@ const {
   ZLinkFrameworkTerminationReason
 } = require('../../packages/framework/dist/contracts');
 const binding = require('@zlink-systems/zlink');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -73,7 +73,7 @@ async function until(predicate, description, timeoutMs = READY_TIMEOUT_MS) {
 }
 
 function createFreezableLocationStore() {
-  const inner = new ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   const lastScans = new Map();
   const frozenReads = new Map();
   const deletedKeys = new Set();
@@ -123,7 +123,7 @@ function createFreezableLocationStore() {
 
 async function startTwoHosts(
   t,
-  { holdDisconnect, events, locations = new ZLinkInMemoryProviderLocationStore() }
+  { holdDisconnect, events, locations = createEmptyInMemoryLocationStoreForTesting() }
 ) {
   const mesh = `session-disconnect-${randomUUID()}`;
   const closing = [];
@@ -709,7 +709,7 @@ test(
     );
 
     const mesh = `router-linger-expire-${randomUUID()}`;
-    const locations = new ZLinkInMemoryProviderLocationStore();
+    const locations = createEmptyInMemoryLocationStoreForTesting();
     const builder = nest.zlinkFramework().addLocationStore(locations);
     builder.configureLocations().pollingIntervalMs(20);
     builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').channel(mesh).server();

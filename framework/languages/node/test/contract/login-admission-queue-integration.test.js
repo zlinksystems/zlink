@@ -21,7 +21,7 @@ test(
   },
   async (t) => {
     const clock = fixedRidHostClock(t);
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     const mesh = `login-${randomUUID()}`;
     const key = Buffer.alloc(32, 17).toString('base64url');
     const apps = [];

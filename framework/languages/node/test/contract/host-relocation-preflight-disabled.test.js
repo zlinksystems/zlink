@@ -9,8 +9,8 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const timeout = 60_000;
 
@@ -65,7 +65,7 @@ function deferred() {
 
 function createFixture(t, options = {}) {
   const mesh = `reloc-preflight-disabled-${randomUUID().slice(0, 8)}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const hooks = {
     onPinnedActorCreate: undefined
   };

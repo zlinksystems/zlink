@@ -87,7 +87,7 @@ test('local session Actor SEND completes at FIFO admission', { timeout: 30000 },
   }
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
   builder.configureDispatch().messageFlow('normal');
   builder
     .addRouteMesh('local-send')

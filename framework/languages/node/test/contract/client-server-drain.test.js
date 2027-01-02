@@ -195,7 +195,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
     }
   }
 
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
@@ -286,7 +286,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
 test('Automatic Client receives the accepted final reply after it reconciles a missing descriptor', async () => {
   const started = deferred();
   const release = deferred();
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
   const serverRegistration = framework.createFrameworkRegistration({
     channels: {
       orders: {

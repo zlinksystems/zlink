@@ -7,7 +7,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { ZLinkMessage } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   decodeStreamHeader,
   ZLinkStreamHeaderFlags
@@ -30,7 +30,7 @@ async function until(read, description) {
 /** `gateway` owns the Session and one Actor; `play` owns the other Actor. */
 async function startHosts(t) {
   const mesh = `compressed-relay-${randomUUID()}`;
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const received = [];
   const packets = [];
   const closing = [];

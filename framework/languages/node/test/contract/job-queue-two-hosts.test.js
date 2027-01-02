@@ -310,7 +310,7 @@ test('packets relayed to a busy Actor stop the STREAM reader at the maximum', as
   }
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
   builder.configureInboundDispatch().maxQueuedApplicationJobs(BigInt(maximum));
   builder
     .addRouteMesh('relay')

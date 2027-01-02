@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   RelocationReplyStore
 } = require('../../packages/framework/dist/runtime/locations/relocation-reply-store');
@@ -15,7 +15,7 @@ const {
 test('writer heartbeat preserves a corrupt reply row and renews the healthy row after it', async () => {
   const hourMs = 60 * 60 * 1000;
   let storeNow = new Date(0);
-  const provider = new ZLinkInMemoryProviderLocationStore(() => storeNow);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => storeNow);
   const writer = { ownerId: 'writer', leaseGeneration: 1n };
   const lease = { kind: 'value', key: storeKey('writer-lease'), expected: Buffer.from('active') };
   const replies = new RelocationReplyStore(provider, () => lease);

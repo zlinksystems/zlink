@@ -8,7 +8,8 @@ const nestjs = require('../../packages/nestjs/dist');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkRuntimeState,
-  ZLinkSpotCreateState
+  ZLinkSpotCreateState,
+  ZLinkInMemoryLocationStore
 } = require('../../packages/framework/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
@@ -25,7 +26,7 @@ async function capacityOne(run, t) {
   }
   Injectable({ scope: Scope.TRANSIENT })(Room);
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder
     .addRouteMesh('existing-capacity')
@@ -130,7 +131,7 @@ async function creationFixture(policy = 'disabled') {
   let holdDescriptor = false,
     conflictRelease = false,
     releaseConflicts = 0;
-  class Provider extends internal.ZLinkInMemoryProviderLocationStore {
+  class Provider extends internal.EmptyLocationStoreForTesting {
     async read(key, signal) {
       if (holdDescriptor && key.value.startsWith('mesh-node\0')) {
         holdDescriptor = false;

@@ -17,7 +17,7 @@ const {
 } = require(goldenPath('authority-aggregate-relocation-v2.json'));
 const {
   storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -49,7 +49,7 @@ const sourcePayload = actorAuthorityPayload('relocation-record', {
 }, 'ready');
 
 async function fixture(relocation, payload = sourcePayload) {
-  const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
   const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
   await store.claimOwnerLease('source-owner', 60000);
   const key = storeKey(opaqueRecordPreimage('authority', 'actor', 'relocation-record'));
@@ -333,7 +333,7 @@ assert.ok(
 );
 for (const vector of storageGolden.authorityReadCases) {
   test(`authority read projects common golden ${vector.name}`, async () => {
-    const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
     const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
     const key = storeKey(vector.participantRow.originalKey);
     const aggregateKey = storeKey(vector.aggregateRow.key);

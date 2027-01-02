@@ -81,7 +81,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
     const authorityKey = encodeAuthorityKey('actor', sourceRef.actorId);
     let committedOwnerGeneration = previousOwnerGeneration + 1n;
     if (early) {
-      const store = new framework.ZLinkInMemoryProviderLocationStore();
+      const store = framework.createEmptyInMemoryLocationStoreForTesting();
       const repository = new framework.ZLinkLocationStoreRepository(store);
       const seed = await store.write({
         conditions: [],

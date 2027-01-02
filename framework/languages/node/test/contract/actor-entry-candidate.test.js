@@ -12,8 +12,8 @@ const { NestFactory } = require('@nestjs/core');
 const { RoutingId } = require('@zlink-systems/zlink');
 const nestjs = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkActorPlacementCoordinator
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
@@ -67,7 +67,7 @@ function newFactory(created) {
 
 test('new Actor creation is limited to nodes whose Entry Spot accepts the Actor type', async (t) => {
   const hostClock = fixedRidHostClock(t);
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const createdOn = { entry: [], plain: [] };
   const apps = [];
   async function start(node, withEntry) {
@@ -149,7 +149,7 @@ test('new Actor creation is limited to nodes whose Entry Spot accepts the Actor 
 
 test('a target without the Entry Spot type refuses before the factory and the requester excludes it', async (t) => {
   const hostClock = fixedRidHostClock(t);
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const createdOn = { stale: [], good: [], plain: [] };
   const apps = [];
   async function start(node, withEntry) {

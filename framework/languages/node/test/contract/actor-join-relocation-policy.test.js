@@ -14,8 +14,8 @@ const {
   ServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -27,7 +27,7 @@ for (const mixedFactories of [false, true]) {
     { timeout: 15_000 },
     async (t) => {
       const clock = fixedRidHostClock(t);
-      const locations = new ZLinkInMemoryProviderLocationStore();
+      const locations = createEmptyInMemoryLocationStoreForTesting();
       const apps = [];
       t.after(async () => {
         for (const app of apps.reverse()) await app.close();

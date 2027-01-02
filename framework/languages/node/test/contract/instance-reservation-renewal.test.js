@@ -7,8 +7,8 @@ const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  EmptyLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const nestjs = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -18,7 +18,7 @@ const LIMIT = { timeout: 60_000 };
 const isAuthority = ({ value }) => value.startsWith('authority\0');
 
 /** Loses the first reservation write and every read of the record until `applyLate` runs it. */
-class LateWriteStore extends ZLinkInMemoryProviderLocationStore {
+class LateWriteStore extends EmptyLocationStoreForTesting {
   #late;
   #lost = false;
   #reportDeleted;

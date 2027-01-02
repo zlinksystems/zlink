@@ -21,11 +21,11 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const etcdAdmin = require('../../packages/framework-locations-etcd/dist/admin');
 const {
-  ZLinkInMemoryLocationStore
+  ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const {
   ZLinkActorPlacementCoordinator
@@ -190,11 +190,11 @@ async function reserveMaxRequestActor(store, provider) {
 }
 
 test('target-owned reservation stores only reservationId for 1 MiB request: in-memory authority store', async () => {
-  await reserveMaxRequestActor(new ZLinkInMemoryLocationStore(() => new Date()));
+  await reserveMaxRequestActor(new ZLinkInMemoryLocationRepository(() => new Date()));
 });
 
 test('target-owned reservation stores only reservationId for 1 MiB request: in-memory provider', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   await reserveMaxRequestActor(repositoryOver(provider), provider);
 });
 
@@ -286,9 +286,9 @@ for (const backend of ['authority', 'provider']) {
   for (const action of ['commit', 'reject', 'abort', 'stale reclaim', 'owner removal']) {
     test(`${backend} keeps no creation-request records across ${action}`, async (t) => {
       const provider =
-        backend === 'provider' ? new ZLinkInMemoryProviderLocationStore() : undefined;
+        backend === 'provider' ? createEmptyInMemoryLocationStoreForTesting() : undefined;
       const store =
-        provider === undefined ? new ZLinkInMemoryLocationStore() : repositoryOver(provider);
+        provider === undefined ? new ZLinkInMemoryLocationRepository() : repositoryOver(provider);
       const target = await creationTarget(store);
       const write = provider === undefined ? undefined : t.mock.method(provider, 'write');
       if (action === 'reject') {
@@ -374,7 +374,7 @@ for (const backend of ['authority', 'provider']) {
 }
 
 test('authority record over the Store value limit is a caller error and writes nothing', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = repositoryOver(provider);
   const target = await creationTarget(store);
   const request = {
@@ -395,7 +395,7 @@ test('authority record over the Store value limit is a caller error and writes n
 
 for (const kind of ['actor', 'user_spot']) {
   test(`${kind} callback exception records the same typed FAILED terminal`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const store = repositoryOver(provider);
     const target = await creationTarget(store);
     const globalId = kind === 'actor' ? 'actor-creation-request' : 'creation-request-spot';
@@ -446,7 +446,7 @@ for (const kind of ['actor', 'user_spot']) {
 }
 
 test('reservation batch writes no creation-request key and stores only reservationId', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = repositoryOver(provider);
   const target = await creationTarget(store);
   const request = actorRequest(target, Buffer.from([0x00, 0xff]));
@@ -471,7 +471,7 @@ test('reservation batch writes no creation-request key and stores only reservati
 });
 
 test('Instance Spot reservation stores no request', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = repositoryOver(provider);
   const target = await creationTarget(store, 'instance_spot');
   const base = userSpotReserveRequest('cold-activating-spot', target);
@@ -514,7 +514,7 @@ test('Instance Spot reservation stores no request', async (t) => {
 });
 
 test('in-memory authority checks encoded size before reserve, completion and CAS', async () => {
-  const store = new ZLinkInMemoryLocationStore();
+  const store = new ZLinkInMemoryLocationRepository();
   const target = await creationTarget(store);
   const request = actorRequest(target, Buffer.from('request'));
   const key = encodeAuthorityKey(request.key.kind, request.key.globalId);
@@ -567,8 +567,8 @@ for (const backend of ['authority', 'provider']) {
   test(`${backend} User Spot rejection is replayed and returns reservation capacity`, async () => {
     const store =
       backend === 'authority'
-        ? new ZLinkInMemoryLocationStore()
-        : repositoryOver(new ZLinkInMemoryProviderLocationStore());
+        ? new ZLinkInMemoryLocationRepository()
+        : repositoryOver(createEmptyInMemoryLocationStoreForTesting());
     const target = await creationTarget(store);
     const publication = terminalPublication();
     const command = creationCommand('user_spot', 'rejected-spot', target, 'lobby', publication);
@@ -607,7 +607,7 @@ for (const backend of ['authority', 'provider']) {
 
 for (const failure of ['deadline', 'shutdown', 'retirement']) {
   test(`User Spot ${failure} aborts creation without persisting a terminal`, async () => {
-    const store = new ZLinkInMemoryLocationStore();
+    const store = new ZLinkInMemoryLocationRepository();
     const target = await creationTarget(store);
     const publication = terminalPublication();
     const command = creationCommand('user_spot', 'aborted-spot', target, 'lobby', publication);
@@ -650,7 +650,7 @@ for (const failure of ['deadline', 'shutdown', 'retirement']) {
 }
 
 test('Actor target refuses when Entry Spot does not accept type before reservation', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = repositoryOver(provider);
   const target = await creationTarget(store);
   const publication = terminalPublication();
@@ -689,7 +689,7 @@ test('Actor target refuses when Entry Spot does not accept type before reservati
 });
 
 test('Actor callback cancellation releases capacity while the callback is still running', async () => {
-  const store = new ZLinkInMemoryLocationStore();
+  const store = new ZLinkInMemoryLocationRepository();
   const target = await creationTarget(store);
   const request = actorRequest(target, Buffer.from('request'));
   const publication = terminalPublication();
@@ -735,7 +735,7 @@ test(
   'Actor factory preparation failure keeps its framework wire error after exact abort',
   { timeout: 5_000 },
   async () => {
-    const store = new ZLinkInMemoryLocationStore();
+    const store = new ZLinkInMemoryLocationRepository();
     const target = await creationTarget(store);
     const publication = terminalPublication();
     const command = creationCommand(
@@ -840,7 +840,7 @@ for (const kind of ['actor', 'user_spot']) {
     `${kind} discards a late Accept after the creation deadline`,
     { timeout: 5_000 },
     async (t) => {
-      const store = new ZLinkInMemoryLocationStore();
+      const store = new ZLinkInMemoryLocationRepository();
       const target = await creationTarget(store);
       const globalId = kind === 'actor' ? 'actor-late-accept' : 'late-accept-spot';
       const stableType = kind === 'actor' ? 'player' : 'lobby';

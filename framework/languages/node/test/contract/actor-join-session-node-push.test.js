@@ -7,7 +7,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { inspect } = require('node:util');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 const deferred = require('./helpers/deferred.cjs');
@@ -34,7 +34,7 @@ test(
   { timeout: 60_000 },
   async (t) => {
     const mesh = `session-node-${randomUUID()}`;
-    const locations = new ZLinkInMemoryProviderLocationStore();
+    const locations = createEmptyInMemoryLocationStoreForTesting();
     const completed = deferred();
     const closing = [];
     let sessionApp;

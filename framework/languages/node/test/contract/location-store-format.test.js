@@ -73,7 +73,7 @@ for (const [name, { rows, writtenBeforeMarker, expected }] of Object.entries(
   storeFormatCases.cases
 )) {
   test(`shared store format fixture: ${name}`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     for (const { key, value } of rows) await put(store, key, value);
     const seeded = await storedRows(store);
     const writes = [];
@@ -132,7 +132,7 @@ for (const [name, { rows, writtenBeforeMarker, expected }] of Object.entries(
 
 for (const marker of ['', 'v11', 'SINGLE-STORE', 'converted ']) {
   test(`unrecognized format marker ${JSON.stringify(marker)} stops before any write`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     await put(store, FORMAT, marker);
     const writes = [];
     const provider = intercept(store, (request, signal) => {
@@ -155,7 +155,7 @@ for (const marker of ['', 'v11', 'SINGLE-STORE', 'converted ']) {
 }
 
 test('startup accepts single-store without generation-floor', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   await put(store, FORMAT, SINGLE_STORE);
   const runtime = createRuntime(store);
   try {
@@ -169,7 +169,7 @@ test('startup accepts single-store without generation-floor', async () => {
 });
 
 test('empty store initializes only store-id and format without scanning or writing generation-floor', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   let scans = 0;
   const formatWrites = [];
   const provider = {
@@ -201,7 +201,7 @@ test(
   'startup stays Preparing on an unapplied format write failure and initializes before a later claim',
   { timeout: 3000 },
   async (t) => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     let available = false;
     let writes = 0;
     const provider = intercept(store, async (request, signal) => {
@@ -227,7 +227,7 @@ test(
 
 for (const stored of ['single-store', 'converted']) {
   test(`lost format write response is decided by stored value ${stored}`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     let lost = false;
     const provider = intercept(store, async (request, signal) => {
       if (putsFormat(request) && !lost) {
@@ -259,7 +259,7 @@ for (const stored of ['single-store', 'converted']) {
 
 for (const convertedMarkerInNewStore of [false, true]) {
   test(`lost format write in a replaced store reports storeChanged (converted=${convertedMarkerInNewStore})`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     await put(store, STORE_ID, randomBytes(16));
     let formatWrites = 0;
     const provider = intercept(store, async (request, signal) => {
@@ -281,7 +281,7 @@ for (const convertedMarkerInNewStore of [false, true]) {
 
 for (const lost of [false, true]) {
   test(`unwritten format key is written again (lost=${lost})`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     let formatWrites = 0;
     const provider = intercept(store, async (request, signal) => {
       if (putsFormat(request) && ++formatWrites === 1) {
@@ -304,7 +304,7 @@ for (const lost of [false, true]) {
 }
 
 test('repeated format write failure ends with the second failure', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   await put(store, STORE_ID, randomBytes(16));
   let attempts = 0;
   const provider = intercept(store, async () => {
@@ -322,7 +322,7 @@ test('repeated format write failure ends with the second failure', async () => {
 });
 
 test('second format write failure ends the check also after a conflict', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   await put(store, STORE_ID, randomBytes(16));
   let attempts = 0;
   const provider = intercept(store, async () => {
@@ -341,7 +341,7 @@ test('second format write failure ends the check also after a conflict', async (
 });
 
 test('cancellation after conflict stops before redecision', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   await put(store, STORE_ID, randomBytes(16));
   const controller = new AbortController();
   let reads = 0;
@@ -367,7 +367,7 @@ test('cancellation after conflict stops before redecision', async () => {
 });
 
 test('cancellation during redecision read stops before next operation', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   await put(store, STORE_ID, randomBytes(16));
   const controller = new AbortController();
   let writeFailed = false;
@@ -401,7 +401,7 @@ test('cancellation during redecision read stops before next operation', async ()
 });
 
 test('a claim retried after startup rejects an earlier marker and writes nothing', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   const [marker] = storeFormatCases.cases.earlierVersion.rows;
   await put(store, marker.key, marker.value);
   const seeded = await storedRows(store);
@@ -436,7 +436,7 @@ test('a claim retried after startup rejects an earlier marker and writes nothing
 
 for (const name of ['earlierVersion', 'unknownFormat']) {
   test(`host startup rejects a populated Store with the ${name} marker and writes nothing`, async () => {
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = framework.createEmptyInMemoryLocationStoreForTesting();
     const [marker] = storeFormatCases.cases[name].rows;
     await put(store, FLOOR, '17');
     await put(store, 'zlink:v11:capacity:mesh:left', '{}');
@@ -469,7 +469,7 @@ for (const name of ['earlierVersion', 'unknownFormat']) {
 }
 
 test('lease renewals after a completed format check do not read the format marker again', async () => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   let markerReads = 0;
   const counted = {
     read(key, signal) {

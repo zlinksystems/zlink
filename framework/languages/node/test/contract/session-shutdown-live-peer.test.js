@@ -245,7 +245,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     ZLinkFrameworkTerminationOutcome,
     ZLinkFrameworkTerminationReason
   } = require('../../packages/framework/dist/contracts');
-  const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+  const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
   const connector = require('../../packages/stream-connector/dist');
 
   async function startTwoHosts(
@@ -261,7 +261,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     }
   ) {
     const mesh = `session-disconnect-${randomUUID()}`;
-    const locations = new ZLinkInMemoryProviderLocationStore();
+    const locations = createEmptyInMemoryLocationStoreForTesting();
     const closing = [];
     let actorReadyPeerCount = 0;
     let nextQueryId = 0;

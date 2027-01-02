@@ -11,7 +11,7 @@ const { setTimeout: wait, setImmediate: turn } = require('node:timers/promises')
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 const {
   encodeAuthorityKey
@@ -99,7 +99,7 @@ async function startMove(
   const mesh = `commit-ingress-${randomUUID()}`;
   const spotId = `room-${randomUUID()}`;
   const actorId = `player-${randomUUID()}`;
-  const locationStore = new ZLinkInMemoryProviderLocationStore();
+  const locationStore = createEmptyInMemoryLocationStoreForTesting();
   const steps = [];
   const joined = deferred();
   const committing = deferred();

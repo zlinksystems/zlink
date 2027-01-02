@@ -8,8 +8,8 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -43,7 +43,7 @@ for (const { remote, failureTarget } of [
       { timeout: 15_000 },
       async (t) => {
         const clock = fixedRidHostClock(t);
-        const locations = new ZLinkInMemoryProviderLocationStore();
+        const locations = createEmptyInMemoryLocationStoreForTesting();
         const repository = new ZLinkLocationStoreRepository(locations);
         const key = encodeAuthorityKey('actor', actorId);
         const targetRid = remote ? 'target' : 'source';

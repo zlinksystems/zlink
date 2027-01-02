@@ -18,8 +18,8 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
@@ -519,7 +519,7 @@ function committedInstanceSendScenario(scenario) {
     const spotId = 'room';
     const callerRid = 'follow-caller';
     const key = encodeAuthorityKey('instance_spot', spotId);
-    const locationStore = new ZLinkInMemoryProviderLocationStore();
+    const locationStore = createEmptyInMemoryLocationStoreForTesting();
     const committed = deferred();
     const publish = deferred();
     const created = deferred();

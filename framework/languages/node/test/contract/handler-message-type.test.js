@@ -40,8 +40,8 @@ const {
   createDiscoveredPublishHandlers
 } = require('../../packages/nestjs/dist/handler-adapters');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
 test('ZLinkMessageTypeResolver is exported beside Type from the public contracts', () => {
@@ -670,7 +670,7 @@ test(
 
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.configureDispatch().messageFlow('normal');
     const meshObjects = builder.addRouteMesh('typed-mesh').listen('tcp://127.0.0.1:0').objects();
     meshObjects.client();

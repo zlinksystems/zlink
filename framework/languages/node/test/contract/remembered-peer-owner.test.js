@@ -32,7 +32,7 @@ const {
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {
   ServiceStatefulRuntime,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationAutoConnectType,
   ZLinkLocationStoreRepository,
   ZLinkLocationRuntime,
@@ -713,7 +713,7 @@ test('foreign-writer direct Actor route cache retains entry across Store outage 
 test('auto-connect context shares verified peer owner values and reacts to exact lease Missing', async (t) => {
   let localMs = 1_000;
   let storeTimeMs = BASE_STORE_MS;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(storeTimeMs));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTimeMs));
   const repository = new ZLinkLocationStoreRepository(
     provider,
     () => new Date(storeTimeMs),
@@ -862,7 +862,7 @@ test('late live lease read never restores a peer after a newer Missing verdict',
 
 test('repository-observed resolver applies each exact lease read once', async (t) => {
   const storeTimeMs = BASE_STORE_MS;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(storeTimeMs));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTimeMs));
   const repository = new ZLinkLocationStoreRepository(
     provider,
     () => new Date(storeTimeMs),
@@ -1044,7 +1044,7 @@ test('spot node runtime manager releases observer and subscriptions across recon
   const meshName = 'game';
   const nodeRid = 'game-node';
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh(meshName).objects().server();
   });
   const mesh = registration.spotNodes.get(meshName);
@@ -1069,7 +1069,7 @@ test('spot node runtime manager releases observer and subscriptions across recon
   });
 
   const makeRepository = () =>
-    new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+    new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting());
   const store1 = makeRepository();
   const store2 = makeRepository();
   const events = [];
@@ -1326,7 +1326,7 @@ test('Store replacement clears cache without failing waiting placement with Shut
   let storeReplacedHandler;
   const manager = new ZLinkSpotNodeRuntimeManager({
     registration: framework.createFrameworkRegistrationWithBuilder((builder) => {
-      builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.addRouteMesh('mesh-a').objects().server();
     }),
     backendAdapterFactory: new ZLinkNodeBackendAdapterFactory(),
@@ -1411,7 +1411,7 @@ test('repeated accept for remembered peer does not call node.status()', async (t
   const meshName = 'game';
   const nodeRid = 'self-node';
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh(meshName).objects().server();
   });
   const mesh = registration.spotNodes.get(meshName);
@@ -2003,7 +2003,7 @@ test('local identity cache clears on start failure, separates meshes, and scan f
   // (a) Start failure cleans meshNodeIdentities so restart caches the new generation.
   const meshName = 'game';
   const registrationA = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh(meshName).objects().server();
   });
   const meshA = registrationA.spotNodes.get(meshName);
@@ -2103,7 +2103,7 @@ test('local identity cache clears on start failure, separates meshes, and scan f
 
   // (b) Multiple meshes keep separate cached identities and generations.
   const registrationB = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh('mesh-alpha').objects().server();
     builder.addRouteMesh('mesh-beta').objects().server();
   });

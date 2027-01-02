@@ -574,7 +574,7 @@ test(
 
 test('Framework shutdown disposes the registered Location Store after runtime cleanup', async () => {
   let disposed = 0;
-  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
   const store = {
     read: provider.read.bind(provider),
     write: provider.write.bind(provider),
@@ -947,7 +947,7 @@ test('Relocation manual topology classification covers every local service regis
   }
 
   const automaticPublisher = internal.createFrameworkRegistration({
-    locations: { useInMemoryStores: true },
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() },
     channels: { events: { routingId: 'publisher', publisher: { bind: 'tcp://127.0.0.1:19007' } } }
   });
   assert.equal(internal.hasUnsupportedManualTopology(automaticPublisher), false);

@@ -1,12 +1,12 @@
 const { locationContract } = require('./helpers/provider-spi-contract');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 function inMemoryFixture() {
   let now = 1_700_000_000_000;
-  const location = new ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const location = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   return {
     location,
     atStoreTime(target, apply) {

@@ -41,8 +41,8 @@ const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-ap
 const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  createEmptyInMemoryLocationStoreForTesting
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -129,7 +129,7 @@ for (const failure of ['none', 'missing', 'generation', 'internal'])
         actor: () => Player,
         packetName: 'Join'
       })(LeaveHandler);
-      const provider = new ZLinkInMemoryProviderLocationStore();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const builder = nestjs.zlinkFramework().addLocationStore(provider);
       builder
         .addRouteMesh('play')
@@ -289,7 +289,7 @@ for (const variant of [
     { timeout: RELOCATION_TEST_TIMEOUT_MS },
     async (t) => {
       const hostClock = fixedRidHostClock(t);
-      const provider = new ZLinkInMemoryProviderLocationStore();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const restored = [];
       const cachedSourceRoute = variant === 'relocated Table with a cached source route';
       let acceptTableJoin = !cachedSourceRoute;
@@ -1258,7 +1258,7 @@ async function membershipFailureFixture(backend) {
     ['actor-owner', 1n],
     ['spot-owner', 1n]
   ]);
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   const store =
     backend === 'authority-memory'
       ? new ZLinkInMemoryAuthorityStore(

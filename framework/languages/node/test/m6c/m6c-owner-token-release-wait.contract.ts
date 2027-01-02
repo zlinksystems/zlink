@@ -4,8 +4,8 @@ import {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException
 } from '../../packages/framework/src/contracts';
-import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
-import { ZLinkInMemoryProviderLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
+import { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
+import { createEmptyInMemoryLocationStoreForTesting } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
 import { createActive, reserveRequest, writeTargetDescriptor } from './user-spot-authority-fixture';
 
@@ -14,11 +14,11 @@ for (const backend of ['provider', 'memory'] as const) {
     let monotonicMs = 0;
     const now = () => new Date(100 + monotonicMs);
     const marginMs = 5_000;
-    const provider = new ZLinkInMemoryProviderLocationStore(now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(now);
     const repository = () =>
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(provider, now, undefined, () => monotonicMs, marginMs)
-        : new ZLinkInMemoryLocationStore(now, () => monotonicMs, marginMs);
+        : new ZLinkInMemoryLocationRepository(now, () => monotonicMs, marginMs);
 
     const store = repository();
     const target = await seed(store);

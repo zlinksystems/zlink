@@ -250,7 +250,7 @@ for (const scenario of cases) {
     }
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
     builder.configureDispatch().messageFlow('normal');
     builder
       .addRouteMesh('binding')

@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
-  ZLinkInMemoryLocationStore,
-  ZLinkInMemoryProviderLocationStore,
+  ZLinkInMemoryLocationRepository,
+  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
@@ -17,8 +17,8 @@ const {
 } = require('./helpers/location-aggregate-fixture');
 
 for (const [backend, createStore] of [
-  ['provider', () => new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore())],
-  ['in-memory', () => new ZLinkInMemoryLocationStore()]
+  ['provider', () => new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting())],
+  ['in-memory', () => new ZLinkInMemoryLocationRepository()]
 ]) {
   for (const limitedBy of ['actors', 'spots', 'spot type']) {
     test(`${backend}: old lifecycle reservations count against the ${limitedBy} limit`, async () => {

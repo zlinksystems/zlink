@@ -190,7 +190,7 @@ for (const scenario of ['reply', 'push']) {
       }
       const builder = nestjs
         .zlinkFramework()
-        .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+        .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
       builder.configureDispatch().messageFlow('normal');
       builder
         .addRouteMesh('order')

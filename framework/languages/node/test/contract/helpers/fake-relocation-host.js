@@ -2,7 +2,7 @@
 
 const {
   ZLinkFrameworkRuntimeHost,
-  ZLinkInMemoryProviderLocationStore,
+  createEmptyInMemoryLocationStoreForTesting,
   createFrameworkRegistration
 } = require('../../../packages/framework/dist/internal');
 
@@ -214,7 +214,7 @@ async function createFakeRelocationHost({
   spotNodes,
   nodeRid = 'source',
   pollingIntervalMs = 5,
-  provider = new ZLinkInMemoryProviderLocationStore(),
+  provider = createEmptyInMemoryLocationStoreForTesting(),
   peersForMesh,
   start = true
 }) {

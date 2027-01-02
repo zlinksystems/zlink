@@ -117,7 +117,7 @@ test(
       ? await etcdFixture(t, { namespacePrefix: 'fixed-rid', clockMs: BigInt(Date.now()) })
       : undefined;
     if (useEtcd && etcd === undefined) return;
-    const inMemory = new framework.ZLinkInMemoryProviderLocationStore();
+    const inMemory = framework.createEmptyInMemoryLocationStoreForTesting();
     let elapsedMs = 0;
     const writtenAt = new Map();
     const openStore = () =>

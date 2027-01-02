@@ -18,7 +18,7 @@ function withTimeout(promise, timeoutMs, label) {
 test('login admission limits two registered listeners and bypasses real Actor and Store calls', {
   timeout: 10_000
 }, async (t) => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   const storeWork = [];
   for (const operation of ['read', 'write', 'scan']) {
     const original = store[operation].bind(store);

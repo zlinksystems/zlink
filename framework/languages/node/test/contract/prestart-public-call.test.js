@@ -6,7 +6,7 @@ const integration = require('../../packages/framework/dist/nest-integration');
 class Ping { constructor(value = 'ping') { this.value = value; } }
 
 function fixture(t) {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = framework.createEmptyInMemoryLocationStoreForTesting();
   let storeCalls = 0;
   const countedStore = new Proxy(store, {
     get(target, key) {
@@ -141,7 +141,7 @@ function stubFixture() {
   const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
   const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
   const registration = framework.createFrameworkRegistrationWithBuilder(builder => {
-    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
     builder.addClientServerChannel('work').client();
     const mesh = builder.addRouteMesh('mesh').listen('tcp://127.0.0.1:*').routingId('node');
     mesh.objects().client();
