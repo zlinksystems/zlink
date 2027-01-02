@@ -378,6 +378,10 @@ final class ZLinkActorContextState {
         failMove(new ZLinkConfigurationException("Actor context retired while moving: " + actorId));
     }
 
+    boolean destroyedLocally() {
+        return destroyAdmissionClosed && authorityEnd == AuthorityEnd.ABSENT;
+    }
+
     void reopenDestroyAdmission() {
         if (authorityEnd == null) {
             destroyAdmissionClosed = false;

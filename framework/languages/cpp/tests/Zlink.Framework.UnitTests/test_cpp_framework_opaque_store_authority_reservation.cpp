@@ -262,21 +262,14 @@ class reject_next_authority_capacity_write_store_t final : public location_store
     std::size_t rejected_capacity_mutations = 0;
 };
 
-TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThroughProvider)
+void prepare_retry_actor (provider_location_repository_t &repository,
+                          mesh_node_descriptor_t &descriptor,
+                          object_reserve_request_t &request)
 {
-    in_memory_location_store_t provider;
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      provider
-        .write ({{}, {store_put_t{{"zlink:v12:generation-floor"}, bytes ("17"), std::nullopt}}})
-        .result ()
-        .value ()));
-    provider_location_repository_t repository (provider);
-    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-retry", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
 
-    mesh_node_descriptor_t descriptor;
     descriptor.mesh_name = "retry";
     descriptor.rid = zlink::routing_id_t::from (std::string{"node-retry"});
     descriptor.lifecycle_generation = 1;
@@ -295,12 +288,45 @@ TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThrou
                  .status,
                location_write_status_t::stored);
 
-    object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "actor-retry"};
     request.intent.stable_type = "player";
     request.target = {"retry", node_rid_t::from_string ("node-retry"), 1, claimed->token};
     request.creating_payload = bytes ("creating");
     request.capacity_bundle.actor_slots = 1;
+}
+
+TEST (CppFrameworkOpaqueLocationStore, LaterStoreIssuesHigherGenerationForTheSameActor)
+{
+    std::uint64_t previous = 0;
+    for (const auto start : {1700000000000ms, 1700000000100ms}) {
+        auto store = zlink::framework::detail::in_memory_location_store_access_t::create (
+          [start] { return std::chrono::system_clock::time_point{start}; },
+          [] { return std::chrono::steady_clock::time_point{}; });
+        provider_location_repository_t repository (*store);
+        repository.configure_release_wait (0ms);
+        mesh_node_descriptor_t descriptor;
+        object_reserve_request_t request;
+        ASSERT_NO_FATAL_FAILURE (prepare_retry_actor (repository, descriptor, request));
+        const auto result = repository.reserve (request).result ().value ();
+        const auto *reserved = std::get_if<object_reserved_t> (&result);
+        ASSERT_NE (reserved, nullptr);
+        EXPECT_EQ (reserved->fence.object_generation, static_cast<std::uint64_t> (start.count ()));
+        EXPECT_GT (reserved->fence.object_generation, previous);
+        previous = reserved->fence.object_generation;
+    }
+}
+
+TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThroughProvider)
+{
+    auto seeded = zlink::framework::detail::in_memory_location_store_access_t::create (
+      [] { return std::chrono::system_clock::time_point{17ms}; },
+      [] { return std::chrono::steady_clock::time_point{}; });
+    auto &provider = *seeded;
+    provider_location_repository_t repository (provider);
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
+    mesh_node_descriptor_t descriptor;
+    object_reserve_request_t request;
+    ASSERT_NO_FATAL_FAILURE (prepare_retry_actor (repository, descriptor, request));
 
     const auto first = repository.reserve (request).result ().value ();
     const auto *first_reservation = std::get_if<object_reserved_t> (&first);
@@ -378,16 +404,23 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto reserved = repository.reserve (request).result ().value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     ASSERT_NE (reservation, nullptr);
-    // Missing canonical counter rows bootstrap at issue 1 and are stored as
-    // bare next-to-issue decimals in the same reserve batch.
+    const auto floor_read = provider.read ({"zlink:v12:generation-floor"}).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (floor_read));
+    const auto &floor_bytes = std::get<store_found_t> (floor_read).value.bytes;
+    const auto generation_floor = std::stoull (
+      std::string (reinterpret_cast<const char *> (floor_bytes.data ()), floor_bytes.size ()));
+    EXPECT_EQ (reservation->fence.object_generation, generation_floor);
+    EXPECT_EQ (reservation->fence.authority_owner_generation, generation_floor);
+    // Missing canonical counter rows bootstrap at the Store's generation floor and
+    // are stored as bare next-to-issue decimals in the same reserve batch.
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1")).result ().value ())
                  .value.bytes,
-               bytes ("2"));
+               bytes (std::to_string (generation_floor + 1)));
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("2"));
+               bytes (std::to_string (generation_floor + 1)));
     // store_version is the provider's own opaque per-key version
     // (checklist C-4d), not a per-record counter reset to "1" -- assert it
     // round-trips to a live re-read instead of pinning a literal that
@@ -509,11 +542,11 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("4"));
+               bytes (std::to_string (generation_floor + 3)));
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("spot", "spot-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("3"));
+               bytes (std::to_string (generation_floor + 2)));
     const auto aggregated_actor = reopened.read_authority (actor_key).result ().value ();
     ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (aggregated_actor));
     EXPECT_EQ (std::get<authority_snapshot_t> (aggregated_actor).payload,

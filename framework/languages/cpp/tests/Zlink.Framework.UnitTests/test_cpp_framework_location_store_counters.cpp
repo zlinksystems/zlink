@@ -202,8 +202,16 @@ TEST_P (LocationStoreCounters, CorruptBatchLeavesEveryValueAndVersionUntouched)
     const auto zero = std::get<store_found_t> (read (counter)).value;
     EXPECT_EQ (zero.bytes, bytes ("0"));
     EXPECT_NE (zero.version.value, before.version.value);
-    if (GetParam () == provider_t::memory)
-        EXPECT_EQ (std::stoull (zero.version.value), std::stoull (opaque_before.version.value) + 1);
+    if (GetParam () == provider_t::memory) {
+        const auto zero_sep = zero.version.value.rfind (':');
+        const auto before_sep = opaque_before.version.value.rfind (':');
+        ASSERT_NE (zero_sep, std::string::npos);
+        ASSERT_NE (before_sep, std::string::npos);
+        EXPECT_EQ (zero.version.value.substr (0, zero_sep),
+                   opaque_before.version.value.substr (0, before_sep));
+        EXPECT_EQ (std::stoull (zero.version.value.substr (zero_sep + 1)),
+                   std::stoull (opaque_before.version.value.substr (before_sep + 1)) + 1);
+    }
 }
 
 TEST_P (LocationStoreCounters, RejectsNonCanonicalValuesOnlyForCounterOperations)

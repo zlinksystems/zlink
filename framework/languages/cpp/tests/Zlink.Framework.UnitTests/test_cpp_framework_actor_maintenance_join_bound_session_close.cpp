@@ -266,30 +266,25 @@ void physical_disconnect_respects_the_accepted_packet_deadline (bool websocket)
         EXPECT_TRUE (progressed);
     }
     EXPECT_EQ (probe->final_callbacks.load (), 0);
+    EXPECT_EQ (probe->destroyed.load (), 0);
     probe->release.complete (fw::result_t<void>::success ());
     ASSERT_EQ (packet_returned.wait_for (wait_budget), std::future_status::ready);
-    {
-        std::unique_lock lock (evidence->mutex);
-        ASSERT_TRUE (evidence->changed.wait_for (
-          lock, wait_budget, [&] { return evidence->disconnect_callbacks == 1; }));
-    }
-    EXPECT_EQ (probe->final_callbacks.load (), 0);
-    EXPECT_EQ (probe->destroyed.load (), 0);
-    auto shutdown = owner.app.shutdown ();
-    ASSERT_EQ (owner.app.runtime_state (), fw::framework_runtime_state_t::draining);
-    EXPECT_FALSE (shutdown.await_ready ());
-    EXPECT_EQ (probe->destroyed.load (), 0);
-    std::cout << "cleanup_pending_session_scope_retained=1 shutdown_draining_observed=1"
-                 " public_shutdown_pending=1"
-              << std::endl;
-    evidence->disconnect_release->complete (fw::result_t<void>::success ());
     auto &gateway = services.get_required<fw::detail::actor_gateway_runtime_t> ();
     const auto terminal_deadline = std::chrono::steady_clock::now () + wait_budget;
-    while ((probe->final_callbacks.load () != 1 || gateway.actor_bound (actor_id))
+    while ((probe->final_callbacks.load () != 1 || probe->destroyed.load () != 1
+            || gateway.actor_bound (actor_id))
            && std::chrono::steady_clock::now () < terminal_deadline)
         std::this_thread::yield ();
     EXPECT_EQ (probe->final_callbacks.load (), 1);
+    EXPECT_EQ (probe->destroyed.load (), 1);
     EXPECT_FALSE (gateway.actor_bound (actor_id));
+    auto shutdown = owner.app.shutdown ();
+    ASSERT_EQ (owner.app.runtime_state (), fw::framework_runtime_state_t::draining);
+    EXPECT_FALSE (shutdown.await_ready ());
+    std::cout << "session_finalized_after_deadline=1 shutdown_draining_observed=1"
+                 " public_shutdown_pending=1"
+              << std::endl;
+    evidence->disconnect_release->complete (fw::result_t<void>::success ());
     const auto stopped = shutdown.result_for (wait_budget);
     ASSERT_TRUE (stopped && *stopped);
     EXPECT_EQ (stopped->value ().outcome, fw::termination_outcome_t::stopped);

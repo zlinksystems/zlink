@@ -164,7 +164,10 @@ void StoreOutage::registered_owner (bool shared, int loss)
                                           [&] (stateful::object_ref_t object) {
                                               return owner.prepare_store_ready (std::move (object));
                                           });
-    const auto commit = [&] (placement_object_kind_t kind, std::string id, std::string type) {
+    std::uint64_t registered_spot_generation = 1;
+    const auto commit = [&] (placement_object_kind_t kind, std::string id, std::string type,
+                             const std::shared_ptr<detail::spot_context_state_t> &spot_context = {})
+      -> std::optional<object_reservation_fence_t> {
         object_reserve_request_t request;
         request.key = {kind, id};
         request.intent.stable_type = type;
@@ -180,7 +183,12 @@ void StoreOutage::registered_owner (bool shared, int loss)
         const auto *reservation = std::get_if<object_reserved_t> (&reserved);
         EXPECT_NE (nullptr, reservation);
         if (!reservation)
-            return;
+            return std::nullopt;
+        if (kind == placement_object_kind_t::user_spot && spot_context) {
+            spot_context->object_generation = reservation->fence.object_generation;
+            spot_context->authority_owner_generation =
+              reservation->fence.authority_owner_generation;
+        }
         if (kind == placement_object_kind_t::actor) {
             const stateful::object_ref_t reserved_actor{
               stateful::object_kind_t::actor,
@@ -199,7 +207,7 @@ void StoreOutage::registered_owner (bool shared, int loss)
                 .stable_type = type,
                 .actor_id = id,
                 .current_spot_id = std::string (context->spot_id),
-                .current_spot_generation = 1,
+                .current_spot_generation = registered_spot_generation,
                 .owner_id = token.owner_id,
                 .owner_lease_generation = static_cast<std::uint64_t> (token.lease_generation),
                 .mesh_name = descriptor.mesh_name,
@@ -214,8 +222,6 @@ void StoreOutage::registered_owner (bool shared, int loss)
                 .mesh_name = descriptor.mesh_name,
                 .node_rid = context->node_rid,
                 .node_generation = 1});
-        if (kind != placement_object_kind_t::actor)
-            native->get_or_create_spot (id);
         const stateful::object_ref_t object{kind == placement_object_kind_t::actor
                                               ? stateful::object_kind_t::actor
                                               : stateful::object_kind_t::user_spot,
@@ -224,6 +230,8 @@ void StoreOutage::registered_owner (bool shared, int loss)
                                             reservation->fence.authority_owner_generation,
                                             descriptor.mesh_name,
                                             descriptor.rid.to_string ()};
+        if (kind != placement_object_kind_t::actor)
+            native->get_or_create_spot_async (id, object, "framework.spot").result ().value ();
         auto confirm = native->prepare_store_ready (object).result ().value ();
         const auto committed =
           store ().commit ({request.key, reservation->fence, ready_payload}).result ().value ();
@@ -231,8 +239,12 @@ void StoreOutage::registered_owner (bool shared, int loss)
         EXPECT_NE (nullptr, ready);
         if (ready && confirm)
             confirm (ready->ready).result ().value ();
+        return reservation->fence;
     };
-    commit (placement_object_kind_t::user_spot, "registered-spot", "room");
+    if (const auto spot_fence =
+          commit (placement_object_kind_t::user_spot, "registered-spot", "room", context)) {
+        registered_spot_generation = spot_fence->object_generation;
+    }
     commit (placement_object_kind_t::actor, "early", "player");
     if (loss == -60 || loss == -61) {
         using status_t = serial_execution_queue_t::execution_status_t;
@@ -379,13 +391,13 @@ void StoreOutage::registered_owner (bool shared, int loss)
         unreachable (true);
         run_for (runtime, 2 * options.owner_lease_ttl);
         EXPECT_TRUE (runtime.owner_lease_usable ());
-        protocol::spot_route_fence_t route{.spot_id = "registered-spot",
-                                           .object_generation = 1,
-                                           .target_node_routing_id = descriptor.rid.to_bytes (),
-                                           .target_node_generation = 1,
-                                           .authority_owner_generation = 1,
-                                           .owner_lease_generation =
-                                             static_cast<std::uint64_t> (token.lease_generation)};
+        protocol::spot_route_fence_t route{
+          .spot_id = "registered-spot",
+          .object_generation = context->object_generation,
+          .target_node_routing_id = descriptor.rid.to_bytes (),
+          .target_node_generation = 1,
+          .authority_owner_generation = context->authority_owner_generation,
+          .owner_lease_generation = static_cast<std::uint64_t> (token.lease_generation)};
         stateful::accepted_record_authority_query_t actor_query;
         actor_query.target = *native->objects ().find (stateful::object_kind_t::actor, "early");
         actor_query.requested_authority_owner_generation =
@@ -557,13 +569,16 @@ void StoreOutage::registered_owner (bool shared, int loss)
                                                detail::spot_context_access_t::create (excluded));
         });
         excluded->ensure_spot_serial_executor ();
-        if (std::string_view (id) != "creating-spot")
-            commit (placement_object_kind_t::user_spot, id, "room");
+        if (std::string_view (id) != "creating-spot") {
+            commit (placement_object_kind_t::user_spot, id, "room", excluded);
+        }
         if (std::string_view (id) == "closing-spot") {
             auto late_confirmation =
               native
-                ->prepare_store_ready ({stateful::object_kind_t::user_spot, id, 1, 1,
-                                        descriptor.mesh_name, descriptor.rid.to_string ()})
+                ->prepare_store_ready ({stateful::object_kind_t::user_spot, id,
+                                        excluded->object_generation,
+                                        excluded->authority_owner_generation, descriptor.mesh_name,
+                                        descriptor.rid.to_string ()})
                 .result ()
                 .value ();
             excluded->request_close ([closing] { return closing->task (); },

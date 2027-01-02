@@ -140,6 +140,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private volatile ZLinkMeshApplicationReceiver applicationReceiver;
     volatile ZLinkInternalSpotNode.MessageFollowRelayHandler messageFollowRelayHandler;
     volatile ZLinkInternalSpotNode.RelocationStagingIngressHandler relocationStagingIngressHandler;
+    volatile Runnable beforeInstanceActivationFailureReplyForTest;
     private volatile ZLinkInternalSpotNode.SpotAdmissionResolver spotAdmissionResolver;
     private final Map<
                     String, ConcurrentHashMap<ZLinkServiceM6BWireCodec.SpotRouteFence, SpotForward>>
@@ -4121,12 +4122,33 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String contentType,
             InstanceReply reply,
             Consumer<Throwable> failure) {
+        return enqueueRemoteInstanceSpot(
+                sourceNodeRid, header, metadata, parts, contentType, reply, failure, null);
+    }
+
+    boolean enqueueRemoteInstanceSpot(
+            RoutingId sourceNodeRid,
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            MetadataFrame metadata,
+            List<Message> parts,
+            String contentType,
+            InstanceReply reply,
+            Consumer<Throwable> failure,
+            Runnable onAdmitted) {
         ZLinkInstanceActivationRequest envelope = null;
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
             envelope = activationRequest(header, cold);
         }
         return enqueueRemoteInstanceSpot(
-                sourceNodeRid, header, metadata, parts, contentType, envelope, reply, failure);
+                sourceNodeRid,
+                header,
+                metadata,
+                parts,
+                contentType,
+                envelope,
+                reply,
+                failure,
+                onAdmitted);
     }
 
     static ZLinkInstanceActivationRequest activationRequest(
@@ -4151,62 +4173,77 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInstanceActivationRequest envelope,
             InstanceReply reply,
             Consumer<Throwable> failure) {
+        return enqueueRemoteInstanceSpot(
+                sourceNodeRid,
+                header,
+                metadata,
+                parts,
+                contentType,
+                envelope,
+                reply,
+                failure,
+                null);
+    }
+
+    boolean enqueueRemoteInstanceSpot(
+            RoutingId sourceNodeRid,
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            MetadataFrame metadata,
+            List<Message> parts,
+            String contentType,
+            ZLinkInstanceActivationRequest envelope,
+            InstanceReply reply,
+            Consumer<Throwable> failure,
+            Runnable onAdmitted) {
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
             var received =
                     reply.progress()
                             .receiveInstance(
                                     sourceNodeRid, header, metadata, parts, reply, contentType);
             received.retainActivationMessage(header);
+            Consumer<Throwable> deliverFailure =
+                    activationFailure -> {
+                        try {
+                            var beforeFailureReply = beforeInstanceActivationFailureReplyForTest;
+                            if (beforeFailureReply != null) {
+                                beforeFailureReply.run();
+                            }
+                            var cause = ZLinkJavaRawMeshNode.unwrap(activationFailure);
+                            if (header.request()
+                                    && cause
+                                            instanceof
+                                            ZLinkObjectCreationDeadline.ApplicationFailure app) {
+                                var original = app.getCause();
+                                var kind =
+                                        original instanceof ZLinkFrameworkException framework
+                                                ? framework.kind()
+                                                : ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
+                                reply.accept(
+                                        ZLinkFrameworkErrorReply.create(
+                                                ZLinkChannelEnvelope.tryDecodeHeader(parts, false),
+                                                kind,
+                                                ZLinkFrameworkErrorReply.remoteErrorMessage(
+                                                        original),
+                                                Map.of()));
+                            } else {
+                                failure.accept(activationFailure);
+                            }
+                        } finally {
+                            received.close();
+                        }
+                    };
             dispatchInArrivalOrder(
                     cold.targetSpotId(),
                     NOTHING_TO_READ,
                     header.request(),
                     parts,
-                    (ignored, refused) ->
-                            (refused == null
-                                            ? activateArrived(cold, envelope, received)
-                                            : CompletableFuture.failedFuture(refused))
-                                    .whenComplete(
-                                            (activation, activationFailure) -> {
-                                                if (activationFailure != null) {
-                                                    try {
-                                                        var cause =
-                                                                ZLinkJavaRawMeshNode.unwrap(
-                                                                        activationFailure);
-                                                        if (header.request()
-                                                                && cause
-                                                                        instanceof
-                                                                        ZLinkObjectCreationDeadline
-                                                                                        .ApplicationFailure
-                                                                                app) {
-                                                            var original = app.getCause();
-                                                            var kind =
-                                                                    original
-                                                                                    instanceof
-                                                                                    ZLinkFrameworkException
-                                                                                            framework
-                                                                            ? framework.kind()
-                                                                            : ZLinkFrameworkErrorKind
-                                                                                    .INTERNAL_FAILURE;
-                                                            reply.accept(
-                                                                    ZLinkFrameworkErrorReply.create(
-                                                                            ZLinkChannelEnvelope
-                                                                                    .tryDecodeHeader(
-                                                                                            parts,
-                                                                                            false),
-                                                                            kind,
-                                                                            ZLinkFrameworkErrorReply
-                                                                                    .remoteErrorMessage(
-                                                                                            original),
-                                                                            Map.of()));
-                                                        } else {
-                                                            failure.accept(activationFailure);
-                                                        }
-                                                    } finally {
-                                                        received.close();
-                                                    }
-                                                }
-                                            }));
+                    (ignored, refused) -> {
+                        if (refused != null) {
+                            deliverFailure.accept(refused);
+                            return;
+                        }
+                        activateArrived(cold, envelope, received, onAdmitted, deliverFailure);
+                    });
             return true;
         }
         var route = (ZLinkServiceM6BWireCodec.InstanceRouteFence) header.route();
@@ -4291,7 +4328,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                         contentType,
                                         reply,
                                         failure,
-                                        source.orElse(null));
+                                        source.orElse(null),
+                                        onAdmitted);
                                 return;
                             } catch (RuntimeException | Error admissionFailure) {
                                 refusal = admissionFailure;
@@ -4390,10 +4428,15 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activateArrived(
             ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
             ZLinkInstanceActivationRequest envelope,
-            ZLinkBackendReceived received) {
+            ZLinkBackendReceived received,
+            Runnable onAdmitted,
+            Consumer<Throwable> onFailure) {
         try {
             var expired = instanceSpots.expiryRefusal(envelope);
-            if (expired != null) return CompletableFuture.failedFuture(expired);
+            if (expired != null) {
+                onFailure.accept(expired);
+                return CompletableFuture.failedFuture(expired);
+            }
             return instanceSpots.activate(
                     cold.targetSpotId(),
                     cold.stableType(),
@@ -4412,8 +4455,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission),
                     pendingActivationBytes(received),
                     envelope.request(),
-                    received);
+                    received,
+                    onAdmitted,
+                    onFailure);
         } catch (RuntimeException | Error failure) {
+            onFailure.accept(failure);
             return CompletableFuture.failedFuture(failure);
         }
     }
@@ -4436,7 +4482,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String contentType,
             InstanceReply reply,
             Consumer<Throwable> failure,
-            ZLinkInternalMeshNode.PeerAuthorityFence sourceAuthority) {
+            ZLinkInternalMeshNode.PeerAuthorityFence sourceAuthority,
+            Runnable onAdmitted) {
         var route = (ZLinkServiceM6BWireCodec.InstanceRouteFence) header.route();
         ZLinkBackendReceived received =
                 sourceAuthority == null
@@ -4468,8 +4515,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                         .instanceAcceptedRecordOverhead(
                                                                                 route))));
         if (header.instanceIntent()) received.retainActivationMessage(header);
+        if (onAdmitted != null) onAdmitted.run();
         CompletionStage<Void> retained;
-        CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activation;
         try {
             retained =
                     instanceSpots.admitExisting(
@@ -4514,26 +4561,20 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             // The Spot is not registered yet. As a cold message does, this one enters the queue in
             // the activation, before the queue opens.
             if (received.activationMessage().isEmpty()) received.retainActivationMessage(header);
-            activation =
-                    instanceSpots.activate(
-                            route.targetSpotId(),
-                            authority.stableType(),
-                            authority.route(),
-                            Long.MAX_VALUE,
-                            (spot, admission) ->
-                                    ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission));
+            instanceSpots.activate(
+                    route.targetSpotId(),
+                    authority.stableType(),
+                    authority.route(),
+                    Long.MAX_VALUE,
+                    (spot, admission) ->
+                            ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission),
+                    activationFailure ->
+                            handleInstanceAdmissionFailure(
+                                    header, metadata, received, failure, activationFailure, true));
         } catch (RuntimeException | Error admissionFailure) {
             received.close();
             failure.accept(admissionFailure);
-            return;
         }
-        activation.whenComplete(
-                (ignored, activationFailure) -> {
-                    if (activationFailure != null) {
-                        handleInstanceAdmissionFailure(
-                                header, metadata, received, failure, activationFailure, true);
-                    }
-                });
     }
 
     private void handleInstanceAdmissionFailure(

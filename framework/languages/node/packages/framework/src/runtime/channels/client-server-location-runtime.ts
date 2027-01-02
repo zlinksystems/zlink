@@ -32,6 +32,7 @@ export class ZLinkClientServerLocationRuntime {
   private readonly options: ZLinkResolvedLocationOptions;
   private readonly store: ZLinkClientServerLocationStore;
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
+  private generation = 0;
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
   private readonly storeUnavailable = new Map<string, true>();
@@ -58,15 +59,17 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   async start(signal?: AbortSignal): Promise<void> {
-    if (await this.lane.run(() => this.controller !== undefined)) return;
-    await this.publishServers(signal);
-    await this.reconcileClients(signal);
+    const generation = this.generation;
+    if (this.controller !== undefined) return;
+    await this.publishServers(generation, signal);
+    if (generation !== this.generation) return;
+    await this.reconcileClients(generation, signal);
     const started = await this.lane.run(() => {
-      if (this.controller !== undefined) return false;
+      if (generation !== this.generation || this.controller !== undefined) return false;
       this.controller = new AbortController();
       return true;
     });
-    if (!started) return;
+    if (!started || generation !== this.generation) return;
     this.unsubscribeOwnerAdmission?.();
     this.unsubscribeOwnerAdmission = this.locationRuntime.onOwnerAdmissionChanged((open) => {
       this.sockets.setClientServerServersFenced(!open);
@@ -81,9 +84,10 @@ export class ZLinkClientServerLocationRuntime {
     await this.tickCore(signal);
   }
 
-  private async tickCore(signal?: AbortSignal): Promise<void> {
-    await this.publishServers(signal);
-    await this.reconcileClients(signal);
+  private async tickCore(signal?: AbortSignal, generation = this.generation): Promise<void> {
+    await this.publishServers(generation, signal);
+    if (generation !== this.generation) return;
+    await this.reconcileClients(generation, signal);
   }
 
   async publishDrainingServers(signal?: AbortSignal): Promise<void> {
@@ -125,6 +129,7 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
+    this.generation++;
     const timer = await this.lane.run(() => {
       this.controller?.abort();
       this.controller = undefined;
@@ -184,14 +189,16 @@ export class ZLinkClientServerLocationRuntime {
     });
   }
 
-  private async publishServers(signal?: AbortSignal): Promise<void> {
+  private async publishServers(generation: number, signal?: AbortSignal): Promise<void> {
+    // A stop can begin during any await below, so each check reads the fields again.
+    const stopped = () => generation !== this.generation || this.draining;
     await this.serializeServerWrite(async () => {
-      if (await this.lane.run(() => this.draining)) return;
+      if (stopped()) return;
       const owner = this.requireOwnerToken();
       for (const [channelName, channel] of this.registration.channels) {
         if (channel.server === undefined) continue;
-        if (await this.lane.run(() => this.draining)) return;
-        const current = await this.lane.run(() => this.localDescriptors.get(channelName));
+        if (stopped()) return;
+        const current = this.localDescriptors.get(channelName);
         if (current !== undefined) {
           const runtimeWeight = this.sockets.clientServerServerWeight(channelName);
           const candidate =
@@ -214,6 +221,7 @@ export class ZLinkClientServerLocationRuntime {
           }
           const published = { ...candidate, updatedAt: result.updatedAt };
           await this.lane.run(() => this.localDescriptors.set(channelName, published));
+          if (generation !== this.generation) return;
           this.sockets.setClientServerServerDescriptor(published, channelName);
           continue;
         }
@@ -247,6 +255,7 @@ export class ZLinkClientServerLocationRuntime {
         }
         const published = { ...descriptor, updatedAt: result.updatedAt };
         await this.lane.run(() => this.localDescriptors.set(channelName, published));
+        if (generation !== this.generation) return;
         this.sockets.setClientServerServerDescriptor(published, channelName);
       }
     });
@@ -261,10 +270,11 @@ export class ZLinkClientServerLocationRuntime {
     return next;
   }
 
-  private async reconcileClients(signal?: AbortSignal): Promise<void> {
+  private async reconcileClients(generation: number, signal?: AbortSignal): Promise<void> {
     let firstFailure: unknown;
     let hasFailure = false;
     for (const [channelName, channel] of this.registration.channels) {
+      if (generation !== this.generation) return;
       if (channel.client === undefined) {
         continue;
       }
@@ -275,6 +285,7 @@ export class ZLinkClientServerLocationRuntime {
       try {
         rows = await this.listLiveServers(channelName, signal);
       } catch (error) {
+        if (generation !== this.generation) throw error;
         this.storeUnavailable.set(channelName, true);
         this.recoveryDeferUntilMs.delete(channelName);
         if (!hasFailure) {
@@ -283,6 +294,7 @@ export class ZLinkClientServerLocationRuntime {
         }
         continue;
       }
+      if (generation !== this.generation) return;
       const previous = this.sockets.clientServerAutomaticDescriptors(channelName);
       if (this.storeUnavailable.has(channelName)) {
         this.storeUnavailable.delete(channelName);
@@ -306,9 +318,10 @@ export class ZLinkClientServerLocationRuntime {
               )
             ]
           : rows;
-      this.sockets.replaceAutomaticClientServerDescriptors(channelName, reconciledRows, (error) =>
-        this.locationRuntime.reportDiscoveryFailure(error)
-      );
+      this.sockets.replaceAutomaticClientServerDescriptors(channelName, reconciledRows, (error) => {
+        if (generation === this.generation) this.locationRuntime.reportDiscoveryFailure(error);
+      });
+      if (generation !== this.generation) return;
       if (recoveryDeferUntilMs !== undefined && scanStartedAt >= recoveryDeferUntilMs) {
         this.recoveryDeferUntilMs.delete(channelName);
       }
@@ -404,12 +417,18 @@ export class ZLinkClientServerLocationRuntime {
 
   private schedule(): void {
     const controller = this.controller;
+    const generation = this.generation;
     if (controller === undefined || controller.signal.aborted) return;
     this.timer = scheduleDeadline(() => {
+      if (generation !== this.generation || controller.signal.aborted) return;
       this.timer = undefined;
-      void this.tickCore(controller.signal)
-        .catch((error) => this.locationRuntime.reportDiscoveryFailure(error))
-        .finally(() => this.schedule());
+      void this.tickCore(controller.signal, generation)
+        .catch((error) => {
+          if (generation === this.generation) this.locationRuntime.reportDiscoveryFailure(error);
+        })
+        .finally(() => {
+          if (generation === this.generation) this.schedule();
+        });
     }, this.options.pollingIntervalMs);
     this.timer.unref();
   }

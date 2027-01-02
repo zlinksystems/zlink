@@ -200,11 +200,32 @@ TEST_F (RelocationReplyRow, JavaGoldenRowsRoundTripAndRejectNumericFormatVersion
     }
     ASSERT_FALSE (accepted_bytes.empty ());
     ASSERT_FALSE (pending_bytes.empty ());
-    EXPECT_EQ (accepted (row).bytes, bytes (accepted_bytes));
+    auto golden_row = row;
+    golden_row.source.lease_generation = 1;
+    golden_row.writer.lease_generation = 2;
+    EXPECT_EQ (accepted (golden_row).bytes, bytes (accepted_bytes));
+    const auto rebase_generations = [&] (std::string encoded) {
+        const std::string source_old = R"("source":{"leaseGeneration":"1")";
+        const std::string source_new =
+          R"("source":{"leaseGeneration":")" + std::to_string (row.source.lease_generation) + "\"";
+        const auto source_pos = encoded.find (source_old);
+        EXPECT_NE (source_pos, std::string::npos);
+        if (source_pos != std::string::npos)
+            encoded.replace (source_pos, source_old.size (), source_new);
+        const std::string writer_old = R"("writer":{"leaseGeneration":"2")";
+        const std::string writer_new =
+          R"("writer":{"leaseGeneration":")" + std::to_string (row.writer.lease_generation) + "\"";
+        const auto writer_pos = encoded.find (writer_old);
+        EXPECT_NE (writer_pos, std::string::npos);
+        if (writer_pos != std::string::npos)
+            encoded.replace (writer_pos, writer_old.size (), writer_new);
+        return encoded;
+    };
+    const auto rebased_pending_bytes = rebase_generations (pending_bytes);
     for (const auto &vector : vectors.at ("cases")) {
         if (vector.at ("expect") != "accept")
             continue;
-        const auto encoded = vector.at ("bytes").get<std::string> ();
+        const auto encoded = rebase_generations (vector.at ("bytes").get<std::string> ());
         const auto expected_state = vector.at ("state").get<std::string> ();
         store.clock = {};
         const auto content = bytes (encoded);
@@ -227,7 +248,7 @@ TEST_F (RelocationReplyRow, JavaGoldenRowsRoundTripAndRejectNumericFormatVersion
         const auto written = store.read (key (row)).result ().value ();
         ASSERT_TRUE (std::holds_alternative<store_found_t> (written));
         const auto &stored = std::get<store_found_t> (written).value.bytes;
-        EXPECT_EQ (stored, expected_state == "accepted" ? bytes (pending_bytes) : content);
+        EXPECT_EQ (stored, expected_state == "accepted" ? bytes (rebased_pending_bytes) : content);
     }
 
     for (const auto &vector : vectors.at ("cases")) {

@@ -342,7 +342,7 @@ final class ZLinkRelocationInitializationTest {
         try (var framework = ZLinkFrameworkRuntimeTestAccess.start(probeOptions())) {
             var host = ZLinkFrameworkRuntimeTestAccess.spots(framework);
             var result =
-                    host.awaitRelocationInitialization(
+                    host.awaitActivationInitialization(
                             () -> {
                                 host.beginClose();
                                 throw new IllegalStateException("late callback failure");
@@ -352,7 +352,7 @@ final class ZLinkRelocationInitializationTest {
             assertInstanceOf(TargetShutdownCancellationException.class, failure.getCause());
             var invoked = new AtomicBoolean();
             var closed =
-                    host.awaitRelocationInitialization(
+                    host.awaitActivationInitialization(
                             () -> {
                                 invoked.set(true);
                                 return CompletableFuture.completedFuture(null);
