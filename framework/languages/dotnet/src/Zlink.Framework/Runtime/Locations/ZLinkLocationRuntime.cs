@@ -62,6 +62,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
     > _listedObjectHosts = new(StringComparer.Ordinal);
     private ZLinkLocationOwnerToken? _ownerToken;
     private long _ownerStoreEpoch;
+    private Task _lateClaimContinuation = Task.CompletedTask;
     private ITimer? _ownerDeadlineTimer;
     private long _lastObservedTerm;
     private long _lastResumedOpenEpoch;
@@ -114,6 +115,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
     internal bool DeferInitialPublication { get; set; }
 
     internal Action? SignalProbeConfirmation { get; set; }
+
+    internal Task LateClaimContinuationTestAccess => Volatile.Read(ref _lateClaimContinuation);
 
     /// <summary>Stable owner id for the current runtime generation.</summary>
     internal string OwnerId =>
@@ -341,28 +344,34 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         );
         try
         {
-            var start = await _lane
+            var canStart = await _lane
                 .RunAsync(() =>
                 {
                     ThrowIfDisposingOrDisposed();
-                    if (_started)
-                        return false;
+                    return !_started;
+                })
+                .ConfigureAwait(false);
+            if (!canStart)
+                return;
 
+            _executionRight.StoreReplaced();
+            _store.ForgetStore();
+
+            await _lane
+                .RunAsync(() =>
+                {
+                    ThrowIfDisposingOrDisposed();
                     _nodeRid = nodeRid;
                     Volatile.Write(ref _nodeRidSet, 1);
                     _ownerStoreEpoch = _executionRight.CurrentStoreEpoch;
                     _ownerId = Guid.NewGuid().ToString("n");
                     _ownOwnerIds.TryAdd(_ownerId, 0);
-                    _store.ForgetStore();
                     _ownerToken = null;
                     _ownerCleanedForDrain = false;
                     _suppressLeaseClaim = false;
                     _timerStopped = false;
-                    return true;
                 })
                 .ConfigureAwait(false);
-            if (!start)
-                return;
 
             var leaseOperationStartedAt = _time.GetTimestamp();
             _ = await RenewOwnerLeaseOnceAsync(
@@ -922,11 +931,32 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                             OwnerLeaseRenewalFailed?.Invoke();
                             return false;
                         }
+                        ZLinkStoreMembership? preparedMembership = null;
                         if (preparation is ZLinkStorePreparationResult.Ready ready)
-                            _executionRight.StoreIdentified(ready.StoreId, ready.Membership);
+                        {
+                            preparedMembership = ready.Membership;
+                            if (
+                                !_executionRight.StoreIdentified(
+                                    ready.StoreId,
+                                    ready.Membership,
+                                    attempt
+                                )
+                            )
+                            {
+                                _executionRight.AttemptUnresolved(attempt);
+                                RecordLeaseFailure("The Location Store was replaced.");
+                                OwnerLeaseRenewalFailed?.Invoke();
+                                return false;
+                            }
+                        }
 
                         pendingClaim = _store
-                            .ClaimOwnerLeaseAsync(owner.Id, _options.OwnerLeaseTtl, operation.Token)
+                            .ClaimOwnerLeaseAsync(
+                                owner.Id,
+                                _options.OwnerLeaseTtl,
+                                preparedMembership,
+                                operation.Token
+                            )
                             .AsTask();
                         var claimTask = ObserveStoreAsync(
                                 () => new ValueTask<ZLinkOwnerLeaseClaimResult>(pendingClaim),
@@ -1155,41 +1185,48 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
     private void AttachLateClaimContinuation(
         Task<ZLinkOwnerLeaseClaimResult> claimTask,
         ZLinkExecutionRight.Attempt attempt
-    ) =>
-        _ = claimTask.ContinueWith(
-            task =>
-            {
-                if (task.IsCompletedSuccessfully)
+    )
+    {
+        var continuation = claimTask
+            .ContinueWith(
+                async task =>
                 {
+                    if (!task.IsCompletedSuccessfully)
+                        return;
                     switch (task.Result)
                     {
                         case ZLinkOwnerLeaseClaimResult.Claimed claimed:
-                            if (_suppressLeaseClaim)
+                            if (
+                                _suppressLeaseClaim
+                                || !_executionRight.LeaseClaimed(
+                                    attempt,
+                                    claimed.Token,
+                                    claimed.LeaseExpiresAt,
+                                    claimed.StoreNow
+                                )
+                            )
                             {
-                                _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-                                    Task.Run(() =>
-                                        ReleaseSuppressedClaimAsync(claimed.Token).AsTask()
+                                await ZLinkRuntimeTaskRunner
+                                    .WithoutExecutionContextFlow(() =>
+                                        Task.Run(() =>
+                                            ReleaseSuppressedClaimAsync(claimed.Token).AsTask()
+                                        )
                                     )
-                                );
-                                return;
+                                    .ConfigureAwait(false);
                             }
-                            _executionRight.LeaseClaimed(
-                                attempt,
-                                claimed.Token,
-                                claimed.LeaseExpiresAt,
-                                claimed.StoreNow
-                            );
                             return;
                         case ZLinkOwnerLeaseClaimResult.StoreChanged storeChanged:
                             OnStoreReplaced(storeChanged.Membership);
                             break;
                     }
-                }
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            )
+            .Unwrap();
+        Volatile.Write(ref _lateClaimContinuation, continuation);
+    }
 
     private void AttachLateRenewContinuation(
         Task<ZLinkOwnerLeaseRenewResult> renewTask,
@@ -1567,15 +1604,27 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                 return ClaimInstallOutcome.Installed;
             })
             .ConfigureAwait(false);
-        if (outcome == ClaimInstallOutcome.Suppressed)
+        if (outcome != ClaimInstallOutcome.Installed)
         {
-            // Shutdown started while this claim was in flight; release it before returning.
+            if (outcome == ClaimInstallOutcome.StoreReplaced)
+                _executionRight.AttemptUnresolved(attempt);
+            // Shutdown started or the Store was replaced while this claim was in flight; release it.
             await ReleaseSuppressedClaimAsync(token).ConfigureAwait(false);
             return null;
         }
-        if (outcome == ClaimInstallOutcome.StoreReplaced)
+        if (!_executionRight.LeaseClaimed(attempt, token, leaseExpiresAt, storeNow))
+        {
+            await _lane
+                .RunAsync(() =>
+                {
+                    SyncOwnerForStoreEpochOnLane();
+                    if (_ownerToken == token)
+                        _ownerToken = null;
+                })
+                .ConfigureAwait(false);
+            await ReleaseSuppressedClaimAsync(token).ConfigureAwait(false);
             return null;
-        _executionRight.LeaseClaimed(attempt, token, leaseExpiresAt, storeNow);
+        }
         return new ZLinkOwnerLeaseRenewResult.Renewed(leaseExpiresAt, storeNow);
     }
 
