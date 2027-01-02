@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""빌드된 llms.txt의 URL이 사이트 안의 실제 페이지를 가리키는지 검사한다."""
+"""빌드된 llms.txt와 언어별 목록 파일의 링크가 모두 실제로 있는지 검사한다."""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ from urllib.parse import unquote, urlsplit
 SITE_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SITE_DIR.parents[1]
 LLMS_FILENAME = "llms.txt"
+MAX_ROOT_LINES = 200
 ENTRY_RE = re.compile(r"^- \[(?P<title>.+?)\]\((?P<url>[^)\s]+)\):\s*(?P<description>\S.*)$")
+SNIPPET_DIRECTIVE_RE = re.compile(r'^\s*--8<--\s+"[^"]+"')
+REPO_TREE_PREFIX = "https://github.com/zlinksystems/zlink/tree/main/"
+REPO_BLOB_PREFIX = "https://github.com/zlinksystems/zlink/blob/main/"
+EXAMPLES_REPO_RE = re.compile(r"^https://github\.com/zlinksystems/zlink-[a-z0-9-]+-examples/?$")
 
 
 def configured_site_url():
@@ -67,37 +72,113 @@ def _target_file(site_dir: Path, site_url: str, target_url: str):
     return resolved, None
 
 
-def validate_site(site_dir, site_url):
+def _validate_external_url(url: str, repo_root: Path | None) -> str | None:
+    if EXAMPLES_REPO_RE.fullmatch(url):
+        return None
+    for prefix in (REPO_TREE_PREFIX, REPO_BLOB_PREFIX):
+        if url.startswith(prefix):
+            rel = unquote(url[len(prefix):]).strip("/")
+            parts = PurePosixPath(rel).parts
+            if not parts or any(part in {"..", "."} for part in parts):
+                return "repository URL path is invalid"
+            if repo_root is not None:
+                repo_target = (repo_root / Path(*parts)).resolve()
+                try:
+                    repo_target.relative_to(repo_root.resolve())
+                except ValueError:
+                    return "repository URL path escapes repository root"
+                if not repo_target.exists():
+                    return f"repository path does not exist ({rel})"
+            return None
+    return "URL is outside site_url origin"
+
+
+def _has_unexpanded_snippet(md_path: Path) -> bool:
+    for line in md_path.read_text(encoding="utf-8").splitlines():
+        if SNIPPET_DIRECTIVE_RE.match(line):
+            return True
+    return False
+
+
+def validate_site(site_dir, site_url, repo_root: Path | None = REPO_ROOT):
     """검사 오류 목록을 돌려준다. 성공 조건은 오류가 없는 것이다."""
     site_dir = Path(site_dir)
-    errors = []
-    llms_path = site_dir / LLMS_FILENAME
-    if not llms_path.is_file():
-        return [f"missing {llms_path}"]
+    root_resolved = site_dir.resolve()
+    errors: list[str] = []
+    root_llms = site_dir / LLMS_FILENAME
+    if not root_llms.is_file():
+        return [f"missing {root_llms}"]
 
-    entries = []
-    for line_number, line in enumerate(llms_path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.startswith("-"):
+    queue: list[Path] = [root_llms.resolve()]
+    ko_llms = site_dir / "ko" / LLMS_FILENAME
+    if ko_llms.is_file():
+        queue.append(ko_llms.resolve())
+
+    visited_txt: set[Path] = set()
+    checked_md: set[Path] = set()
+
+    while queue:
+        llms_path = queue.pop(0)
+        if llms_path in visited_txt:
             continue
-        match = ENTRY_RE.fullmatch(line)
-        if match is None:
-            errors.append(f"{LLMS_FILENAME}:{line_number}: malformed page entry")
-            continue
-        entries.append((line_number, match.group("url")))
+        visited_txt.add(llms_path)
 
-    if not entries:
-        errors.append(f"{LLMS_FILENAME}: no page URLs found")
-
-    for line_number, url in entries:
-        target_file, error = _target_file(site_dir, site_url, url)
-        if error:
-            errors.append(f"{LLMS_FILENAME}:{line_number}: {url}: {error}")
-        elif not target_file.is_file():
+        rel_label = llms_path.relative_to(root_resolved).as_posix()
+        lines = llms_path.read_text(encoding="utf-8").splitlines()
+        if llms_path.name == LLMS_FILENAME and len(lines) > MAX_ROOT_LINES:
             errors.append(
-                f"{LLMS_FILENAME}:{line_number}: {url}: built page does not exist ({target_file})"
+                f"{rel_label}: exceeds {MAX_ROOT_LINES} lines ({len(lines)} lines)"
             )
 
+        entries: list[tuple[int, str]] = []
+        for line_number, line in enumerate(lines, 1):
+            if not line.startswith("-"):
+                continue
+            match = ENTRY_RE.fullmatch(line)
+            if match is None:
+                errors.append(f"{rel_label}:{line_number}: malformed page entry")
+                continue
+            entries.append((line_number, match.group("url")))
+
+        if not entries:
+            errors.append(f"{rel_label}: no page URLs found")
+
+        for line_number, url in entries:
+            target_file, error = _target_file(site_dir, site_url, url)
+            if error == "URL is outside site_url origin":
+                ext_error = _validate_external_url(url, repo_root)
+                if ext_error:
+                    errors.append(f"{rel_label}:{line_number}: {url}: {ext_error}")
+                continue
+            if error:
+                errors.append(f"{rel_label}:{line_number}: {url}: {error}")
+                continue
+            if not target_file.is_file():
+                errors.append(
+                    f"{rel_label}:{line_number}: {url}: built page does not exist ({target_file})"
+                )
+                continue
+            if target_file.suffix.lower() == ".txt" and target_file not in visited_txt:
+                queue.append(target_file)
+            elif target_file.suffix.lower() == ".md" and target_file not in checked_md:
+                checked_md.add(target_file)
+                if _has_unexpanded_snippet(target_file):
+                    errors.append(
+                        f"{rel_label}:{line_number}: {url}: unexpanded --8<-- snippet in {target_file}"
+                    )
+
     return errors
+
+
+def _count_verified_entries(site_dir: Path) -> tuple[int, int]:
+    txt_files = sorted(site_dir.glob("llms*.txt")) + sorted(site_dir.glob("ko/llms*.txt"))
+    entry_count = 0
+    for path in txt_files:
+        entry_count += sum(
+            1 for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("- [")
+        )
+    return len(txt_files), entry_count
 
 
 def main(argv=None):
@@ -114,10 +195,8 @@ def main(argv=None):
             print(error, file=sys.stderr)
         return 1
 
-    llms_path = args.site_dir / LLMS_FILENAME
-    entry_count = sum(1 for line in llms_path.read_text(encoding="utf-8").splitlines()
-                      if line.startswith("- ["))
-    print(f"llms.txt: {entry_count} page URLs resolve under {site_url}")
+    file_count, entry_count = _count_verified_entries(args.site_dir)
+    print(f"llms.txt: {entry_count} links across {file_count} index files resolve under {site_url}")
     return 0
 
 
