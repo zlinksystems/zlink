@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
@@ -222,14 +223,26 @@ final class ZLinkRelocationHandOff {
         return client.stageForHandoff(targetRid, request, timeout, restoreDeadline)
                 .thenApply(
                         ready -> {
-                            if (ready == ZLinkRelocationTransitionClient.Preparation.UNKNOWN) {
-                                // A missing reply authorizes neither relay nor CUTOVER (§9).
-                                return client.settleAuthority(
-                                        targetRid,
-                                        request.fence(),
-                                        restoreDeadline,
-                                        onStopDeadline,
-                                        receipt);
+                            if (ready != ZLinkRelocationTransitionClient.Preparation.READY) {
+                                // A missing reply authorizes neither relay nor CUTOVER (§9);
+                                // start Preserve immediately without waiting for restoreDeadline.
+                                CompletionStage<AuthoritySettlement> settled =
+                                        client.settleAuthority(
+                                                targetRid,
+                                                request.fence(),
+                                                restoreDeadline,
+                                                onStopDeadline,
+                                                receipt,
+                                                true);
+                                if (ready
+                                        == ZLinkRelocationTransitionClient.Preparation
+                                                .UNKNOWN_UNAVAILABLE) {
+                                    return settled.thenApply(
+                                            settlement ->
+                                                    settlement.withPreserveFailureKind(
+                                                            ZLinkFrameworkErrorKind.UNAVAILABLE));
+                                }
+                                return settled;
                             }
                             var committed =
                                     new CompletableFuture<

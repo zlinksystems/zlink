@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
@@ -1457,8 +1458,9 @@ task_t<bool> raw_mesh_node_owner_t::send_control (std::vector<std::uint8_t> targ
     }
 }
 
-task_t<bool> raw_mesh_node_owner_t::send_control_parts (std::vector<std::uint8_t> target_routing_id,
-                                                        std::vector<zlink::message_t> parts)
+task_t<zlink::submit_result_t>
+raw_mesh_node_owner_t::send_control_parts_result (std::vector<std::uint8_t> target_routing_id,
+                                                  std::vector<zlink::message_t> parts)
 {
     const auto local = _topology.local_descriptor ();
     if (target_routing_id == local.node_routing_id) {
@@ -1471,11 +1473,17 @@ task_t<bool> raw_mesh_node_owner_t::send_control_parts (std::vector<std::uint8_t
           == raw_mesh_pump_result_t::infrastructure;
         if (accepted)
             signal_activity ();
-        co_return accepted;
+        co_return accepted ? zlink::submit_result_t::ok : zlink::submit_result_t::internal_error;
     }
     // The owner borrows the target id during its synchronous submission.
     auto wire = protocol::service_wire_parts (parts);
-    co_return co_await submit_owned_send_result (target_routing_id, wire, {})
+    co_return co_await submit_owned_send_result (target_routing_id, wire, {});
+}
+
+task_t<bool> raw_mesh_node_owner_t::send_control_parts (std::vector<std::uint8_t> target_routing_id,
+                                                        std::vector<zlink::message_t> parts)
+{
+    co_return co_await send_control_parts_result (std::move (target_routing_id), std::move (parts))
       == zlink::submit_result_t::ok;
 }
 
@@ -1595,6 +1603,15 @@ raw_mesh_node_owner_t::send_relocation_control (const std::vector<std::uint8_t> 
     co_return co_await send_control (target_routing_id, std::move (frames));
 }
 
+task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_relocation_control_result (
+  const std::vector<std::uint8_t> &target_routing_id, const protocol::relocation_control_t &control)
+{
+    detail::backend::raw_message_t frames;
+    frames.push_back (protocol::encode_relocation_service_record (control));
+    auto wire = detail::backend::materialize_binding_parts (std::move (frames));
+    co_return co_await send_control_parts_result (target_routing_id, std::move (wire));
+}
+
 task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_prepare (
   const std::vector<std::uint8_t> &target_routing_id,
   const protocol::relocation_prepare_t &prepare,
@@ -1623,14 +1640,17 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
           },
           target_routing_id, {}, {}, detail::current_wait_owner (), nullptr, false, scope))
         co_return relocation_prepare_response_t{.shutting_down = _operations->is_draining ()};
-    auto observe = [operations = _operations,
-                    id] (result_t<detail::backend::raw_request_completion_t> settled) {
+    auto transport_result = std::make_shared<std::atomic<int>> (-1);
+    auto observe = [operations = _operations, id, transport_result] (
+                     result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
             (void) operations->fail (id, foundation::operation_terminal_t::transport_failed);
             return;
         }
         auto &completion = settled.value ();
         if (completion.terminal != zlink::request_result_t::ok) {
+            transport_result->store (static_cast<int> (completion.terminal),
+                                     std::memory_order_release);
             const auto terminal = messaging::request_failure_mapper_t{}
                                     .transport_terminal (completion.terminal)
                                     .value_or (foundation::operation_terminal_t::transport_failed);
@@ -1657,8 +1677,20 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
     const auto [terminal, frame] = co_await pending;
     if (terminal == foundation::operation_terminal_t::shutdown)
         co_return relocation_prepare_response_t{.shutting_down = true};
-    if (terminal != foundation::operation_terminal_t::completed)
-        co_return relocation_prepare_response_t{};
+    if (terminal != foundation::operation_terminal_t::completed) {
+        std::optional<framework_error_kind_t> failure_kind;
+        if (terminal == foundation::operation_terminal_t::timed_out) {
+            failure_kind = framework_error_kind_t::deadline_exceeded;
+        } else if (terminal == foundation::operation_terminal_t::route_unavailable) {
+            failure_kind = framework_error_kind_t::unavailable;
+        } else {
+            const int raw_result = transport_result->load (std::memory_order_acquire);
+            if (raw_result == static_cast<int> (zlink::request_result_t::not_connected)
+                || raw_result == static_cast<int> (zlink::request_result_t::not_found))
+                failure_kind = framework_error_kind_t::unavailable;
+        }
+        co_return relocation_prepare_response_t{.failure_kind = failure_kind};
+    }
     // Exact-identity fencing (spec 15 §4.2 / spec 28): a reply whose
     // identity fields do not match the prepare this call sent is a stale
     // or wrong-attempt reply and must not resolve this call either way —
@@ -1705,6 +1737,10 @@ raw_mesh_node_owner_t::prepare_relocation_ready_reply (service_mailbox_reply_vie
     auto port = co_await _lane.run_task ([this] { return _port; });
     if (!port)
         co_return std::function<bool ()>{};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (detail::before_relocation_ready_reply_submit)
+        co_await detail::before_relocation_ready_reply_submit ();
+#endif
     co_return std::function<bool ()>{
       [port = std::move (port), source = request.source_rid (), token = request.reply_token (),
        parts = detail::backend::raw_message_t{
@@ -2303,10 +2339,15 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
   std::shared_ptr<foundation::operation_registry_t> registered,
   std::optional<foundation::operation_registry_t::clock_t::time_point> original_deadline,
   foundation::operation_scope_t scope,
-  std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission)
+  std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission,
+  actor_wire_deadline_t wire_deadline)
 {
     const auto deadline =
       original_deadline ? *original_deadline : capture_request_deadline (timeout);
+    const auto wire_deadline_unix_ms =
+      wire_deadline.mode == actor_wire_deadline_t::mode_t::compute_from_request
+        ? std::optional<std::uint64_t>{messaging::request_deadline_unix_ms (deadline)}
+        : wire_deadline.deadline_unix_ms;
     const auto local = _topology.local_descriptor ();
     std::optional<bound_session_request_info_t> bound_session_info;
     if (bound_session_source && bound_session_source->binding_generation != 0
@@ -2324,12 +2365,13 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
     return request_with_header (
       target_routing_id,
       [source_actor, target, local, operation, message_follow_hop_count, &application_payload,
-       bound_session_source = std::move (bound_session_source)] (std::uint64_t correlation,
-                                                                 std::size_t bytes) {
+       bound_session_source = std::move (bound_session_source),
+       wire_deadline_unix_ms] (std::uint64_t correlation, std::size_t bytes) {
           const auto exact = operation.value_or (
             protocol::wire_operation_id_t{local.lifecycle_generation, correlation});
           return protocol::encode_route_mesh_actor ({exact, message_follow_hop_count, correlation,
-                                                     source_actor, target, bound_session_source},
+                                                     source_actor, target, bound_session_source,
+                                                     wire_deadline_unix_ms},
                                                     application_payload, bytes);
       },
       protocol::service_command_t::kActorRequest, application_payload, deadline,

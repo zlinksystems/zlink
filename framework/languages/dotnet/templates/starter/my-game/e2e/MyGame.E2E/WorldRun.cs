@@ -14,14 +14,7 @@ internal sealed class WorldRun(
     public RunOutcome Outcome { get; } = outcome;
     public bool IsAttached { get; private set; }
     private readonly List<ManagedProcess> nodes = [];
-    private readonly string project = "my-game-e2e-" + Guid.NewGuid().ToString("N");
-    private readonly string? dockerProject = Environment.GetEnvironmentVariable(
-        "MY_GAME_DOCKER_PROJECT"
-    );
-    private readonly List<string> containers = [];
-    private bool composeStarted;
-    private string etcdEndpoint = "";
-    public ManagedProcess Session { get; private set; } = null!;
+    public ManagedProcess Server { get; private set; } = null!;
     public string Endpoint { get; private set; } = "";
 
     public ServerEndpoints PublishedEndpoints => new([Endpoint], null);
@@ -38,141 +31,60 @@ internal sealed class WorldRun(
         throw new InvalidOperationException($"{await exit} exited while the server was running.");
     }
 
-    private string[] Compose(params string[] arguments) =>
-        ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
-
     public async Task StartAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(runDirectory);
-        if (dockerProject is null)
-        {
-            Console.WriteLine("[location] Starting");
-            composeStarted = true;
-            await Commands.RunAsync(
-                "docker",
-                Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "location-start.log"),
-                ct
-            );
-            etcdEndpoint =
-                "http://"
-                + await Commands.RunAsync(
-                    "docker",
-                    Compose("port", "location", "2379"),
-                    Path.Combine(runDirectory, "location-port.log"),
-                    ct
-                );
-            Console.WriteLine("[location] Ready");
-        }
-        else
-            etcdEndpoint = "http://location:2379";
-        var session = await StartNodeAsync("session", "MyGame.Session", ct);
-        Session = session.Process;
+        var server = await StartSingleAsync(ct);
+        Server = server.Process;
         Endpoint =
-            session.Ready.StreamEndpoint
-            ?? throw new InvalidOperationException("Session stream endpoint was not published.");
+            server.Ready.StreamEndpoint
+            ?? throw new InvalidOperationException("Server stream endpoint was not published.");
     }
 
-    private async Task<(ManagedProcess Process, NodeReady Ready)> StartNodeAsync(
-        string configName,
-        string assembly,
+    private async Task<(ManagedProcess Process, NodeReady Ready)> StartSingleAsync(
         CancellationToken ct
     )
     {
-        var settings =
-            JsonSerializer.Deserialize<NodeSettings>(
-                await File.ReadAllTextAsync(
-                    Path.Combine(root, "server", "config", configName + ".json"),
-                    ct
-                )
-            ) ?? throw new InvalidOperationException($"Invalid {configName} configuration.");
-        settings = settings with
-        {
-            EtcdEndpoint = etcdEndpoint,
-            MeshEndpoint = "tcp://127.0.0.1:0",
-            StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
-        };
-        var config = Path.Combine(runDirectory, configName + ".json");
-        await File.WriteAllTextAsync(config, JsonSerializer.Serialize(settings), ct);
-        ManagedProcess node;
-        if (dockerProject is not null)
-        {
-            var name = dockerProject + "-" + configName;
-            var image =
-                Environment.GetEnvironmentVariable("MY_GAME_NODE_IMAGE")
-                ?? throw new InvalidOperationException("Missing node image.");
-            var runner =
-                Environment.GetEnvironmentVariable("MY_GAME_RUNNER_CONTAINER")
-                ?? throw new InvalidOperationException("Missing runner container name.");
-            await Commands.RunAsync(
-                "docker",
-                [
-                    "create",
-                    "-i",
-                    "--name",
-                    name,
-                    "--label",
-                    "my-game.e2e=" + dockerProject,
-                    "--network",
-                    "container:" + runner,
-                    image,
-                    "/app/"
-                        + assembly["MyGame.".Length..].ToLowerInvariant()
-                        + "/"
-                        + assembly
-                        + ".dll",
-                    "--config",
-                    "/app/node.json",
-                ],
-                Path.Combine(runDirectory, configName + "-create.log"),
-                ct
-            );
-            containers.Add(name);
-            await Commands.RunAsync(
-                "docker",
-                ["cp", config, name + ":/app/node.json"],
-                Path.Combine(runDirectory, configName + "-config.log"),
-                ct
-            );
-            node = new ManagedProcess(
-                Outcome,
-                "docker",
-                ["start", "-a", "-i", name],
-                runDirectory,
-                configName
-            );
-        }
-        else
-        {
-            var dll = Path.Combine(
-                root,
-                "server",
-                assembly,
-                "bin",
-                "Debug",
-                "net8.0",
-                assembly + ".dll"
-            );
-            var command = new[] { "dotnet", dll, "--config", config };
-            // Handle terminal interrupts in the runner and stop the node through stdin.
-            if (foreground && !OperatingSystem.IsWindows())
-                command = ["sh", "-c", "trap '' INT; exec \"$@\"", "node", .. command];
-            node = new ManagedProcess(
-                Outcome,
-                command[0],
-                command[1..],
-                runDirectory,
-                configName,
-                foreground
-            );
-        }
+        var dll = Path.Combine(
+            root,
+            "server",
+            "MyGame.Server",
+            "bin",
+            "Debug",
+            "net8.0",
+            "MyGame.Server.dll"
+        );
+        var command = new[] { "dotnet", dll };
+        // Handle terminal interrupts in the runner and stop the server through stdin.
+        if (foreground && !OperatingSystem.IsWindows())
+            command = ["sh", "-c", "trap '' INT; exec \"$@\"", "node", .. command];
+        var environment = foreground
+            ? null
+            : new Dictionary<string, string> { ["STREAM_BIND"] = "ws://127.0.0.1:0" };
+        var node = new ManagedProcess(
+            Outcome,
+            command[0],
+            command[1..],
+            runDirectory,
+            "single",
+            foreground,
+            environment
+        );
         nodes.Add(node);
         var ready =
             JsonSerializer.Deserialize<NodeReady>(
                 await node.WaitLineAsync(NodeProtocol.ReadyPrefix, ct)
-            ) ?? throw new InvalidOperationException($"Invalid readiness for {configName}.");
-        if (ready.Id != settings.Id || ready.MeshEndpoint.EndsWith(":0", StringComparison.Ordinal))
-            throw new InvalidOperationException($"Incorrect listener readiness for {configName}.");
+            ) ?? throw new InvalidOperationException("Invalid readiness for single server.");
+        if (
+            ready.Id != "single"
+            || string.IsNullOrWhiteSpace(ready.MeshEndpoint)
+            || ready.MeshEndpoint.EndsWith(":0", StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(ready.ApiEndpoint)
+            || ready.ApiEndpoint.EndsWith(":0", StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(ready.StreamEndpoint)
+            || ready.StreamEndpoint.EndsWith(":0", StringComparison.Ordinal)
+        )
+            throw new InvalidOperationException("Incorrect listener readiness for single server.");
         node.Ready();
         return (node, ready);
     }
@@ -180,54 +92,6 @@ internal sealed class WorldRun(
     public async ValueTask DisposeAsync()
     {
         foreach (var node in Enumerable.Reverse(nodes))
-        {
             await node.DisposeAsync();
-        }
-        foreach (var container in containers)
-        {
-            try
-            {
-                await Commands.RunAsync(
-                    "docker",
-                    ["rm", "-f", container],
-                    Path.Combine(runDirectory, container + "-remove.log"),
-                    CancellationToken.None
-                );
-            }
-            catch (Exception error)
-            {
-                Outcome.Record(error);
-            }
-        }
-        if (composeStarted)
-        {
-            Console.WriteLine("[location] Stopping");
-            try
-            {
-                await Commands.RunAsync(
-                    "docker",
-                    Compose("logs", "--no-color"),
-                    Path.Combine(runDirectory, "location.log"),
-                    CancellationToken.None
-                );
-            }
-            catch (Exception error)
-            {
-                Outcome.Record(error);
-            }
-            try
-            {
-                await Commands.RunAsync(
-                    "docker",
-                    Compose("down", "--volumes", "--remove-orphans"),
-                    Path.Combine(runDirectory, "location-stop.log"),
-                    CancellationToken.None
-                );
-            }
-            catch (Exception error)
-            {
-                Outcome.Record(error);
-            }
-        }
     }
 }

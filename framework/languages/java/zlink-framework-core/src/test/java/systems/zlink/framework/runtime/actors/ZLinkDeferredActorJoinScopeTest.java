@@ -21,7 +21,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -71,7 +71,7 @@ final class ZLinkDeferredActorJoinScopeTest {
         BulkActorFactory.completionStarts.put("actor-a", startedA);
         BulkActorFactory.completionStarts.put("actor-b", startedB);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("claim-join");
         node.listen("inproc://claim-deferred-join-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("claim-deferred-join"));
@@ -289,7 +289,7 @@ final class ZLinkDeferredActorJoinScopeTest {
         BulkActorFactory.reset();
         BulkTargetSpot.reset();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("bulk-join");
         node.listen("inproc://bulk-deferred-join-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("bulk-deferred-join"));

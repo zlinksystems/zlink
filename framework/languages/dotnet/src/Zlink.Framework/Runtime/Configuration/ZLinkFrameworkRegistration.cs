@@ -14,6 +14,8 @@ internal sealed class ZLinkFrameworkRegistration
 
     internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
+    internal TimeProvider CreationDeadlineTimeProvider { get; set; } = TimeProvider.System;
+
     public TimeSpan DefaultRequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan SessionReplacementCallbackTimeout { get; set; } =

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.contract.LocationProviderContract;
 import systems.zlink.framework.locations.contract.WriteResponseHold;
 
@@ -12,10 +13,12 @@ final class InMemoryLocationProviderContractTest extends LocationProviderContrac
     @Override
     protected Fixture openLocation() {
         var clock = new MutableClock(Instant.now());
-        var store = new ZLinkInMemoryProviderLocationStore(clock);
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         return new Fixture() {
             @Override
-            public ZLinkInMemoryProviderLocationStore store() {
+            public ZLinkInMemoryLocationStore store() {
                 return store;
             }
 

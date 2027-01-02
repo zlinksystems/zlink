@@ -35,6 +35,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
@@ -79,8 +80,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -190,7 +190,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     @Test
     void markerlessActorInventoryUsesSourceAuthorityWhenTargetProjectionChanges() {
-        var provider = new ZLinkInMemoryProviderLocationStore(STORE_CLOCK);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        STORE_CLOCK);
         Fixture fixture =
                 fixture(
                         new CountingEndpoint() {
@@ -444,7 +446,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void standaloneActorDiscardsTargetStageAfterTransientAbortCasFailures() {
+    void standaloneActorDiscardsTargetStageAfterTransientAbortCasFailures()
+            throws InterruptedException {
         assertStandaloneAbortSettlement(false);
     }
 
@@ -499,11 +502,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void standaloneActorStopsSubmittingAbortCasAfterTargetLeaseLoss() {
+    void standaloneActorStopsSubmittingAbortCasAfterTargetLeaseLoss() throws InterruptedException {
         assertStandaloneAbortSettlement(true);
     }
 
-    private void assertStandaloneAbortSettlement(boolean loseLease) {
+    private void assertStandaloneAbortSettlement(boolean loseLease) throws InterruptedException {
         var delegate = markerlessLocations(new CopyOnWriteArrayList<>());
         var attempts = new AtomicInteger();
         var targetLease = new AtomicReference<ZLinkLocationOwnerToken>();
@@ -522,13 +525,30 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                             }
                         });
         var endpoint = new CountingEndpoint();
-        var scheduled = new CopyOnWriteArrayList<Runnable>();
+        var scheduled = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        List<Runnable> capturedSchedule =
+                new java.util.AbstractList<>() {
+                    @Override
+                    public boolean add(Runnable work) {
+                        return scheduled.add(work);
+                    }
+
+                    @Override
+                    public Runnable get(int index) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public int size() {
+                        return scheduled.size();
+                    }
+                };
         var fixture =
                 fixture(
                         endpoint,
                         false,
                         null,
-                        scheduled,
+                        capturedSchedule,
                         null,
                         java.util.function.UnaryOperator.identity(),
                         locations,
@@ -544,14 +564,20 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var terminal = targetAttempt(fixture.target(), request.fence()).terminal();
         assertEquals(1, endpoint.staged.get());
 
-        int nextRetry = scheduled.size();
+        Runnable cutoverWarning = scheduled.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertNotNull(cutoverWarning, "cutover warning must be scheduled after preparation");
         fixture.target().sealAcceptedTargetRelocations();
-        for (int retry = 0; retry < 2 && nextRetry < scheduled.size(); retry++) {
-            scheduled.get(nextRetry++).run();
+        if (!loseLease) {
+            for (int retry = 0; retry < 2; retry++) {
+                Runnable retryTask = scheduled.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(retryTask, "abort CAS retry " + (retry + 1) + " must be scheduled");
+                retryTask.run();
+            }
         }
         terminal.handle((ignored, error) -> error)
                 .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .join();
+        assertTrue(scheduled.isEmpty(), "no unexpected abort CAS retry after settlement");
 
         var authority = readActorAuthority(fixture);
         assertEquals(request.sourceOwnerId(), authority.ownerId());
@@ -703,7 +729,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     Fixture standaloneAuthorityFixture(boolean inMemoryAuthority) {
         ZLinkLocationRepository locations =
                 inMemoryAuthority
-                        ? new ZLinkInMemoryLocationStore(STORE_CLOCK)
+                        ? new ZLinkInMemoryLocationRepository(STORE_CLOCK)
                         : markerlessLocations(new CopyOnWriteArrayList<>());
         return markerlessFixture(new CountingEndpoint(), locations);
     }
@@ -746,7 +772,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     private static ZLinkLocationRepository markerlessLocations(List<String> accesses) {
-        var delegate = new ZLinkInMemoryProviderLocationStore(STORE_CLOCK);
+        var delegate =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        STORE_CLOCK);
         var store =
                 (ZLinkLocationStore)
                         Proxy.newProxyInstance(
@@ -1081,7 +1109,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var unavailable = new java.util.concurrent.atomic.AtomicBoolean();
         var storeRead = new CompletableFuture<Void>();
         var releaseRead = new CompletableFuture<Void>();
-        var delegate = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var delegate = new ZLinkInMemoryLocationRepository(STORE_CLOCK);
         var deadline = new java.util.concurrent.TimeoutException("source prepare deadline");
         var locations =
                 (ZLinkLocationRepository)
@@ -1705,8 +1733,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-a";
         String authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
-        var locations =
-                new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        var locations = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         ZLinkLocationOwnerToken sourceOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -2573,6 +2600,152 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void stageForHandoffClassifiesPreReadyDisconnectAsUnavailable() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(
+                        systems.zlink.contracts.sockets.RequestResult.NOT_CONNECTED));
+        assertEquals(
+                ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+    }
+
+    @Test
+    void stageForHandoffClassifiesPreReadyDeadlineExpiryAsUnknown() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(systems.zlink.contracts.sockets.RequestResult.TIMED_OUT));
+        assertEquals(ZLinkRelocationTransitionClient.Preparation.UNKNOWN, staged.join());
+    }
+
+    @Test
+    void stageForHandoffRecordsChunkDisconnectWhenChunkFailsBeforePrepareTimeout() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.chunk.completeExceptionally(
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        systems.zlink.contracts.sockets.SubmitResult.NOT_CONNECTED));
+        assertEquals(
+                ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(systems.zlink.contracts.sockets.RequestResult.TIMED_OUT));
+    }
+
+    @Test
+    void stageForHandoffClassifiesMappedNotFoundRequestAndChunkAsUnavailable() {
+        // Real requestFailure projection wraps RequestResult.NOT_FOUND in
+        // ZLinkFrameworkException(NOT_FOUND).
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedRequestNotFound =
+                    systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest.requestFailure(
+                            new ZlinkRequestException(
+                                    systems.zlink.contracts.sockets.RequestResult.NOT_FOUND));
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.NOT_FOUND,
+                    assertInstanceOf(
+                                    systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                    mappedRequestNotFound)
+                            .kind());
+            control.reply.completeExceptionally(mappedRequestNotFound);
+            assertEquals(
+                    ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        }
+
+        // Real one-way submit projection wraps SubmitResult.NOT_FOUND in
+        // ZLinkFrameworkException(NOT_FOUND).
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedChunkNotFound =
+                    systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.adaptOneWay(
+                                    CompletableFuture.failedFuture(
+                                            new systems.zlink.contracts.errors.ZlinkSubmitException(
+                                                    systems.zlink.contracts.sockets.SubmitResult
+                                                            .NOT_FOUND)))
+                            .toCompletableFuture()
+                            .handle((ignored, err) -> err)
+                            .join();
+            control.chunk.completeExceptionally(mappedChunkNotFound);
+            assertEquals(
+                    ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        }
+
+        // Inner typed binding result takes precedence over an outer UNAVAILABLE framework wrapper.
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedBackpressured =
+                    new systems.zlink.framework.errors.ZLinkFrameworkException(
+                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "backpressured",
+                            new systems.zlink.contracts.errors.ZlinkSubmitException(
+                                    systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED));
+            control.chunk.completeExceptionally(mappedBackpressured);
+            assertEquals(ZLinkRelocationTransitionClient.Preparation.UNKNOWN, staged.join());
+        }
+    }
+
+    @Test
     void targetRejectsChangedCoordinatorOwner() throws Exception {
         assertTargetCoordinatorFence("owner");
     }
@@ -2772,7 +2945,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @ParameterizedTest
     @ValueSource(strings = {"same", "failure", "missing", "changed"})
     void targetAuthorityFollowsRelocationFlowSectionNine(String observation) throws Exception {
-        var base = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var base = new ZLinkInMemoryLocationRepository(STORE_CLOCK);
         var next = fixture();
         capture(next);
         var current = new AtomicReference<ZLinkLocationRepository>(base);
@@ -3272,7 +3445,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 routeDeadlines,
                 targetAdmissionSealed,
                 decorateSource,
-                new ZLinkInMemoryLocationStore(STORE_CLOCK));
+                new ZLinkInMemoryLocationRepository(STORE_CLOCK));
     }
 
     private Fixture fixture(

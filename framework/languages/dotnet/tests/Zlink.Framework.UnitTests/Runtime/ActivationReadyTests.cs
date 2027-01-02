@@ -68,7 +68,7 @@ public sealed class ActivationReadyTests
         services.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var server = options
                 .AddRouteMesh("cancel-ready")
                 .Listen("tcp://127.0.0.1:0")
@@ -862,7 +862,7 @@ public sealed class ActivationReadyTests
 
     private sealed class ReadyStore(ReadyProbe probe) : IZLinkLocationStore
     {
-        private readonly IZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private readonly IZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         internal TaskCompletionSource Held { get; } = Signal();
         internal TaskCompletionSource Release { get; } = Signal();
 

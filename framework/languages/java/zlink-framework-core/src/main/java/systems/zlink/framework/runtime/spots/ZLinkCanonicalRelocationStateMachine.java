@@ -5,6 +5,10 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -549,7 +553,9 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                 instanceof
                                                                 ZLinkRelocationHandOff
                                                                         .ExplicitFailure)) {
-                                                    return Preparation.UNKNOWN;
+                                                    return isConnectionUnavailableFailure(cause)
+                                                            ? Preparation.UNKNOWN_UNAVAILABLE
+                                                            : Preparation.UNKNOWN;
                                                 }
                                                 throw new CompletionException(cause);
                                             })
@@ -654,13 +660,24 @@ final class ZLinkCanonicalRelocationStateMachine
             Instant preserveAt,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline, receipt, false);
+    }
+
+    @Override
+    public CompletionStage<AuthoritySettlement> settleAuthority(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.Fence fence,
+            Instant preserveAt,
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+            boolean preserveImmediately) {
         Objects.requireNonNull(preserveAt, "preserveAt");
         Fence key = Fence.from(fence);
         SourceAttempt attempt = requireSource(key, targetNodeRid);
         if (openSourceQuiescenceWindows.incrementAndGet() == 1) {
             sourceQuiescenceChanged.run();
         }
-        SettleRun run = new SettleRun(preserveAt, onStopDeadline, receipt);
+        SettleRun run = new SettleRun(preserveAt, onStopDeadline, receipt, preserveImmediately);
         boolean admitted = inStateLane(() -> !sourceSettlementClosed && settleRuns.add(run));
         if (!admitted) {
             releaseSourceQuiescenceWindow();
@@ -783,13 +800,16 @@ final class ZLinkCanonicalRelocationStateMachine
                 () -> stopDeadlineReached() || result.isCompletedExceptionally();
         final Instant restoreDeadline;
         final ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt;
+        final boolean preserveImmediately;
 
         SettleRun(
                 Instant restoreDeadline,
                 Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
-                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+                boolean preserveImmediately) {
             this.restoreDeadline = restoreDeadline;
             this.receipt = receipt;
+            this.preserveImmediately = preserveImmediately;
             terminal =
                     onStopDeadline == null
                             ? result
@@ -813,9 +833,11 @@ final class ZLinkCanonicalRelocationStateMachine
         if (result.isDone() || settlementStopped(run)) return;
         var prepare = attempt.prepare();
         String key = primary(attempt.request().participants()).authorityKey();
-        // Host relocation §14 starts Preserve when shutdown seals admission.
+        // Host relocation §14 starts Preserve when shutdown seals admission;
+        // relocation flow §9 starts Preserve immediately before cutover when PREPARE has no reply.
         boolean fence =
-                shutdownAdmissionSealed.getAsBoolean()
+                run.preserveImmediately
+                        || shutdownAdmissionSealed.getAsBoolean()
                         || !sourceClock.instant().isBefore(run.restoreDeadline);
         CompletionStage<Optional<AuthoritySettlement>> step =
                 locations
@@ -3462,6 +3484,28 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                                             chunk.length))));
         }
         return chain;
+    }
+
+    private static boolean isConnectionUnavailableFailure(Throwable failure) {
+        Set<Throwable> seen =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        ZLinkFrameworkErrorKind frameworkFallback = null;
+        Throwable current = failure;
+        while (current != null && seen.add(current)) {
+            if (current instanceof ZlinkRequestException request) {
+                RequestResult result = request.getResult();
+                return result == RequestResult.NOT_CONNECTED || result == RequestResult.NOT_FOUND;
+            }
+            if (current instanceof ZlinkSubmitException submit) {
+                SubmitResult result = submit.getResult();
+                return result == SubmitResult.NOT_CONNECTED || result == SubmitResult.NOT_FOUND;
+            }
+            if (current instanceof ZLinkFrameworkException framework && frameworkFallback == null) {
+                frameworkFallback = framework.kind();
+            }
+            current = current.getCause();
+        }
+        return frameworkFallback == ZLinkFrameworkErrorKind.UNAVAILABLE;
     }
 
     static Throwable unwrap(Throwable failure) {

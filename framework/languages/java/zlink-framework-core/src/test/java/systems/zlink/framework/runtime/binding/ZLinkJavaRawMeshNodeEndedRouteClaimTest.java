@@ -241,7 +241,8 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             throws Exception {
         try (var fixture = new EndedRouteFixture()) {
             long ended = fixture.queueAndEndRoute();
-            var store = new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore();
+            var store =
+                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository();
             store.claimOwnerLease("peer-owner", Duration.ofSeconds(60))
                     .toCompletableFuture()
                     .join();

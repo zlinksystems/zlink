@@ -68,7 +68,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1006,19 +1005,17 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
         SealRecordKey key =
                 new SealRecordKey(command.relocation(), command.actor().actor().actorId());
-        CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> decided =
-                stateLane
-                        .<CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>>
-                                runAsync(() -> decideSessionRelocationSeal(key, command))
-                        .thenCompose(Function.identity());
-        return decided.thenApply(
-                reply -> {
-                    if (reply != null && reply.sealed()) {
+        Runnable onSealInstalled =
+                () -> {
+                    if (!receivingNode.routingId().equals(command.targetNodeRid())) {
                         receivingNode.requestPeerReconcile(
                                 command.targetNodeRid(), command.targetNodeGeneration());
                     }
-                    return reply;
-                });
+                };
+        return stateLane
+                .<CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>>runAsync(
+                        () -> decideSessionRelocationSeal(key, command, onSealInstalled))
+                .thenCompose(Function.identity());
     }
 
     private ZLinkInternalMeshNode localSessionOwnerNode(String meshName, RoutingId nodeRid) {
@@ -1076,36 +1073,27 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
             decideSessionRelocationSeal(
-                    SealRecordKey key, ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
+                    SealRecordKey key,
+                    ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+                    Runnable onSealInstalled) {
         expireAbsentSealRecords();
         AbsentSealRecord absent = absentSealRecords.get(key);
         if (absent != null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        long received = nanoTime.getAsLong();
-        return bindingIndex
-                .deferSeal(
-                        command,
-                        () ->
-                                nanoTime.getAsLong() - received
-                                                >= sessionRelocationSealTimeout.toNanos()
-                                        ? CompletableFuture.completedFuture(null)
-                                        : sealPublishedBinding(key, command))
-                .thenApply(
-                        reply ->
-                                nanoTime.getAsLong() - received
-                                                >= sessionRelocationSealTimeout.toNanos()
-                                        ? null
-                                        : reply);
+        return bindingIndex.deferSeal(
+                command, () -> sealPublishedBinding(key, command, onSealInstalled));
     }
 
     private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> sealPublishedBinding(
-            SealRecordKey key, ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
+            SealRecordKey key,
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+            Runnable onSealInstalled) {
         ZLinkSessionActorsRuntime current = bindingIndex.currentOwner(key.actorId());
         if (current == null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        return current.applyRelocationSealCommand(command)
+        return current.applyRelocationSealCommand(command, onSealInstalled)
                 .thenCompose(
                         reply ->
                                 reply == null || reply.sealed()
@@ -2705,13 +2693,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         int observedCode = nativeCode;
         Optional<ZLinkDisconnectReason> disconnectReason = Optional.empty();
         if (event == MonitorEventType.DISCONNECTED) {
-            int reasonValue = nativeCode;
-            disconnectReason =
-                    Optional.of(
-                            Arrays.stream(ZLinkDisconnectReason.values())
-                                    .filter(reason -> reason.value() == reasonValue)
-                                    .findFirst()
-                                    .orElseThrow());
+            disconnectReason = Optional.of(normalizeDisconnectReason(nativeCode));
             // DISCONNECTED carries a reason, not an errno. Preserve the existing close metric.
             nativeCode = 0;
         }
@@ -2730,6 +2712,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 new ZLinkStreamError(
                         ZLinkStreamSessionError.TRANSPORT_ERROR, message, disconnectReason);
         disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
+    }
+
+    static ZLinkDisconnectReason normalizeDisconnectReason(int reasonValue) {
+        for (ZLinkDisconnectReason reason : ZLinkDisconnectReason.values()) {
+            if (reason.value() == reasonValue) {
+                return reason;
+            }
+        }
+        return ZLinkDisconnectReason.UNKNOWN;
     }
 
     private SessionAdmissionLedger ledger(StreamNodeRegistration node) {

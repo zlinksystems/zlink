@@ -25,7 +25,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
             Hex(input, "authorityPayloadHex"),
             Hex(input, "membershipMutationHex")
         );
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var fence = new ZLinkAggregateFence(Guid.Parse("01234567-89ab-cdef-0123-456789abcdef"), 1);
         var digest = await ZLinkAggregateInventory.SealAsync(
             store,
@@ -133,7 +133,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
         var vector = fixture.RootElement.GetProperty("directJoin");
         var id = vector.GetProperty("relocationId").GetGuid();
         var fence = ZLinkAggregateInventory.RelocationFence(id);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var participants = Participants(vector);
 
         for (var attempt = 0; attempt < 2; attempt++)
@@ -186,7 +186,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
     {
         using var fixture = LoadFixture();
         var vector = Find(fixture.RootElement, "cases", name);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var fence = Fence(vector);
         var participants = Participants(vector);
         var digest = await ZLinkAggregateInventory.SealAsync(
@@ -274,7 +274,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
         var digest = rejected.TryGetProperty("rootDigestSha256", out var hash)
             ? hash.GetString()!
             : Digest(vector);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         foreach (var (key, bytes) in records)
             await store.WriteAsync(
                 new ZLinkStoreWriteRequest(
@@ -298,7 +298,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
     {
         using var fixture = LoadFixture();
         var vector = Find(fixture.RootElement, "cases", "small-3");
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var fence = Fence(vector);
         var mutation = new byte[length];
         var participants = new[] { Participants(vector)[0] with { MembershipMutation = mutation } };
@@ -634,7 +634,7 @@ public sealed class AggregateInventoryWriteTests
 
     private sealed class RecordingStore : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
 
         internal List<ZLinkStoreWriteRequest> Writes { get; } = [];
         internal List<ZLinkStoreScanRequest> Scans { get; } = [];

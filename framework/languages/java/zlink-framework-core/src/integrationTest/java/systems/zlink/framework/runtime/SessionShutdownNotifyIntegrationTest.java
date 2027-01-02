@@ -31,7 +31,9 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationResult;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -43,6 +45,8 @@ import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
 import systems.zlink.stream.connector.ZLinkStreamDispatchMode;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -54,6 +58,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -255,7 +260,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s1");
                 var rebindHost = startSessionHost(locations, id + "-s2")) {
@@ -360,7 +365,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", expire)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -432,7 +437,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -480,7 +485,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -529,9 +534,10 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
+        var lingerSpy = new CloseLingerSpy();
         try (var actorHost = startActorHost(locations, id);
-                var sessionHost = startSessionHost(locations, id + "-s")) {
+                var sessionHost = startSessionHost(locations, id + "-s", false, lingerSpy)) {
             ActorRef actorRef = createActor(actorHost, id);
             awaitPeersReady(sessionHost, actorHost, 1);
             var connector = createConnector(sessionHost);
@@ -541,14 +547,11 @@ final class SessionShutdownNotifyIntegrationTest {
                 await(session.actors().bindOrGet(actorRef));
                 await(actorObs.sessionBound);
 
-                long started = System.nanoTime();
                 sessionHost.close();
-                long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-                assertTrue(
-                        elapsedMillis < 900,
-                        "direct close should not wait for close linger, took "
-                                + elapsedMillis
-                                + " ms");
+                assertEquals(
+                        Duration.ZERO,
+                        lingerSpy.observedAtClose.get(),
+                        "direct close must pass zero close linger to the mesh node");
             } finally {
                 actorObs.disconnectRelease.complete(null);
                 await(connector.close().submit());
@@ -564,7 +567,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var actorHost = startActorHost(locations, id);
         try (var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -602,7 +605,7 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startActorHost(
-            ZLinkInMemoryLocationStore locations, String suffix) {
+            ZLinkInMemoryLocationRepository locations, String suffix) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -622,12 +625,58 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startSessionHost(
-            ZLinkInMemoryLocationStore locations, String suffix) {
+            ZLinkInMemoryLocationRepository locations, String suffix) {
         return startSessionHost(locations, suffix, false);
     }
 
+    private static final class CloseLingerSpy {
+        final AtomicReference<Duration> observedAtClose = new AtomicReference<>();
+
+        ZLinkBackendAdapterProvider wrap(ZLinkBackendAdapterProvider delegate) {
+            return ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                    delegate,
+                    node -> {
+                        var supplierRef = new AtomicReference<Supplier<Duration>>();
+                        return (ZLinkInternalMeshNode)
+                                Proxy.newProxyInstance(
+                                        ZLinkInternalMeshNode.class.getClassLoader(),
+                                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                                        (proxy, method, args) -> {
+                                            try {
+                                                if ("setCloseLingerSupplier"
+                                                        .equals(method.getName())) {
+                                                    @SuppressWarnings("unchecked")
+                                                    Supplier<Duration> supplier =
+                                                            (Supplier<Duration>) args[0];
+                                                    supplierRef.set(supplier);
+                                                    return method.invoke(node, args);
+                                                }
+                                                if ("close".equals(method.getName())) {
+                                                    Supplier<Duration> supplier = supplierRef.get();
+                                                    if (supplier != null) {
+                                                        observedAtClose.set(supplier.get());
+                                                    }
+                                                    return method.invoke(node, args);
+                                                }
+                                                return method.invoke(node, args);
+                                            } catch (InvocationTargetException e) {
+                                                throw e.getTargetException();
+                                            }
+                                        });
+                    });
+        }
+    }
+
     private static ZLinkFrameworkRuntime startSessionHost(
-            ZLinkInMemoryLocationStore locations, String suffix, boolean shortDeadline) {
+            ZLinkInMemoryLocationRepository locations, String suffix, boolean shortDeadline) {
+        return startSessionHost(locations, suffix, shortDeadline, null);
+    }
+
+    private static ZLinkFrameworkRuntime startSessionHost(
+            ZLinkInMemoryLocationRepository locations,
+            String suffix,
+            boolean shortDeadline,
+            CloseLingerSpy lingerSpy) {
         var options = new DefaultZLinkFrameworkOptions();
         if (shortDeadline) {
             options.setDefaultRequestTimeout(Duration.ofSeconds(2));
@@ -642,8 +691,11 @@ final class SessionShutdownNotifyIntegrationTest {
         stream.bind("tcp://127.0.0.1:0");
         stream.enableActorDispatch();
         stream.registerSession(HostShutdownSession.class);
-        return RuntimeTestSupport.startFixedRidFramework(
-                options, new ZLinkJavaBackendAdapterFactory());
+        ZLinkBackendAdapterProvider backend = new ZLinkJavaBackendAdapterFactory();
+        if (lingerSpy != null) {
+            backend = lingerSpy.wrap(backend);
+        }
+        return RuntimeTestSupport.startFixedRidFramework(options, backend);
     }
 
     private static ActorRef createActor(ZLinkFrameworkRuntime actorHost, String id)

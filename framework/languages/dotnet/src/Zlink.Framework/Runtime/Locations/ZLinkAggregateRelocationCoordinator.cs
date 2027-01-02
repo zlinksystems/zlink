@@ -31,7 +31,8 @@ internal sealed record ZLinkAggregateRelocationRequest(
 
 internal sealed record ZLinkAggregateRelocationPublished(
     ZLinkAggregateFence Fence,
-    ZLinkRelocationEnvelope Envelope
+    ZLinkRelocationEnvelope Envelope,
+    bool PreserveImmediately = false
 );
 
 internal sealed class ZLinkAuthorityGenerationExhaustedException(string operation)

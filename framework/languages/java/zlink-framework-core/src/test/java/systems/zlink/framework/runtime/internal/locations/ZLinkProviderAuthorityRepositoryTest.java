@@ -44,6 +44,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
@@ -54,7 +55,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
@@ -196,7 +196,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void discardedUserSpotSkipsAnUndecodableActorScanKey() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -268,7 +270,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void discardedUserSpotRequiresCompleteActorMembershipEvidence(boolean corruptActor) {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -556,9 +560,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
     }
 
-    private static ZLinkInMemoryProviderLocationStore seedReadyAuthorities(
-            int count, String idPrefix) throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+    private static ZLinkInMemoryLocationStore seedReadyAuthorities(int count, String idPrefix)
+            throws Exception {
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -1414,7 +1420,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void metricsReadOnlyConfirmedCapacityAndNeverQueryTheStoreDuringCollection() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -1528,16 +1536,18 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var monotonicNanos = new AtomicLong();
         var provider =
                 new TemporaryCommitConflictStore(
-                        new ZLinkInMemoryProviderLocationStore(
-                                new ZLinkMonotonicClock(
-                                        java.time.Instant.parse("2026-11-06T00:00:00Z"),
-                                        monotonicNanos::get)));
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(
+                                        new ZLinkMonotonicClock(
+                                                java.time.Instant.parse("2026-11-06T00:00:00Z"),
+                                                monotonicNanos::get)));
         var releaseWait = Duration.ofNanos(3);
         boolean testsReleaseWait =
                 scenario.equals("releaseWait") || scenario.equals("releaseWaitRestart");
         ZLinkLocationRepository repository =
                 inMemory
-                        ? new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore()
+                        ? new systems.zlink.framework.runtime.locations
+                                .ZLinkInMemoryLocationRepository()
                         : testsReleaseWait
                                 ? new ZLinkProviderLocationRepository(
                                         provider, monotonicNanos::get, releaseWait)
@@ -2001,7 +2011,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         return now.get();
                     }
                 };
-        var provider = new ZLinkInMemoryProviderLocationStore(clock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.createEmpty(
+                        clock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2114,7 +2126,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void startupReleasesPreviousLifecycleWithoutRelocationStore() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2269,7 +2283,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         return now.get();
                     }
                 };
-        var provider = new ZLinkInMemoryProviderLocationStore(clock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.createEmpty(
+                        clock);
         var endedHost = new ZLinkProviderLocationRepository(provider);
         var endedOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2443,7 +2459,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void lateCommitWinsAgainstReservationReleaseBatch() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2511,7 +2529,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void missingDescriptorReclaimsReservedAuthorityWithLiveOwner() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -2743,7 +2763,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     private static ReincarnationFixture reincarnationFixture(String id) throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -2901,7 +2923,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @RepeatedTest(100)
     void successfulDeleteRetainsOwnerWaitObservationForOpaqueAuthorityKey() throws Exception {
         var monotonicNanos = new AtomicLong();
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -2967,7 +2991,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @RepeatedTest(100)
     void lateDeleteResponseDoesNotClearNewOwnerWaitObservation() throws Exception {
         var monotonicNanos = new AtomicLong();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         String key = ZLinkAuthorityKeyCodec.spot("delete-wait-race");
         var store =
                 new DeferredAuthorityDeleteStore(
@@ -3043,13 +3069,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     private static final class DeferredAuthorityDeleteStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner;
+        private final ZLinkInMemoryLocationStore inner;
         private final String delayedAuthorityKey;
         private final CompletableFuture<Void> deleteApplied = new CompletableFuture<>();
         private final CompletableFuture<Void> releaseDeleteResponse = new CompletableFuture<>();
 
-        DeferredAuthorityDeleteStore(
-                ZLinkInMemoryProviderLocationStore inner, String delayedAuthorityKey) {
+        DeferredAuthorityDeleteStore(ZLinkInMemoryLocationStore inner, String delayedAuthorityKey) {
             this.inner = inner;
             this.delayedAuthorityKey = delayedAuthorityKey;
         }
@@ -3090,7 +3115,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     private record ReincarnationFixture(
-            ZLinkInMemoryProviderLocationStore provider,
+            ZLinkInMemoryLocationStore provider,
             ZLinkProviderAuthorityRepository repository,
             ZLinkMeshNodeDescriptor descriptor,
             String key,
@@ -3102,7 +3127,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
             boolean existingTargetRow, boolean commitConflict) throws Exception {
         var provider =
                 new FailingParticipantStore(
-                        new ZLinkInMemoryProviderLocationStore(), null, commitConflict);
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(),
+                        null,
+                        commitConflict);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -3283,7 +3311,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void authorityParticipantMarkersRoundTripNodeWireBytesThroughPublicRepository()
             throws Exception {
         for (var transition : ZLinkAuthorityGenerationTransition.values()) {
-            var provider = new ZLinkInMemoryProviderLocationStore();
+            var provider =
+                    systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                            .createEmpty();
             var repository = new ZLinkProviderLocationRepository(provider);
             var owner =
                     assertInstanceOf(
@@ -3491,7 +3521,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void reservationIdentityIsStableAcrossProviderConflict() throws Exception {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var key = authorityKey(ZLinkAuthorityKeyCodec.spot("1304-stable-reservation"));
         var identities = new ArrayList<String>();
         ZLinkLocationStore provider =
@@ -3566,7 +3598,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void creationCompletionRejectsExpiredOwnerWithoutConsumingReservedCapacity() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -3615,7 +3649,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void opaqueProviderCapacityIsReservedCommittedAndReleasedAtomically() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -3702,7 +3738,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void expiredOwnerLeaseWithMatchingGenerationReclaimsReservedAuthority() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var staleOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -3772,7 +3810,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void liveOwnerLeaseWithMatchingGenerationProtectsReservedAuthority() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var liveOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -3835,7 +3875,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void endedSpotIsReleasedWhereItsTypeIsNotRegistered() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -3920,7 +3962,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void endedAuthorityWithoutCapacityIsDataLost() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -4024,7 +4068,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void endedAuthorityWithEmptyCapacityIsDataLost() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
@@ -4086,7 +4132,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void underflowingCapacityRowNeverReclaimsAuthorityFromALiveOwner() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
@@ -4135,7 +4183,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void capacityCountersUseCanonicalHexKeyAndDecimalValue() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
                                 new ZLinkProviderOwnerLeaseRepository(provider)
@@ -4191,7 +4241,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void exhaustedObjectCounterReturnsTypedResultWithoutChangingIt() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
@@ -4252,7 +4304,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void reserveRejectsNonCanonicalObjectAndOwnerCounterRecords() throws Exception {
         for (String counterName : List.of(OBJECT_COUNTER_KEY, AUTHORITY_OWNER_COUNTER_KEY)) {
             for (String invalid : List.of("01", "+1", "0", "", " 1")) {
-                var provider = new ZLinkInMemoryProviderLocationStore();
+                var provider =
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty();
                 var owner =
                         ((ZLinkOwnerLeaseClaimed)
                                         new ZLinkProviderOwnerLeaseRepository(provider)
@@ -4311,7 +4365,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void replyScanKeepsHealthyRowsWhenOneRowIsUnreadable() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderAuthorityRepository(provider);
         var id = new UUID(1, 2);
         var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
@@ -4374,7 +4430,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         new UUID(0, 42),
                         1,
                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                        new ZLinkInMemoryProviderLocationStore(clock));
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(clock));
         var prepared = prepareReplyFixture(fixture);
         var rows = replyRows(fixture, requests);
         assertEquals(
@@ -4471,7 +4528,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         new UUID(0, 42),
                         1,
                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                        new ZLinkInMemoryProviderLocationStore(clock));
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(clock));
         var prepared = prepareReplyFixture(fixture);
         var rows = replyRows(fixture, 2);
         assertEquals(
@@ -4571,7 +4629,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         new UUID(0, 42),
                         1,
                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                        new ZLinkInMemoryProviderLocationStore(clock));
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(clock));
         var prepared = prepareReplyFixture(fixture);
         var rows = replyRows(fixture, 2);
         assertEquals(
@@ -4843,7 +4902,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void ownerCleanupRetainsReservationAfterOwnerLeaseReplacement() {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(store);
         var owner =
                 assertInstanceOf(
@@ -4889,7 +4950,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @Test
     void ownerCleanupContinuesAfterTheFirstProviderScanPage() {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(store);
         var owner =
                 assertInstanceOf(
@@ -4964,7 +5027,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void rollbackDoesNotRemoveAnExistingParticipantMarker() {
         String authorityAContractKey = ZLinkAuthorityKeyCodec.actor("authority-a");
         String authorityBContractKey = ZLinkAuthorityKeyCodec.actor("authority-b");
-        var delegate = new ZLinkInMemoryProviderLocationStore();
+        var delegate =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var store = new FailingParticipantStore(delegate, authorityBContractKey);
         var ownerLeases = new ZLinkProviderOwnerLeaseRepository(store);
         var owner =
@@ -5046,7 +5111,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
     @Test
     void aggregatePrepareAdoptsPeerMarkerAfterAuthorityCounterCasConflict() {
         String authorityContractKey = ZLinkAuthorityKeyCodec.actor("authority-counter-race");
-        var delegate = new ZLinkInMemoryProviderLocationStore();
+        var delegate =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var store = new CounterContentionStore(delegate);
         var owner =
                 (ZLinkOwnerLeaseClaimed)
@@ -5241,7 +5308,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     @RepeatedTest(20)
     void malformedParticipantFailsAggregateCommitWithoutStoreWrites() {
-        var store = new FailingParticipantStore(new ZLinkInMemoryProviderLocationStore(), null);
+        var store =
+                new FailingParticipantStore(
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty(),
+                        null);
         var fixture =
                 preparedFixture(
                         1,
@@ -5827,7 +5898,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     private static void assertAggregateCommitRetriesAConditionalWriteConflict(boolean wrapped)
             throws IOException {
-        var delegate = new ZLinkInMemoryProviderLocationStore();
+        var delegate =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var store = new FailingParticipantStore(delegate, null, true);
         var owner =
                 (ZLinkOwnerLeaseClaimed)
@@ -6008,7 +6081,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     private static void assertCommittedAggregateReadProjectsSealedSourcePayload(
             ZLinkPlacementObjectKind kind, boolean injectFailure, boolean host) {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty();
         var repository = new ZLinkProviderLocationRepository(store);
         var sourceOwner =
                 assertInstanceOf(
@@ -6403,7 +6478,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     private static void assertAggregateCommitSurvivesTemporaryConflicts(
             int conflictCount, Duration providerLatency) {
-        var store = new TemporaryCommitConflictStore(new ZLinkInMemoryProviderLocationStore());
+        var store =
+                new TemporaryCommitConflictStore(
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .createEmpty());
         var repository = new ZLinkProviderLocationRepository(store);
         var owner =
                 assertInstanceOf(
@@ -6813,7 +6891,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 id,
                 generation,
                 transition,
-                new ZLinkInMemoryProviderLocationStore(),
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty(),
                 encodedAuthorityRecord());
     }
 
@@ -6833,7 +6912,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
             ZLinkAuthorityGenerationTransition transition,
             byte[] seed) {
         return preparedFixture(
-                count, id, generation, transition, new ZLinkInMemoryProviderLocationStore(), seed);
+                count,
+                id,
+                generation,
+                transition,
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                        .createEmpty(),
+                seed);
     }
 
     private static AggregateFixture preparedFixture(

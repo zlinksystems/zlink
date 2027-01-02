@@ -45,7 +45,7 @@ function makeFakeRecord(parts, routingId, replyToken) {
 }
 
 test('server receive loop decodes each application record once and reuses permit storage across batches', async (t) => {
-  const decodeSpy = t.mock.method(recordEnvelope, 'decodeRecord');
+  const decodeSpy = t.mock.method(recordEnvelope, 'validateRecordHeadEnd');
   const BATCH = 64;
   const TOTAL = BATCH * 2;
   // The second batch arrives after the first one's handlers finished, so the permits that the

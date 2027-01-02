@@ -629,7 +629,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         reservation.Dispose();
 
         // Transition all 4 reserved permits to queued before any enqueue or signal.
-        jobQueue.MarkQueuedBatch(leases);
+        jobQueue.MarkQueuedBatch(leases, static lease => lease);
 
         Assert.True(queue.TryEnqueue((0, leases[0]), CancellationToken.None, deferSignal: true));
         Assert.True(queue.TryEnqueue((1, leases[1]), CancellationToken.None, deferSignal: true));

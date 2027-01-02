@@ -719,7 +719,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         const string locationOwnerId = "multi-mesh-drain-owner";
         var locationTime = new ManualTimeProvider();
-        var locationProvider = new ZLinkInMemoryProviderLocationStore(locationTime);
+        var locationProvider = new ZLinkInMemoryLocationStore(locationTime);
         var locationOptions = new ZLinkLocationOptions
         {
             PollingInterval = TimeSpan.Zero,
@@ -1296,22 +1296,39 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData("destroy")]
-    [InlineData("expire")]
-    [InlineData("restore")]
+    [InlineData("destroy", false)]
+    [InlineData("destroy", true)]
+    [InlineData("expire", false)]
+    [InlineData("expire", true)]
+    [InlineData("restore", false)]
+    [InlineData("restore", true)]
     public async Task Source_removal_without_target_commit_does_not_count_as_migration(
-        string reason
+        string reason,
+        bool yieldBeforeTargetResolution
     )
     {
         var node = new CapturingSpotNode();
         using var cancellation = new CancellationTokenSource();
         ZLinkMeshNodeDescriptor? targetDescriptor = null;
+        var callerThreadId = 0;
+        var inStartCall = false;
+        var targetsResolved = false;
+        var resolvedSynchronously = false;
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             actorRelocationEnabled: true,
             meshResolverWrapper: inner => new SingleTargetMeshResolver(
                 inner,
-                () => targetDescriptor
+                () => targetDescriptor,
+                onTargetResolved: () =>
+                {
+                    Volatile.Write(ref targetsResolved, true);
+                    if (
+                        Volatile.Read(ref inStartCall)
+                        && Environment.CurrentManagedThreadId == Volatile.Read(ref callerThreadId)
+                    )
+                        Volatile.Write(ref resolvedSynchronously, true);
+                }
             )
         );
         try
@@ -1325,7 +1342,11 @@ public sealed partial class EntrySpotActorDispatchTests
 
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             state.Handoff.BeginCapture();
-            // Pause the drain continuation before it inspects the source actor.
+            // Pause the drain continuation only after it has reached source-completion wait.
+            var waitingForSourceCompletion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var pauseOnResume = false;
             var resumed = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
@@ -1334,15 +1355,65 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var waiter = new AsyncLocal<bool>(change =>
             {
-                if (change.ThreadContextChanged && change.CurrentValue && resumed.TrySetResult())
+                if (!change.ThreadContextChanged)
+                    return;
+                if (
+                    !change.CurrentValue
+                    && change.PreviousValue
+                    && Volatile.Read(ref targetsResolved)
+                )
+                {
+                    waitingForSourceCompletion.TrySetResult();
+                    return;
+                }
+                if (
+                    Volatile.Read(ref pauseOnResume)
+                    && change.CurrentValue
+                    && resumed.TrySetResult()
+                )
                     removed.Task.Wait(TimeSpan.FromSeconds(5));
             });
+            Task? holdStateGate = null;
+            TaskCompletionSource? releaseStateGate = null;
+            if (yieldBeforeTargetResolution)
+            {
+                var gateHeld = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                releaseStateGate = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                holdStateGate = Task.Run(async () =>
+                {
+                    await state.ExecuteLockedAsync(
+                        () =>
+                        {
+                            gateHeld.SetResult();
+                            releaseStateGate.Task.Wait(TimeSpan.FromSeconds(5));
+                        },
+                        CancellationToken.None
+                    );
+                });
+                await gateHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            Volatile.Write(ref callerThreadId, Environment.CurrentManagedThreadId);
+            Volatile.Write(ref inStartCall, true);
             waiter.Value = true;
             var drain = runtime
                 .DrainActorsAsync(DateTimeOffset.UtcNow.AddSeconds(5), cancellation.Token)
                 .AsTask();
+            Volatile.Write(ref inStartCall, false);
             waiter.Value = false;
+            if (Volatile.Read(ref resolvedSynchronously))
+                waitingForSourceCompletion.TrySetResult();
             Assert.False(drain.IsCompleted);
+            if (releaseStateGate is not null)
+            {
+                releaseStateGate.SetResult();
+                await holdStateGate!.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            await waitingForSourceCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Volatile.Write(ref pauseOnResume, true);
 
             if (reason == "destroy")
             {
@@ -1744,7 +1815,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class SingleTargetMeshResolver(
         IZLinkMeshNodeLocationResolver inner,
-        Func<ZLinkMeshNodeDescriptor?> target
+        Func<ZLinkMeshNodeDescriptor?> target,
+        Action? onTargetResolved = null
     ) : IZLinkMeshNodeLocationResolver
     {
         public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
@@ -1753,7 +1825,10 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             if (target() is { } descriptor)
+            {
+                onTargetResolved?.Invoke();
                 return [descriptor];
+            }
             return await inner
                 .ListLiveMeshNodesAsync(meshName, cancellationToken)
                 .ConfigureAwait(false);

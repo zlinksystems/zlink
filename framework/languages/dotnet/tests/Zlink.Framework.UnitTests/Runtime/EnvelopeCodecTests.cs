@@ -489,4 +489,557 @@ public sealed class EnvelopeCodecTests
             "Reused protobuf header without prefix differed from a freshly constructed header."
         );
     }
+
+    private static byte[] EncodeRawField(Action<CodedOutputStream> write)
+    {
+        using var stream = new MemoryStream();
+        using (var output = new CodedOutputStream(stream, leaveOpen: true))
+            write(output);
+        return stream.ToArray();
+    }
+
+    private static byte[] Concat(params byte[][] parts)
+    {
+        var total = parts.Sum(static p => p.Length);
+        var result = new byte[total];
+        var offset = 0;
+        foreach (var part in parts)
+        {
+            Buffer.BlockCopy(part, 0, result, offset, part.Length);
+            offset += part.Length;
+        }
+        return result;
+    }
+
+    [Fact]
+    public void DecodeHeader_matches_protobuf_reference_for_wire_edge_cases()
+    {
+        // 1. Unknown fields (varint, 64-bit, length-delimited, 32-bit) are ignored like ParseFrom.
+        var baseProto = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Command,
+            ChannelName = "edge-ch",
+            MessageName = "EdgeMsg",
+            ContentType = "application/json",
+        };
+        var withUnknowns = Concat(
+            baseProto.ToByteArray(),
+            EncodeRawField(o =>
+            {
+                o.WriteTag(20, WireFormat.WireType.Varint);
+                o.WriteUInt64(123456789UL);
+                o.WriteTag(21, WireFormat.WireType.Fixed64);
+                o.WriteFixed64(0x1122334455667788UL);
+                o.WriteTag(22, WireFormat.WireType.LengthDelimited);
+                o.WriteBytes(ByteString.CopyFromUtf8("unknown-payload"));
+                o.WriteTag(23, WireFormat.WireType.Fixed32);
+                o.WriteFixed32(0x12345678U);
+            })
+        );
+        var decodedUnknown = ZLinkEnvelopeCodec.DecodeHeader(withUnknowns, validateFlow: true);
+        Assert.Equal(ZLinkMessageKind.Command, decodedUnknown.Kind);
+        Assert.Equal("edge-ch", decodedUnknown.ChannelName);
+        Assert.Equal("EdgeMsg", decodedUnknown.MessageName);
+        Assert.Equal("application/json", decodedUnknown.ContentType);
+
+        // 2. Reordered fields (4, 3, 2, 1) decode identically.
+        var reordered = EncodeRawField(o =>
+        {
+            o.WriteTag(4, WireFormat.WireType.LengthDelimited);
+            o.WriteString("application/json");
+            o.WriteTag(3, WireFormat.WireType.LengthDelimited);
+            o.WriteString("ReorderedMsg");
+            o.WriteTag(2, WireFormat.WireType.LengthDelimited);
+            o.WriteString("reordered-ch");
+            o.WriteTag(1, WireFormat.WireType.Varint);
+            o.WriteEnum((int)ZLinkMessageKind.Command);
+        });
+        var decodedReordered = ZLinkEnvelopeCodec.DecodeHeader(reordered, validateFlow: true);
+        Assert.Equal(ZLinkMessageKind.Command, decodedReordered.Kind);
+        Assert.Equal("reordered-ch", decodedReordered.ChannelName);
+        Assert.Equal("ReorderedMsg", decodedReordered.MessageName);
+        Assert.Equal("application/json", decodedReordered.ContentType);
+
+        // 3. Repeated optional field: last value wins.
+        var repeatedOpt = Concat(
+            baseProto.ToByteArray(),
+            EncodeRawField(o =>
+            {
+                o.WriteTag(5, WireFormat.WireType.LengthDelimited);
+                o.WriteString("first-corr");
+                o.WriteTag(5, WireFormat.WireType.LengthDelimited);
+                o.WriteString("second-corr");
+            })
+        );
+        var decodedRepeated = ZLinkEnvelopeCodec.DecodeHeader(repeatedOpt, validateFlow: true);
+        Assert.Equal("second-corr", decodedRepeated.CorrelationId);
+
+        // 4. Duplicate metadata keys rejected.
+        var dupMeta = Concat(
+            baseProto.ToByteArray(),
+            EncodeRawField(o =>
+            {
+                var entry1 = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry
+                {
+                    Key = "k",
+                    Value = "v1",
+                };
+                var entry2 = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry
+                {
+                    Key = "k",
+                    Value = "v2",
+                };
+                o.WriteTag(13, WireFormat.WireType.LengthDelimited);
+                o.WriteMessage(entry1);
+                o.WriteTag(13, WireFormat.WireType.LengthDelimited);
+                o.WriteMessage(entry2);
+            })
+        );
+        var dupError = Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(dupMeta, validateFlow: true)
+        );
+        Assert.Contains("duplicate", dupError.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 5. NUL character rejected.
+        var nulBytes = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Command,
+            ChannelName = "bad\0ch",
+            MessageName = "Msg",
+            ContentType = "application/json",
+        }.ToByteArray();
+        var nulError = Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(nulBytes, validateFlow: true)
+        );
+        Assert.Contains("NUL", nulError.Message, StringComparison.Ordinal);
+
+        // 6. Invalid UTF-8 rejected.
+        var invalidUtf8 = Concat(
+            baseProto.ToByteArray(),
+            [0x2A, 0x02, 0xFF, 0xFE] // tag 5 (correlation_id), len 2, invalid UTF-8
+        );
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(invalidUtf8, validateFlow: true)
+        );
+
+        // 7. Truncated inputs (varint & length-delimited) rejected.
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(new byte[] { 0x08, 0x80 }, validateFlow: true)
+        );
+        var truncatedString = Concat(baseProto.ToByteArray(), [0x2A, 0x0A, (byte)'a', (byte)'b']);
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(truncatedString, validateFlow: true)
+        );
+    }
+
+    [Fact]
+    public void DecodeHeader_prefix_match_with_repeated_fixed_field_in_tail_matches_protobuf()
+    {
+        var canonical = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "prefix-repeat-ch",
+            "PrefixRepeatMsg",
+            "application/json",
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        using var canonicalMsg = ZLinkEnvelopeCodec.EncodeHeader(canonical);
+        var prefixBytes = canonicalMsg.AsReadOnlySpan().ToArray();
+
+        // Warm the prefix cache.
+        var warmed = ZLinkEnvelopeCodec.DecodeHeader(prefixBytes, validateFlow: false);
+        Assert.Equal("prefix-repeat-ch", warmed.ChannelName);
+
+        // Tail overwrites channel_name with non-empty value.
+        var overrideChannel = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(2, WireFormat.WireType.LengthDelimited);
+                o.WriteString("override-ch");
+            })
+        );
+        Assert.Equal(
+            "override-ch",
+            ZLinkEnvelopeCodec.DecodeHeader(overrideChannel, validateFlow: false).ChannelName
+        );
+
+        // Tail overwrites channel_name / message_name / content_type with empty string.
+        var emptyChannel = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(2, WireFormat.WireType.LengthDelimited);
+                o.WriteString(string.Empty);
+            })
+        );
+        Assert.Equal(
+            string.Empty,
+            ZLinkEnvelopeCodec.DecodeHeader(emptyChannel, validateFlow: false).ChannelName
+        );
+
+        var emptyMessage = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(3, WireFormat.WireType.LengthDelimited);
+                o.WriteString(string.Empty);
+            })
+        );
+        Assert.Equal(
+            string.Empty,
+            ZLinkEnvelopeCodec.DecodeHeader(emptyMessage, validateFlow: false).MessageName
+        );
+
+        var emptyContentType = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(4, WireFormat.WireType.LengthDelimited);
+                o.WriteString(string.Empty);
+            })
+        );
+        Assert.Equal(
+            string.Empty,
+            ZLinkEnvelopeCodec.DecodeHeader(emptyContentType, validateFlow: false).ContentType
+        );
+
+        // Tail overwrites kind with Unspecified (0) -> must be rejected just like ParseFrom.
+        var invalidKindTail = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(1, WireFormat.WireType.Varint);
+                o.WriteEnum(0);
+            })
+        );
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(invalidKindTail, validateFlow: false)
+        );
+
+        // Tail overwrites channel_name with NUL -> must be rejected just like ParseFrom.
+        var nulChannelTail = Concat(
+            prefixBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(2, WireFormat.WireType.LengthDelimited);
+                o.WriteString("bad\0tail");
+            })
+        );
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(nulChannelTail, validateFlow: false)
+        );
+    }
+
+    [Fact]
+    public void DecodeHeader_reused_scratch_header_clears_optional_metadata_and_unknown_fields()
+    {
+        var full = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Error,
+            ChannelName = "scratch-ch",
+            MessageName = "ScratchErr",
+            ContentType = "application/json",
+            CorrelationId = "corr-1",
+            Deadline = "2030-01-02T03:04:05.0000000+00:00",
+            ErrorCode = "E_FAIL",
+            ErrorMessage = "boom",
+            FlowId = "0192f3a0-7b1c-7def-8123-456789abcdef",
+            FlowOrigin = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.FlowOrigin.Inbound,
+            Source = "src-1",
+            Topic = "topic-1",
+        };
+        full.Metadata.Add(
+            new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry
+            {
+                Key = "a",
+                Value = "1",
+            }
+        );
+        var fullWithUnknown = Concat(
+            full.ToByteArray(),
+            EncodeRawField(o =>
+            {
+                o.WriteTag(99, WireFormat.WireType.Varint);
+                o.WriteUInt64(42);
+            })
+        );
+        var decodedFull = ZLinkEnvelopeCodec.DecodeHeader(fullWithUnknown, validateFlow: true);
+        Assert.Equal("corr-1", decodedFull.CorrelationId);
+        Assert.Single(decodedFull.Metadata!);
+
+        // Next decode on the same thread (both slow miss and prefix+tail) must not retain any prior field.
+        var minimal = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Request,
+            ChannelName = "clean-ch",
+            MessageName = "CleanReq",
+            ContentType = "application/json",
+            CorrelationId = "corr-2",
+        }.ToByteArray();
+
+        for (var i = 0; i < 2; i++)
+        {
+            var decodedMinimal = ZLinkEnvelopeCodec.DecodeHeader(minimal, validateFlow: true);
+            Assert.Equal("corr-2", decodedMinimal.CorrelationId);
+            Assert.Null(decodedMinimal.DeadlineText);
+            Assert.Null(decodedMinimal.ErrorCode);
+            Assert.Null(decodedMinimal.ErrorMessage);
+            Assert.Null(decodedMinimal.FlowId);
+            Assert.Null(decodedMinimal.FlowOrigin);
+            Assert.Null(decodedMinimal.Source);
+            Assert.Null(decodedMinimal.Topic);
+            Assert.Null(decodedMinimal.Metadata);
+        }
+    }
+
+    [Fact]
+    public void DecodeHeader_returns_independent_instances_that_survive_later_decodes_and_flow_mutation()
+    {
+        var source = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "lifetime-ch",
+            "LifetimeMsg",
+            "application/json",
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        using var wire = ZLinkEnvelopeCodec.EncodeHeader(source);
+
+        var first = ZLinkEnvelopeCodec.DecodeHeader(wire, validateFlow: false);
+        var second = ZLinkEnvelopeCodec.DecodeHeader(wire, validateFlow: false);
+        Assert.False(ReferenceEquals(first, second));
+
+        first.FlowId = "0192f3a0-7b1c-7def-8123-456789abcdef";
+        first.FlowOrigin = ZLinkFlowOrigin.Inbound;
+
+        var third = ZLinkEnvelopeCodec.DecodeHeader(wire, validateFlow: false);
+        Assert.Null(second.FlowId);
+        Assert.Null(second.FlowOrigin);
+        Assert.Null(third.FlowId);
+        Assert.Null(third.FlowOrigin);
+        Assert.Equal("0192f3a0-7b1c-7def-8123-456789abcdef", first.FlowId);
+        Assert.Equal(ZLinkFlowOrigin.Inbound, first.FlowOrigin);
+    }
+
+    [Fact]
+    public void DecodeHeader_caches_response_headers_with_empty_message_or_channel_name_and_validates_tail_overrides()
+    {
+        // Channel Response headers carry empty MessageName; UserSpot Response headers carry empty ChannelName and MessageName.
+        var channelResponse = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Response,
+            "resp-ch",
+            string.Empty,
+            "application/json",
+            "corr-resp-1",
+            null,
+            null,
+            null,
+            null
+        );
+        using var channelRespMsg = ZLinkEnvelopeCodec.EncodeHeader(channelResponse);
+        var channelRespBytes = channelRespMsg.AsReadOnlySpan().ToArray();
+        for (var i = 0; i < 3; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(channelRespBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Response, decoded.Kind);
+            Assert.Equal("resp-ch", decoded.ChannelName);
+            Assert.Equal(string.Empty, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-resp-1", decoded.CorrelationId);
+        }
+
+        var spotResponse = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Response,
+            string.Empty,
+            string.Empty,
+            "application/json",
+            "corr-spot-1",
+            null,
+            null,
+            null,
+            null
+        );
+        using var spotRespMsg = ZLinkEnvelopeCodec.EncodeHeader(spotResponse);
+        var spotRespBytes = spotRespMsg.AsReadOnlySpan().ToArray();
+        for (var i = 0; i < 3; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(spotRespBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Response, decoded.Kind);
+            Assert.Equal(string.Empty, decoded.ChannelName);
+            Assert.Equal(string.Empty, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-spot-1", decoded.CorrelationId);
+        }
+
+        // Tail overriding empty MessageName with NUL must still be rejected.
+        var nulMsgTail = Concat(
+            channelRespBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(3, WireFormat.WireType.LengthDelimited);
+                o.WriteString("bad\0msg");
+            })
+        );
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(nulMsgTail, validateFlow: false)
+        );
+    }
+
+    [Fact]
+    public void DecodeHeader_skips_prefix_cache_for_128_byte_channel_or_message_names()
+    {
+        var longChannel = new string('c', 128);
+        var longMessage = new string('m', 128);
+
+        var longChannelHeader = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            longChannel,
+            "Ping",
+            "application/json",
+            "corr-long-channel",
+            null,
+            null,
+            null,
+            null
+        );
+        using var longChannelWire = ZLinkEnvelopeCodec.EncodeHeader(longChannelHeader);
+        var longChannelBytes = longChannelWire.AsReadOnlySpan().ToArray();
+
+        for (var i = 0; i < 64; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(longChannelBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Request, decoded.Kind);
+            Assert.Equal(longChannel, decoded.ChannelName);
+            Assert.Equal("Ping", decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-long-channel", decoded.CorrelationId);
+        }
+
+        Assert.Equal(0, ZLinkEnvelopeCodec.DecodedPrefixLengthHint(longChannelBytes));
+        Assert.False(ZLinkEnvelopeCodec.IsDecodedPrefixCached(longChannelBytes));
+
+        var longMessageHeader = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "orders",
+            longMessage,
+            "application/json",
+            "corr-long-message",
+            null,
+            null,
+            null,
+            null
+        );
+        using var longMessageWire = ZLinkEnvelopeCodec.EncodeHeader(longMessageHeader);
+        var longMessageBytes = longMessageWire.AsReadOnlySpan().ToArray();
+
+        for (var i = 0; i < 64; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(longMessageBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Request, decoded.Kind);
+            Assert.Equal("orders", decoded.ChannelName);
+            Assert.Equal(longMessage, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-long-message", decoded.CorrelationId);
+        }
+
+        Assert.Equal(0, ZLinkEnvelopeCodec.DecodedPrefixLengthHint(longMessageBytes));
+        Assert.False(ZLinkEnvelopeCodec.IsDecodedPrefixCached(longMessageBytes));
+    }
+
+    [Fact]
+    public void DecodeHeader_prefix_cache_is_bounded_and_thread_safe()
+    {
+        // Feed many distinct remote headers and oversized headers: cache must stay bounded.
+        for (var i = 0; i < 200; i++)
+        {
+            using var msg = ZLinkEnvelopeCodec.EncodeHeader(
+                new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Command,
+                    $"remote-ch-{i}",
+                    $"RemoteMsg-{i}",
+                    "application/json",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                )
+            );
+            var h = ZLinkEnvelopeCodec.DecodeHeader(msg, validateFlow: false);
+            Assert.Equal($"remote-ch-{i}", h.ChannelName);
+        }
+        using var oversized = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Command,
+                new string('c', 200),
+                new string('m', 200),
+                "application/json",
+                null,
+                null,
+                null,
+                null,
+                null
+            )
+        );
+        Assert.Equal(
+            200,
+            ZLinkEnvelopeCodec.DecodeHeader(oversized, validateFlow: false).ChannelName.Length
+        );
+        Assert.True(
+            ZLinkEnvelopeCodec.DecodedPrefixCacheCount
+                <= ZLinkEnvelopeCodec.DecodedPrefixCacheCapacity
+        );
+
+        // Concurrent reads and inserts must never mix the four fields.
+        var samples = Enumerable
+            .Range(0, 16)
+            .Select(i =>
+            {
+                var kind = (i % 2 == 0) ? ZLinkMessageKind.Command : ZLinkMessageKind.Request;
+                var ch = $"mt-ch-{i}";
+                var msgName = $"MtMsg-{i}";
+                var ct = (i % 3 == 0) ? "application/json" : "application/octet-stream";
+                var corr = kind == ZLinkMessageKind.Request ? $"corr-{i}" : null;
+                using var m = ZLinkEnvelopeCodec.EncodeHeader(
+                    new ZLinkEnvelopeHeader(kind, ch, msgName, ct, corr, null, null, null, null)
+                );
+                return (
+                    Kind: kind,
+                    Channel: ch,
+                    Message: msgName,
+                    ContentType: ct,
+                    Corr: corr,
+                    Bytes: m.AsReadOnlySpan().ToArray()
+                );
+            })
+            .ToArray();
+
+        Parallel.For(
+            0,
+            8,
+            worker =>
+            {
+                for (var iter = 0; iter < 500; iter++)
+                {
+                    var sample = samples[(worker + iter) % samples.Length];
+                    var decoded = ZLinkEnvelopeCodec.DecodeHeader(
+                        sample.Bytes,
+                        validateFlow: false
+                    );
+                    Assert.Equal(sample.Kind, decoded.Kind);
+                    Assert.Equal(sample.Channel, decoded.ChannelName);
+                    Assert.Equal(sample.Message, decoded.MessageName);
+                    Assert.Equal(sample.ContentType, decoded.ContentType);
+                    Assert.Equal(sample.Corr, decoded.CorrelationId);
+                }
+            }
+        );
+    }
 }

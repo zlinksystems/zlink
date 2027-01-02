@@ -519,8 +519,8 @@ deadline을 가진 취소 수단 하나를 요청 단위로 써도 되며, entry
 **완료된 entry의 인덱스 참조는 다음 관리 방문에서 정리한다.** 완료된 entry는 원래 deadline이나 남은
 회전을 기다리지 않고, 완료 시점부터 인덱스 한 회전 안에 그 자리의 방문 대상이 된다(기본 인덱스는 1 ms
 slot 256개, 한 회전 256 ms). 시간 예산 안에 방문을 끝내지 못하면 cursor를 유지하고 다음 관리 turn에서
-잇는다. 인덱스 정리만을 위해 완료마다 소유 turn이나 별도 queue를 만들지 않는다. Dispatcher 자리는 callback이
-반환할 때까지 유지하고, 반환 뒤 인덱스에 남은 참조는 caller continuation·결과 payload·cancellation callback을
+잇는다. 인덱스 정리만을 위해 완료마다 소유 turn이나 별도 queue를 만들지 않는다. Dispatcher 자리는 결과를 caller에게 넘기기 직전까지 유지한다. Callback이
+반환한 뒤 인덱스에 남은 참조는 caller continuation·결과 payload·cancellation callback을
 붙잡지 않는다. 즉시 인덱스에서 지우는 구현도 이 규칙을 만족한다.
 
 **다음 관리 방문 시각은 인덱스 하나가 정한다.** 직전 관리 방문의 기준 시각을 L, 한 회전 길이를 R이라
@@ -592,6 +592,8 @@ socket마다 completion 자리를 정해 두고, 그 자리가 다 차면 새 �
 Dispatcher는
 callback마다 thread를 만들지 않으며, shutdown에서는 이미 수락한 callback을 모두 실행한 뒤
 종료한다.
+
+**Host 종료의 완료는 수락한 호출의 결과가 모두 정해졌다는 뜻이며, 그 결과를 받은 application 코드가 반환했다는 뜻이 아니다.** 그 코드가 host를 닫을 수 있어서, 반환을 기다리면 종료가 자기 자신을 기다린다. 완료 callback 안에서 동기로 host를 닫는 호출은 멈추지 않는다. 종료를 끝내거나, 그 문맥에서 닫기를 허용하지 않는 언어에서는 바로 실패한다. 언어별 문서가 callback의 반환까지 기다린다고 정한 곳은 그 계약을 따른다.
 
 한 callback의 exception은 뒤
 callback의 실행을 막지 않는다.
@@ -759,6 +761,7 @@ Binding cancellation 관찰은
 - 전송 수락 뒤 연결 단절의 재제출은 [§5](#5-backpressure와-오류-분류)의 경계를 확인한다.
 - 취소·시간 초과·종료로 완료된 결과는 오류 메시지 문자열이 아니라 별도 타입이나
   값으로 구분된다.
+- 완료 callback 안에서 동기로 host를 닫으면 종료가 끝나거나 바로 실패하며, 멈추지 않는다.
 
 ---
 

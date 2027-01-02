@@ -39,6 +39,7 @@ import type { ZLinkMalformedChannelHeaderInfo } from './channel-envelope-inspect
 import { whenReplySent, ZLinkWaitingReply } from './client-server-reply-queue';
 import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
+import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
 import {
   releaseApplicationJobPermitBeforeHandler,
   writeApplicationJobErrorReply
@@ -79,6 +80,7 @@ export interface ZLinkOneWayDispatch<TContext extends ZLinkMessageContext> {
   readonly decodePayload?: ZLinkChannelPayloadDecoder;
   readonly context: TContext;
   readonly signal?: AbortSignal;
+  readonly permit?: ApplicationJobPermitPort;
 }
 
 /** A waiting reply is not part of the handler's turn, so nothing here waits for it. */
@@ -93,6 +95,7 @@ export interface ZLinkRequestDispatch<TContext extends ZLinkMessageContext> {
   readonly decodePayload?: ZLinkChannelPayloadDecoder;
   readonly context: TContext;
   readonly signal?: AbortSignal;
+  readonly permit?: ApplicationJobPermitPort;
   readonly missingHandlerMessage: string;
   /** Encodes the reply without using the request's reply token. */
   readonly encodeReply: (reply: unknown) => readonly MessageLike[];
@@ -246,7 +249,9 @@ export class ZLinkChannelDispatchPipeline {
     );
     const { fields } = dispatch;
     if (this.unhandled.request === ZLinkUnhandledDispatchAction.ReplyError) {
-      whenReplySent(await writeApplicationJobErrorReply(() => dispatch.writeError(missing)), () =>
+      whenReplySent(
+        await writeApplicationJobErrorReply(() => dispatch.writeError(missing), dispatch.permit),
+        () =>
         this.report(
           fields,
           ZLinkDispatchErrorReason.HandlerMissing,
@@ -345,7 +350,10 @@ export class ZLinkChannelDispatchPipeline {
     const { fields } = dispatch;
     let written: ZLinkWaitingReply | void | undefined;
     try {
-      written = await writeApplicationJobErrorReply(() => dispatch.writeError(error));
+      written = await writeApplicationJobErrorReply(
+        () => dispatch.writeError(error),
+        dispatch.permit
+      );
     } catch (replyError) {
       this.replyPathMissing(fields, replyError);
       return;
@@ -375,6 +383,7 @@ export class ZLinkChannelDispatchPipeline {
     readonly writeProtocolError?: (
       error: ZLinkFrameworkException
     ) => Promise<ZLinkWaitingReply | void | undefined>;
+    readonly permit?: ApplicationJobPermitPort;
   }): Promise<void> {
     const { info } = input;
     const isRequest = input.transportRequest;
@@ -387,7 +396,10 @@ export class ZLinkChannelDispatchPipeline {
         `Channel '${this.options.channelName}' received a malformed envelope.`
       );
       try {
-        written = await writeApplicationJobErrorReply(() => writeProtocolError(protocolError));
+        written = await writeApplicationJobErrorReply(
+          () => writeProtocolError(protocolError),
+          input.permit
+        );
         action = ZLinkDispatchErrorAction.ReplyError;
       } catch {
         // The reply path failed; the record below downgrades to a drop.
@@ -423,7 +435,7 @@ export class ZLinkChannelDispatchPipeline {
     if (this.filters.length === 0) {
       const payload = decodeDispatchPayload(dispatch);
       this.trace(ZLinkMessageFlowOutcome.Dispatched, fields);
-      releaseApplicationJobPermitBeforeHandler();
+      releaseApplicationJobPermitBeforeHandler(dispatch.permit);
       return handler.handle(payload, context);
     }
     return this.invokeFiltered(dispatch, handler);
@@ -442,7 +454,7 @@ export class ZLinkChannelDispatchPipeline {
         // Filters must admit the handler turn before payload decode.
         const payload = decodeDispatchPayload(dispatch);
         this.trace(ZLinkMessageFlowOutcome.Dispatched, fields);
-        releaseApplicationJobPermitBeforeHandler();
+        releaseApplicationJobPermitBeforeHandler(dispatch.permit);
         value = await handler.handle(payload, context);
       },
       signal

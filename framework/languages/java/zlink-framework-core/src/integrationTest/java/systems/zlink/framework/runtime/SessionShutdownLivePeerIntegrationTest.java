@@ -33,7 +33,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -306,7 +306,7 @@ final class SessionShutdownLivePeerIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", lingerSpy)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -363,7 +363,7 @@ final class SessionShutdownLivePeerIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s1", lingerSpy);
                 var rebindHost = startSessionHost(locations, id + "-s2", new CloseLingerSpy())) {
@@ -428,7 +428,7 @@ final class SessionShutdownLivePeerIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", lingerSpy)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -496,7 +496,7 @@ final class SessionShutdownLivePeerIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", lingerSpy)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -564,7 +564,7 @@ final class SessionShutdownLivePeerIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", lingerSpy)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -608,7 +608,7 @@ final class SessionShutdownLivePeerIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startActorHost(
-            ZLinkInMemoryLocationStore locations, String suffix) {
+            ZLinkInMemoryLocationRepository locations, String suffix) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -628,7 +628,7 @@ final class SessionShutdownLivePeerIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startSessionHost(
-            ZLinkInMemoryLocationStore locations, String suffix, CloseLingerSpy lingerSpy) {
+            ZLinkInMemoryLocationRepository locations, String suffix, CloseLingerSpy lingerSpy) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

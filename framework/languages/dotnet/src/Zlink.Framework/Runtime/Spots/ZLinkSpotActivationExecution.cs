@@ -3,9 +3,11 @@ using System.Numerics;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -179,6 +181,10 @@ internal abstract partial class ZLinkSpotActivation
     internal int PendingLocalResourceReleases =>
         LocalResourceCount
         - BitOperations.PopCount((uint)Volatile.Read(ref _releasedLocalResources));
+
+    internal bool IsNativeSpotReleased =>
+        (Volatile.Read(ref _releasedLocalResources) & (1 << (int)LocalResourceKind.NativeSpot))
+        != 0;
 
     private const int LocalResourceCount = 6;
     private const int AllLocalResourcesMask = (1 << LocalResourceCount) - 1;
@@ -1376,7 +1382,8 @@ internal abstract partial class ZLinkSpotActivation
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     )
     {
         var validatedReplay = ValidateRelocationReplayAdmission(runtimeState, replayAdmission);
@@ -1389,7 +1396,8 @@ internal abstract partial class ZLinkSpotActivation
             validatedReplay?.QueueReservation,
             cancellationToken,
             sourceSessionRid,
-            registerReply
+            registerReply,
+            requestDeadline
         );
     }
 
@@ -1936,6 +1944,34 @@ internal abstract partial class ZLinkSpotActivation
         return false;
     }
 
+    private TimeSpan? CaptureRequestDeadline(ZLinkBackendRouteReceived received) =>
+        CaptureRequestDeadline(received, RuntimeTimeProvider);
+
+    internal static TimeSpan? CaptureRequestDeadline(
+        ZLinkBackendRouteReceived received,
+        TimeProvider clock
+    )
+    {
+        try
+        {
+            var header = received.ApplicationPayloadView is { } view
+                ? ZLinkEnvelopeCodec.DecodeHeader(view, validateFlow: false)
+                : ZLinkEnvelopeCodec.DecodeHeader(received.Parts, validateFlow: false);
+            if (!ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var due))
+                return null;
+            if (due <= received.ReceivedAt)
+                return null;
+            // Mesh operation deadlines use system UTC. Only the remaining budget
+            // crosses into the execution clock, which can advance independently.
+            return clock.GetElapsedTime(0) + (due - DateTimeOffset.UtcNow);
+        }
+        catch (ZLinkEnvelopeProtocolException)
+        {
+            // The normal dispatch path owns protocol errors.
+            return null;
+        }
+    }
+
     private bool QueueApplicationRouteSerialized(
         ZLinkBackendRouteReceived received,
         ZLinkInboundOperationAdmission operationAdmission,
@@ -1958,6 +1994,7 @@ internal abstract partial class ZLinkSpotActivation
                     "A Spot request has no source-owned reply correlation."
                 );
             }
+            received.RequestDeadline = CaptureRequestDeadline(received);
             replyRouteId = correlation;
         }
         int acceptedJournalLength;
@@ -2066,6 +2103,19 @@ internal abstract partial class ZLinkSpotActivation
         InstanceSpotActivationOperation? originalOperation = null
     )
     {
+        if (received.RequestDeadline is { } deadline && _runtime.ExpiredAtReopening(deadline))
+        {
+            if (received.TryReplyTerminal(RequestResult.TimedOut, 0, out _))
+                received.Dispose();
+            else
+                _dispatcher.RejectApplicationRouteForFailure(
+                    received,
+                    ChannelName,
+                    ZLinkRequestFailureMapper.CreateTimedOutRequestException("Spot request"),
+                    _runtime.Flow.CaptureEnabled
+                );
+            return;
+        }
         if (
             originalOperation is { IsRequest: true } operation
             && operation.DeadlineUnixMs

@@ -625,6 +625,46 @@ int main (int argc, char **argv)
     const auto bound_actor_send = protocol::read_route_mesh_actor (bound_actor_ingress.record);
     assert (bound_actor_send.bound_session_source == bound_session_source);
 
+    const std::uint64_t wire_deadline_ms = 1780000000123ULL;
+    const auto actor_req_with_deadline = protocol::encode_route_mesh_actor (
+      {{9, correlation}, 0, correlation, source_actor, actor_fence, std::nullopt, wire_deadline_ms},
+      application, 3);
+    protocol::route_mesh_ingress_t actor_req_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (actor_req_with_deadline), 3, true,
+                                       actor_req_ingress);
+    assert (actor_req_ingress.record.has_actor_request ());
+    assert (actor_req_ingress.record.actor_request ().has_deadline_unix_ms ());
+    assert (actor_req_ingress.record.actor_request ().deadline_unix_ms () == wire_deadline_ms);
+    const auto decoded_actor_req = protocol::read_route_mesh_actor (actor_req_ingress.record);
+    assert (decoded_actor_req.deadline_unix_ms == wire_deadline_ms);
+
+    const auto actor_req_without_deadline = protocol::encode_route_mesh_actor (
+      {{9, correlation}, 0, correlation, source_actor, actor_fence, std::nullopt, std::nullopt},
+      application, 3);
+    protocol::route_mesh_ingress_t actor_req_no_deadline_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (actor_req_without_deadline), 3,
+                                       true, actor_req_no_deadline_ingress);
+    assert (actor_req_no_deadline_ingress.record.has_actor_request ());
+    assert (!actor_req_no_deadline_ingress.record.actor_request ().has_deadline_unix_ms ());
+    const auto decoded_actor_req_no_deadline =
+      protocol::read_route_mesh_actor (actor_req_no_deadline_ingress.record);
+    assert (!decoded_actor_req_no_deadline.deadline_unix_ms.has_value ());
+
+    auto zero_deadline_record = actor_req_ingress.record;
+    zero_deadline_record.mutable_actor_request ()->set_deadline_unix_ms (0);
+    const auto zero_deadline_frame =
+      zlink::message_t::from (zero_deadline_record.SerializeAsString ());
+    bool zero_deadline_rejected = false;
+    try {
+        protocol::route_mesh_ingress_t decoded;
+        protocol::read_route_mesh_ingress (protocol::message_bytes (zero_deadline_frame), 3, true,
+                                           decoded);
+    }
+    catch (const protocol::service_wire_error_t &) {
+        zero_deadline_rejected = true;
+    }
+    assert (zero_deadline_rejected);
+
     auto incomplete_bound_session = bound_actor_ingress.record;
     incomplete_bound_session.mutable_actor_send ()
       ->mutable_bound_session_tail ()

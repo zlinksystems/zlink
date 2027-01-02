@@ -64,6 +64,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /** Verification tests for ClientServer timeout, admission, and dispatch behavior. */
 final class ZLinkClientServerReviewFixesTest {
@@ -389,6 +390,267 @@ final class ZLinkClientServerReviewFixesTest {
             assertEquals(0, req.refCount(), "record must close on shutdown");
             assertTrue(admitted.isCancelled());
             assertTrue(reply.isCancelled());
+        }
+    }
+
+    @Test
+    void backpressuredRequestClosesRecordOnceWhenAdmittedAndReplyFails() throws Exception {
+        CompletableFuture<Void> admitted = new CompletableFuture<>();
+        CompletableFuture<List<Message>> reply = new CompletableFuture<>();
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+                        return new StubRequestSubmission(
+                                SubmitResult.BACKPRESSURED, admitted, reply);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "bp-admit-then-fail", dealer, null, null, System::nanoTime)) {
+            Message req = Message.from("req".getBytes(StandardCharsets.UTF_8));
+            ZLinkRequestStage<String> stage =
+                    client.requestRecord(
+                            req,
+                            Duration.ofSeconds(5),
+                            parts -> "ok",
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+            admitted.complete(null);
+            assertEquals(0, req.refCount(), "record must close once on admission");
+            reply.completeExceptionally(
+                    new systems.zlink.contracts.errors.ZlinkRequestException(
+                            systems.zlink.contracts.sockets.RequestResult.NOT_FOUND));
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class, () -> stage.toCompletableFuture().join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            assertEquals(0, req.refCount(), "record must stay closed once after reply failure");
+            client.awaitSentRequests().toCompletableFuture().get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void backpressuredRequestClosesLateReplyPartsOnceAfterCallerCancel() throws Exception {
+        CompletableFuture<Void> admitted = new CompletableFuture<>();
+        AtomicReference<BiConsumer<? super List<Message>, ? super Throwable>> replyHook =
+                new AtomicReference<>();
+        CompletableFuture<List<Message>> replyBacking = new CompletableFuture<>();
+        CompletionStage<List<Message>> customReply =
+                new CompletableFuture<>() {
+                    @Override
+                    public CompletableFuture<List<Message>> whenComplete(
+                            BiConsumer<? super List<Message>, ? super Throwable> action) {
+                        replyHook.set(action);
+                        return replyBacking;
+                    }
+                };
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+                        return new StubRequestSubmission(
+                                SubmitResult.BACKPRESSURED, admitted, customReply);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "bp-late-reply", dealer, null, null, System::nanoTime)) {
+            Message req = Message.from("req".getBytes(StandardCharsets.UTF_8));
+            ZLinkRequestStage<String> stage =
+                    client.requestRecord(
+                            req,
+                            Duration.ofSeconds(5),
+                            parts -> "late",
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (replyHook.get() == null && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertTrue(replyHook.get() != null, "reply listener must be registered");
+            assertTrue(stage.toCompletableFuture().cancel(false));
+            assertThrows(CancellationException.class, () -> stage.toCompletableFuture().join());
+            Message latePart = Message.from("late-pong".getBytes(StandardCharsets.UTF_8));
+            replyHook.get().accept(List.of(latePart), null);
+            assertEquals(0, latePart.refCount(), "late losing reply parts must close once");
+        }
+    }
+
+    @Test
+    void backpressuredRequestClosesReplyPartsWhenPartsAndFailureArriveTogether() throws Exception {
+        CompletableFuture<Void> admitted = new CompletableFuture<>();
+        AtomicReference<BiConsumer<? super List<Message>, ? super Throwable>> replyHook =
+                new AtomicReference<>();
+        CompletableFuture<List<Message>> replyBacking = new CompletableFuture<>();
+        CompletionStage<List<Message>> customReply =
+                new CompletableFuture<>() {
+                    @Override
+                    public CompletableFuture<List<Message>> whenComplete(
+                            BiConsumer<? super List<Message>, ? super Throwable> action) {
+                        replyHook.set(action);
+                        return replyBacking;
+                    }
+                };
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+                        return new StubRequestSubmission(
+                                SubmitResult.BACKPRESSURED, admitted, customReply);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "bp-parts-and-failure", dealer, null, null, System::nanoTime)) {
+            Message req = Message.from("req".getBytes(StandardCharsets.UTF_8));
+            ZLinkRequestStage<String> stage =
+                    client.requestRecord(
+                            req,
+                            Duration.ofSeconds(5),
+                            parts -> "ok",
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (replyHook.get() == null && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertTrue(replyHook.get() != null, "reply listener must be registered");
+            Message partWithError = Message.from("err-payload".getBytes(StandardCharsets.UTF_8));
+            replyHook
+                    .get()
+                    .accept(
+                            List.of(partWithError),
+                            new systems.zlink.contracts.errors.ZlinkRequestException(
+                                    systems.zlink.contracts.sockets.RequestResult.TIMED_OUT));
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class, () -> stage.toCompletableFuture().join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            assertEquals(
+                    0,
+                    partWithError.refCount(),
+                    "reply parts delivered alongside failure must be closed");
+        }
+    }
+
+    @Test
+    void backpressuredRequestMarksBeginSentBeforeRequestAdmissionCompletes() throws Exception {
+        CompletableFuture<Void> admitted = new CompletableFuture<>();
+        CompletableFuture<List<Message>> reply = new CompletableFuture<>();
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+                        return new StubRequestSubmission(
+                                SubmitResult.BACKPRESSURED, admitted, reply);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "bp-begin-sent-order", dealer, null, null, System::nanoTime)) {
+            Message req = Message.from("req".getBytes(StandardCharsets.UTF_8));
+            ZLinkRequestStage<String> stage =
+                    client.requestRecord(
+                            req,
+                            Duration.ofSeconds(5),
+                            parts -> "pong",
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+            AtomicBoolean sentWasCountedOnAdmission = new AtomicBoolean();
+            CompletableFuture<Void> observed =
+                    stage.admitted()
+                            .toCompletableFuture()
+                            .whenComplete(
+                                    (ignored, error) -> {
+                                        if (error == null) {
+                                            sentWasCountedOnAdmission.set(
+                                                    !client.awaitSentRequests()
+                                                            .toCompletableFuture()
+                                                            .isDone());
+                                        }
+                                    });
+            admitted.complete(null);
+            observed.get(30, TimeUnit.SECONDS);
+            assertTrue(
+                    sentWasCountedOnAdmission.get(),
+                    "beginSent must happen before requestAdmission completes");
+            Message replyPart = Message.from("pong".getBytes(StandardCharsets.UTF_8));
+            reply.complete(List.of(replyPart));
+            assertEquals("pong", stage.toCompletableFuture().get(30, TimeUnit.SECONDS));
+            client.awaitSentRequests().toCompletableFuture().get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void backpressuredShutdownFailsOnlyUnadmittedRequests() throws Exception {
+        CompletableFuture<Void> admittedFirst = new CompletableFuture<>();
+        CompletableFuture<List<Message>> replyFirst = new CompletableFuture<>();
+        CompletableFuture<Void> admittedSecond = new CompletableFuture<>();
+        CompletableFuture<List<Message>> replySecond = new CompletableFuture<>();
+        AtomicInteger callIndex = new AtomicInteger();
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+                        if (callIndex.getAndIncrement() == 0) {
+                            return new StubRequestSubmission(
+                                    SubmitResult.BACKPRESSURED, admittedFirst, replyFirst);
+                        }
+                        return new StubRequestSubmission(
+                                SubmitResult.BACKPRESSURED, admittedSecond, replySecond);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "bp-drain-selectivity", dealer, null, null, System::nanoTime)) {
+            Message reqFirst = Message.from("req-1".getBytes(StandardCharsets.UTF_8));
+            Message reqSecond = Message.from("req-2".getBytes(StandardCharsets.UTF_8));
+            ZLinkRequestStage<String> stageFirst =
+                    client.requestRecord(
+                            reqFirst,
+                            Duration.ofSeconds(30),
+                            parts -> new String(parts.get(0).toByteArray(), StandardCharsets.UTF_8),
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+            ZLinkRequestStage<String> stageSecond =
+                    client.requestRecord(
+                            reqSecond,
+                            Duration.ofSeconds(30),
+                            parts -> "should-not-decode",
+                            null,
+                            ZLinkRequestMetrics.NO_START);
+
+            admittedFirst.complete(null);
+            stageFirst.admitted().toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertEquals(1, client.drainWaiterCount(), "only unadmitted request should remain");
+
+            client.beginClientServerDrain();
+
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> stageSecond.toCompletableFuture().join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            assertEquals(0, reqSecond.refCount(), "unadmitted record must close on drain");
+            assertTrue(admittedSecond.isCancelled(), "unadmitted bindingAdmitted must cancel");
+            assertTrue(replySecond.isCancelled(), "unadmitted bindingReply must cancel");
+            assertEquals(0, client.drainWaiterCount(), "drain waiter must be removed");
+
+            assertTrue(
+                    !stageFirst.toCompletableFuture().isDone(),
+                    "already admitted request must not fail when drain begins");
+            Message replyPart = Message.from("pong".getBytes(StandardCharsets.UTF_8));
+            replyFirst.complete(List.of(replyPart));
+            assertEquals("pong", stageFirst.toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertEquals(0, replyPart.refCount(), "admitted reply parts must close once");
+            client.awaitSentRequests().toCompletableFuture().get(30, TimeUnit.SECONDS);
         }
     }
 
@@ -922,6 +1184,11 @@ final class ZLinkClientServerReviewFixesTest {
         AtomicBoolean throwInMonitorOnce = new AtomicBoolean(true);
         AtomicBoolean throwInWaitContinuously = new AtomicBoolean(false);
         AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        CountDownLatch waitErrorsReached = new CountDownLatch(3);
+        java.util.concurrent.atomic.AtomicLong firstWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong thirdWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
         AtomicBoolean throwInTopology = new AtomicBoolean(false);
         AtomicBoolean throwInReporter = new AtomicBoolean(true);
         AtomicInteger topologyCalls = new AtomicInteger(0);
@@ -931,7 +1198,13 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public int waitForClientServerEvents(Duration timeout) {
                         if (throwInWaitContinuously.get()) {
-                            waitErrorCalls.incrementAndGet();
+                            int call = waitErrorCalls.incrementAndGet();
+                            if (call == 1) {
+                                firstWaitErrorNanos.set(System.nanoTime());
+                            } else if (call == 3) {
+                                thirdWaitErrorNanos.set(System.nanoTime());
+                            }
+                            waitErrorsReached.countDown();
                             throw new IllegalStateException("simulated wait failure");
                         }
                         return super.waitForClientServerEvents(timeout);
@@ -1019,12 +1292,14 @@ final class ZLinkClientServerReviewFixesTest {
             // 3) Continuous waitForClientServerEvents failures must back off (no CPU spin).
             throwInWaitContinuously.set(true);
             dealer.triggerTurn(0);
-            Thread.sleep(120);
-            throwInWaitContinuously.set(false);
-            int burstCalls = waitErrorCalls.get();
             assertTrue(
-                    burstCalls >= 1 && burstCalls <= 15,
-                    "expected backoff during 120ms wait error burst, got " + burstCalls + " calls");
+                    waitErrorsReached.await(5, TimeUnit.SECONDS),
+                    "expected repeated wait errors to reach 3 calls");
+            throwInWaitContinuously.set(false);
+            long backoffNanos = thirdWaitErrorNanos.get() - firstWaitErrorNanos.get();
+            assertTrue(
+                    backoffNanos >= TimeUnit.MILLISECONDS.toNanos(20),
+                    "expected backoff across 3 wait errors, elapsed ns=" + backoffNanos);
             assertFalse(dealerClosed.get());
         }
         assertTrue(dealerClosed.get(), "DEALER must be closed once runtime closes");
@@ -1048,7 +1323,9 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public int waitForClientServerEvents(Duration timeout) {
                         if (timeout.isZero()) {
-                            return 0;
+                            return events.isEmpty()
+                                    ? 0
+                                    : ZLinkBackendDealerSocket.EVENT_MONITOR_READY;
                         }
                         return super.waitForClientServerEvents(timeout);
                     }
@@ -1147,6 +1424,11 @@ final class ZLinkClientServerReviewFixesTest {
         CountDownLatch batchDispatched = new CountDownLatch(5);
         AtomicBoolean throwWaitContinuously = new AtomicBoolean(false);
         AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        CountDownLatch waitErrorsReached = new CountDownLatch(3);
+        java.util.concurrent.atomic.AtomicLong firstWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong thirdWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
         AtomicBoolean throwInReportOnce = new AtomicBoolean(true);
         AtomicBoolean waitAfterBatchReleased = new AtomicBoolean(false);
         AtomicInteger waitCalls = new AtomicInteger();
@@ -1168,7 +1450,13 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public boolean waitForReadable(Duration timeout) {
                         if (throwWaitContinuously.get()) {
-                            waitErrorCalls.incrementAndGet();
+                            int call = waitErrorCalls.incrementAndGet();
+                            if (call == 1) {
+                                firstWaitErrorNanos.set(System.nanoTime());
+                            } else if (call == 3) {
+                                thirdWaitErrorNanos.set(System.nanoTime());
+                            }
+                            waitErrorsReached.countDown();
                             throw new IllegalStateException("router wait failed");
                         }
                         if (!inbound.isEmpty()) {
@@ -1220,26 +1508,28 @@ final class ZLinkClientServerReviewFixesTest {
                     });
             assertTrue(batchDispatched.await(5, TimeUnit.SECONDS), "batch was not dispatched");
             assertEquals(5, dispatchedCount.get());
-            // Each batch has one wait. The loop drains after the wait and at both ends of a batch,
-            // and the last batch has not ended yet.
+            // Each batch has one wait. The loop drains monitor events once after each wait
+            // (when monitorReady() is true), not per message or at batch boundaries.
             assertEquals(
-                    3 * waitCallsAtLastDispatch.get() - 1,
+                    waitCallsAtLastDispatch.get(),
                     drainCallsAtLastDispatch.get(),
-                    "monitor must be drained at wait/batch boundaries, not per message");
+                    "monitor must be drained once per ready wait, not per message");
 
             // Now trigger repeated waitForReadable failures + throwing reportFailure callback.
             waitAfterBatchReleased.set(true);
             throwWaitContinuously.set(true);
-            Thread.sleep(120);
-            throwWaitContinuously.set(false);
-            int errorCalls = waitErrorCalls.get();
-            assertFalse(throwInReportOnce.get(), "throwing reportFailure was not exercised");
             assertTrue(
-                    errorCalls >= 2 && errorCalls <= 15,
+                    waitErrorsReached.await(5, TimeUnit.SECONDS),
+                    "expected repeated wait errors to reach 3 calls");
+            throwWaitContinuously.set(false);
+            assertFalse(throwInReportOnce.get(), "throwing reportFailure was not exercised");
+            long backoffNanos = thirdWaitErrorNanos.get() - firstWaitErrorNanos.get();
+            assertTrue(
+                    backoffNanos >= TimeUnit.MILLISECONDS.toNanos(20),
                     "receive loop must survive throwing reportFailure and back off repeated errors "
-                            + "(got "
-                            + errorCalls
-                            + " calls in 120ms)");
+                            + "(elapsed ns="
+                            + backoffNanos
+                            + ")");
         } finally {
             loops.close();
             loops.awaitTermination();

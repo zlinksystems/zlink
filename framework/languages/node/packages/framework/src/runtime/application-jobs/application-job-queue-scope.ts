@@ -17,8 +17,11 @@ function releasePermitTurn(): void {
 }
 
 /** Releases the current ingress permit before publishing its terminal error reply. */
-export function writeApplicationJobErrorReply<TResult>(writeReply: () => TResult): TResult {
-  releaseApplicationJobPermitTurn();
+export function writeApplicationJobErrorReply<TResult>(
+  writeReply: () => TResult,
+  permit?: ApplicationJobPermitPort
+): TResult {
+  releaseApplicationJobPermitTurn(permit ?? applicationJobPermitScope.getStore());
   return writeReply();
 }
 
@@ -86,8 +89,10 @@ export function runWithApplicationJobPermit<TResult, TFirst, TSecond>(
 }
 
 /** Releases the current job permit immediately before the first user callback. */
-export function releaseApplicationJobPermitBeforeHandler(): void {
-  applicationJobPermitScope.getStore()?.releaseBeforeHandler();
+export function releaseApplicationJobPermitBeforeHandler(
+  permit?: ApplicationJobPermitPort
+): void {
+  (permit ?? applicationJobPermitScope.getStore())?.releaseBeforeHandler();
 }
 
 /** @internal Returns an ingress permit after a durable queue takes record ownership. */

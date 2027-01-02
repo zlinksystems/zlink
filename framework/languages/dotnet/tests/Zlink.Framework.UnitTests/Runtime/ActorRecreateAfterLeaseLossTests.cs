@@ -664,7 +664,9 @@ internal sealed class RecreateHost : IAsyncDisposable
     {
         // Creation deadlines read the system clock, so the controlled clock must stay behind it.
         var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
-        var store = new CreationCommitStore(new ZLinkInMemoryProviderLocationStore(time));
+        var store = new CreationCommitStore(
+            ZLinkInMemoryLocationStore.CreateEmptyForTesting(new StoreWallClockTimeProvider(time))
+        );
         ZLinkLocationOptions options = null!;
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<RecreateProbe>();

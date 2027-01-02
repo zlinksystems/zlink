@@ -120,6 +120,7 @@ struct relocation_prepare_response_t
     std::optional<protocol::relocation_ready_t> ready;
     std::optional<protocol::relocation_failed_t> failed;
     bool shutting_down = false;
+    std::optional<framework_error_kind_t> failure_kind;
 };
 
 /* actorJoin(28) originate outcome. Spec 32 §5 requires the semantic owner
@@ -402,6 +403,26 @@ class raw_mesh_node_owner_t
           const std::string &, std::uint64_t, std::uint64_t, const stateful::deferred_reply_t &)>
           reserve_turn;
     };
+    struct actor_wire_deadline_t
+    {
+        enum class mode_t
+        {
+            compute_from_request,
+            explicit_value
+        };
+        mode_t mode = mode_t::compute_from_request;
+        std::optional<std::uint64_t> deadline_unix_ms;
+
+        static actor_wire_deadline_t computed () noexcept { return {}; }
+        static actor_wire_deadline_t relayed (std::optional<std::uint64_t> value) noexcept
+        {
+            return {mode_t::explicit_value, value && *value > 0 ? value : std::nullopt};
+        }
+        static actor_wire_deadline_t omitted () noexcept
+        {
+            return {mode_t::explicit_value, std::nullopt};
+        }
+    };
     void set_bound_session_outbound_order (bound_session_outbound_order_t order);
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
@@ -419,7 +440,8 @@ class raw_mesh_node_owner_t
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {},
       foundation::operation_scope_t scope = foundation::operation_scope_t::request,
-      std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission = {});
+      std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission = {},
+      actor_wire_deadline_t wire_deadline = actor_wire_deadline_t::computed ());
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
                                protocol::bound_session_send_t record,
@@ -540,6 +562,9 @@ class raw_mesh_node_owner_t
                                       const protocol::message_follow_notice_t &notice);
     task_t<bool> send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
                                           const protocol::relocation_control_t &control);
+    task_t<zlink::submit_result_t>
+    send_relocation_control_result (const std::vector<std::uint8_t> &target_routing_id,
+                                    const protocol::relocation_control_t &control);
     task_t<relocation_prepare_response_t> request_relocation_prepare (
       const std::vector<std::uint8_t> &target_routing_id,
       const protocol::relocation_prepare_t &prepare,
@@ -735,6 +760,9 @@ class raw_mesh_node_owner_t
                                detail::backend::raw_message_t parts);
     task_t<bool> send_control_parts (std::vector<std::uint8_t> target_routing_id,
                                      std::vector<zlink::message_t> parts);
+    task_t<zlink::submit_result_t>
+    send_control_parts_result (std::vector<std::uint8_t> target_routing_id,
+                               std::vector<zlink::message_t> parts);
     raw_mesh_pump_result_t admit_control (const service_node_descriptor_t &local,
                                           const service_node_descriptor_t &actual_source,
                                           service_mailbox_record_t record);

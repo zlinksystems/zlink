@@ -90,7 +90,7 @@ final class ZLinkProviderCleanup3462Test {
     }
 
     private static final class DelayedStore implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         final CompletableFuture<Void> readGate = new CompletableFuture<>();
         boolean armed, readEntered;
         int writes;
@@ -137,7 +137,8 @@ final class ZLinkProviderCleanup3462Test {
     private static void sweep(boolean active) throws Exception {
         ZLinkLocationRepository store =
                 new ZLinkProviderLocationRepository(
-                        new ZLinkInMemoryProviderLocationStore(Clock.fixed(NOW, ZoneOffset.UTC)));
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .create(Clock.fixed(NOW, ZoneOffset.UTC)));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,

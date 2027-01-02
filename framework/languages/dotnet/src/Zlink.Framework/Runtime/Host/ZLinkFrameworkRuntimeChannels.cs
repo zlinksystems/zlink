@@ -18,6 +18,21 @@ internal sealed partial class ZLinkFrameworkRuntime
         return GetClientServerClientRuntime(channelName);
     }
 
+    internal bool TryResolveClientServerClientRuntime(
+        string channelName,
+        out ZLinkClientServerClientRuntime? clientRuntime
+    )
+    {
+        if (!UsesClientServerClientPath(channelName))
+        {
+            clientRuntime = null;
+            return false;
+        }
+
+        clientRuntime = GetClientServerClientRuntime(channelName);
+        return true;
+    }
+
     internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
         string channelName,
         Message record,
@@ -276,14 +291,24 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkEnvelopeHeader header,
         TMessage message,
         IZLinkRequestTerminalTrace? terminal = null
+    )
+    {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeClientServerChannelCall(in write, message, terminal);
+    }
+
+    internal Message EncodeClientServerChannelCall<TMessage>(
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        IZLinkRequestTerminalTrace? terminal = null
     ) =>
         ZLinkOutboundEncoding.Encode(
             Flow,
-            OutboundChannelMessage(ZLinkDispatchErrorSurface.Channel, header, terminal),
+            OutboundChannelMessage(ZLinkDispatchErrorSurface.Channel, in header, terminal),
             (header, message, Registration.Codecs),
             static state =>
                 ZLinkClientCallCodec.EncodeClientServerRecordMessage(
-                    state.header,
+                    in state.header,
                     state.message,
                     state.Codecs
                 )
@@ -295,6 +320,16 @@ internal sealed partial class ZLinkFrameworkRuntime
         IZLinkRequestTerminalTrace? terminal = null
     )
     {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeChannelCall(in write, message, terminal);
+    }
+
+    internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        IZLinkRequestTerminalTrace? terminal = null
+    )
+    {
         var clientServer = IsClientServerClientChannel(header.ChannelName);
         return ZLinkOutboundEncoding.Encode(
             Flow,
@@ -302,19 +337,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                 clientServer
                     ? ZLinkDispatchErrorSurface.Channel
                     : ZLinkDispatchErrorSurface.RouteMeshChannel,
-                header,
+                in header,
                 terminal
             ),
             (header, message, Registration.Codecs, clientServer),
             static state =>
                 state.clientServer
                     ? ZLinkClientCallCodec.EncodeClientServerRecord(
-                        state.header,
+                        in state.header,
                         state.message,
                         state.Codecs
                     )
                     : ZLinkClientCallCodec.EncodeEnvelopeParts(
-                        state.header,
+                        in state.header,
                         state.message,
                         state.Codecs
                     )
@@ -323,7 +358,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     private static ZLinkOutboundMessage OutboundChannelMessage(
         ZLinkDispatchErrorSurface surface,
-        ZLinkEnvelopeHeader header,
+        in ZLinkEnvelopeHeaderWrite header,
         IZLinkRequestTerminalTrace? terminal
     ) =>
         new(

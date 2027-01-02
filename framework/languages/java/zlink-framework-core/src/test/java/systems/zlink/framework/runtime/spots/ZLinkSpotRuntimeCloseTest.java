@@ -29,7 +29,7 @@ final class ZLinkSpotRuntimeCloseTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository());
         options.addRouteMesh("close-report")
                 .listen("inproc://close-report-" + System.nanoTime())
                 .objects()
@@ -72,7 +72,7 @@ final class ZLinkSpotRuntimeCloseTest {
     void closeWaitsForActivationTerminalsWithoutBlockingTheirCompletionOwner() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository());
         options.addRouteMesh("close-terminal")
                 .listen("inproc://close-terminal-" + System.nanoTime())
                 .objects()

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.Contracts.Configuration;
 
 namespace MyGame.Shared;
@@ -28,7 +29,7 @@ public static class NodeControl
 
     public static async Task RunAsync(
         IHost host,
-        NodeSettings settings,
+        StartupSummary startup,
         Func<CancellationToken, Task>? initialize = null
     )
     {
@@ -38,17 +39,42 @@ public static class NodeControl
         await WaitForServingAsync(runtime, lifetime.Token);
         if (initialize is not null)
             await initialize(lifetime.Token);
-        var mesh = runtime.GetListenerStatus(ZLinkListenerKind.RouteMesh, GameNames.WorldMesh);
-        var stream = settings.StreamEndpoint is null
-            ? null
-            : runtime.GetListenerStatus(ZLinkListenerKind.Stream, GameNames.SessionStream).Endpoint;
+
+        string mesh = "";
+        string? stream = null;
+        var listenerEntries = new List<string>();
+        foreach (var (kind, name) in startup.Listeners)
+        {
+            var endpoint = runtime.GetListenerStatus(kind, name).Endpoint;
+            listenerEntries.Add($"{name}={endpoint}");
+            switch (kind)
+            {
+                case ZLinkListenerKind.RouteMesh:
+                    mesh = endpoint;
+                    break;
+                case ZLinkListenerKind.Stream:
+                    stream = endpoint;
+                    break;
+            }
+        }
+
+        var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyGame");
+        logger.LogInformation(
+            "Started layout={Layout} store={Store} roles={Roles} listeners={Listeners}",
+            startup.Layout,
+            startup.StoreKind,
+            string.Join(",", startup.Roles),
+            string.Join(",", listenerEntries)
+        );
+
         Console.WriteLine(
             NodeProtocol.ReadyPrefix
                 + JsonSerializer.Serialize(
-                    new NodeReady(settings.Id, mesh.Endpoint, stream),
+                    new NodeReady(startup.NodeId, mesh, stream),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }
                 )
         );
+
         while (await Console.In.ReadLineAsync(lifetime.Token) is { } command)
         {
             switch (command.Trim())

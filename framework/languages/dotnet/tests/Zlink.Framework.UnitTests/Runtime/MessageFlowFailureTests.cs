@@ -41,7 +41,7 @@ public sealed partial class MessageFlowFailureTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options
                 .AddRouteMesh("snapshot-mesh")
                 .Listen("tcp://127.0.0.1:0")

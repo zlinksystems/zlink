@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/messaging/application_failure.hpp"
+#include "runtime/client_server/client_server_reply_queue.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "spot_runtime_ingress_internal.hpp"
 #include "runtime/execution/task_result.hpp"
 
@@ -218,6 +220,17 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         runtime::messaging::message_parts_t encoded (std::move (parts));
         runtime::messaging::envelope_codec_t codec;
         const auto &header = *decoded_header;
+        if (record.kind == runtime::host::record_kind_t::spot_request && record.application_record
+            && !record.application_record->request_deadline && header.deadline) {
+            auto receipt = runtime::messaging::request_receipt_t::now ();
+            if (record.received_at < receipt.utc) {
+                receipt.at -= std::chrono::duration_cast<std::chrono::steady_clock::duration> (
+                  receipt.utc - record.received_at);
+                receipt.utc = record.received_at;
+            }
+            record.application_record->request_deadline = runtime::client_server::request_deadline (
+              std::string_view (*header.deadline), receipt);
+        }
         if (!route_client) {
             parts = std::move (encoded).take_items ();
             return false;
@@ -647,6 +660,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         const bool session_disconnected =
           record.kind == runtime::host::record_kind_t::actor_request
           && decoded_header->message_name == runtime::protocol::session_disconnected_packet_name;
+        if (session_disconnected && record.application_record)
+            record.application_record->request_deadline.reset ();
         const auto project_actor_mesh_dispatch_state =
           [&] (std::optional<std::string_view> resolved_type) {
               return _state->lane

@@ -19,7 +19,9 @@ const {
   decodeServiceWireRecord,
   encodeServiceRecord
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  encodeMultipartPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
@@ -73,7 +75,9 @@ function setup(t) {
   const handshake = (kind, generation, peer = descriptor) =>
     receive(
       generation,
-      kind === command.reject ? encodeServiceRecord('reject', { reason: 2 }) : encodeRouteMeshAdmission(kind, peer)
+      kind === command.reject
+        ? encodeServiceRecord('reject', { reason: 2 })
+        : encodeRouteMeshAdmission(kind, peer)
     );
   const send = (generation, value) => {
     const envelope = encodeChannelEnvelopeParts(
@@ -262,16 +266,13 @@ test('withdrawal while selected retires the ended admission after route end and 
   assert.deepEqual(f.delivered, ['buffered-after-end']);
 });
 
-
-test("retiring an ended admission wakes receive once when unpaused and does not spin when paused", async (t) => {
+test('retiring an ended admission wakes receive once when unpaused and does not spin when paused', async (t) => {
   const {
     ApplicationJobQueue,
     resolveApplicationJobQueueConfiguration
-  } = require("../../packages/framework/dist/runtime/host/application-job-queue");
-  const {
-    ZLinkNodeRawMeshBackend
-  } = require("../../packages/framework/dist/internal");
-  const { SubmitResult } = require("../../packages/framework/dist/runtime/backend/runtime-values");
+  } = require('../../packages/framework/dist/runtime/host/application-job-queue');
+  const { ZLinkNodeRawMeshBackend } = require('../../packages/framework/dist/internal');
+  const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
   let routes = [];
   let receiveCalls = 0;
@@ -281,7 +282,7 @@ test("retiring an ended admission wakes receive once when unpaused and does not 
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},
-    localEndpoint: () => "tcp://127.0.0.2:28740",
+    localEndpoint: () => 'tcp://127.0.0.2:28740',
     routesSnapshot: () => routes,
     submitSend: () => ({ result: SubmitResult.Ok, admitted: Promise.resolve() }),
     receive() {
@@ -293,8 +294,8 @@ test("retiring an ended admission wakes receive once when unpaused and does not 
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
   );
   const backend = new ZLinkNodeRawMeshBackend(
-    "wake-mesh",
-    "local",
+    'wake-mesh',
+    'local',
     {
       createHost: () => ({
         createRouter: () => router,
@@ -305,13 +306,13 @@ test("retiring an ended admission wakes receive once when unpaused and does not 
     queue
   );
   t.after(() => backend.close());
-  backend.setBind("tcp://127.0.0.2:0");
+  backend.setBind('tcp://127.0.0.2:0');
   backend.start();
   const runtime = backend.runtime;
   const descriptor = {
     ...runtime.topology.localDescriptor(),
     nodeRoutingId: rid,
-    advertisedEndpoint: "tcp://127.0.0.2:28741"
+    advertisedEndpoint: 'tcp://127.0.0.2:28741'
   };
 
   const pushAndPump = async (generation, ...parts) => {
@@ -335,14 +336,20 @@ test("retiring an ended admission wakes receive once when unpaused and does not 
   const callsBeforeRetire = receiveCalls;
   runtime.retireEndedAdmission(rid, descriptor.lifecycleGeneration);
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(receiveCalls, callsBeforeRetire + 1, "unpaused retire must wake empty receive once");
-  assert.equal(await pushAndPump(first, encodeServiceRecord("channelSend", {
-    channelName: "alpha",
-    payloadDescriptor: {
-      packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-      contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    }
-  })), "dropped");
+  assert.equal(receiveCalls, callsBeforeRetire + 1, 'unpaused retire must wake empty receive once');
+  assert.equal(
+    await pushAndPump(
+      first,
+      encodeServiceRecord('channelSend', {
+        channelName: 'alpha',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        }
+      })
+    ),
+    'dropped'
+  );
 
   // Part 2: Paused — retiring must NOT spin or clear until permit is released.
   routes = [{ routingId: rid, routeGeneration: replacement }];
@@ -352,41 +359,50 @@ test("retiring an ended admission wakes receive once when unpaused and does not 
   routes = [];
   await runtime.observeSelectedRoutes();
 
-  const { holdJobMemory } = require("./helpers/job-memory");
+  const { holdJobMemory } = require('./helpers/job-memory');
   const blocker = holdJobMemory(queue);
   assert.equal(await runtime.pumpBatch(true, false, false), false);
   const callsWhilePaused = receiveCalls;
   runtime.retireEndedAdmission(rid, descriptor.lifecycleGeneration);
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(receiveCalls, callsWhilePaused, "paused retire must not busy-spin receive");
+  assert.equal(receiveCalls, callsWhilePaused, 'paused retire must not busy-spin receive');
 
   blocker.releaseAfterInternalProcessing();
   blocker.releaseStorage?.();
   await new Promise((r) => setTimeout(r, 30));
-  assert.ok(receiveCalls > callsWhilePaused, "releasing permit must resume and drain empty receive");
-  assert.equal(await pushAndPump(replacement, encodeServiceRecord("channelSend", {
-    channelName: "alpha",
-    payloadDescriptor: {
-      packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-      contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    }
-  })), "dropped");
+  assert.ok(
+    receiveCalls > callsWhilePaused,
+    'releasing permit must resume and drain empty receive'
+  );
+  assert.equal(
+    await pushAndPump(
+      replacement,
+      encodeServiceRecord('channelSend', {
+        channelName: 'alpha',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        }
+      })
+    ),
+    'dropped'
+  );
 });
 
-test("missing descriptor defers intent removal and retains request source until ended admission clears", async (t) => {
+test('missing descriptor defers intent removal and retains request source until ended admission clears', async (t) => {
   const {
     ZLinkAutoConnectReconciler
-  } = require("../../packages/framework/dist/runtime/locations/auto-connect-reconciler");
+  } = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
   const {
     ZLinkLocationAutoConnectType,
     ZLinkLocationRole
-  } = require("../../packages/framework/dist/contracts/Locations/Values");
+  } = require('../../packages/framework/dist/contracts/Locations/Values');
   const {
     ZLinkRequestSourceResolver
-  } = require("../../packages/framework/dist/runtime/locations/request-source-resolver");
+  } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
   const {
     spotNodeAutoConnectCapability
-  } = require("../../packages/framework/dist/runtime/spots/spot-node-autoconnect");
+  } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
 
   const f = setup(t);
   let nextIntentId = 100n;
@@ -400,22 +416,22 @@ test("missing descriptor defers intent removal and retains request source until 
     disconnectedCalls += 1;
   };
   const capability = spotNodeAutoConnectCapability(
-    "close-mesh",
-    { router: { bind: "tcp://127.0.0.2:0" } },
+    'close-mesh',
+    { router: { bind: 'tcp://127.0.0.2:0' } },
     f.backend
   );
   const peerRow = {
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
-    meshName: "close-mesh",
+    meshName: 'close-mesh',
     role: ZLinkLocationRole.Router,
     nodeRid: rid,
     lifecycleGeneration: f.descriptor.lifecycleGeneration,
     descriptorRevision: 1n,
     endpoint: f.descriptor.advertisedEndpoint,
     securityIdentity: f.descriptor.securityIdentity,
-    ownerId: "peer-owner",
+    ownerId: 'peer-owner',
     leaseGeneration: 1n,
-    state: "serving",
+    state: 'serving',
     acceptingWork: true
   };
   let currentRows = [peerRow];
@@ -424,7 +440,7 @@ test("missing descriptor defers intent removal and retains request source until 
     executor: capability.executor,
     runtime: {
       isOwnerPublishAllowed: () => true,
-      getCurrentOwnerToken: () => ({ ownerId: "local-owner", leaseGeneration: 1n }),
+      getCurrentOwnerToken: () => ({ ownerId: 'local-owner', leaseGeneration: 1n }),
       writePeer: async () => 1n,
       removePeer: async () => {}
     },
@@ -434,75 +450,81 @@ test("missing descriptor defers intent removal and retains request source until 
       }
     }
   });
-  const { encodeRoutingIdStorageHex } = require("../../packages/framework/dist/runtime/routing-id");
+  const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/runtime/routing-id');
   const ridHex = encodeRoutingIdStorageHex(rid);
   const sources = new ZLinkRequestSourceResolver({
     hasStoreTimeReached: () => false,
     listMeshNodes: async () => [],
     readOwnerLease: async () => ({
-      kind: "found",
-      token: { ownerId: "peer-owner", leaseGeneration: 1n },
+      kind: 'found',
+      token: { ownerId: 'peer-owner', leaseGeneration: 1n },
       leaseExpiresAt: new Date(Date.now() + 60_000),
       storeNow: new Date()
     })
   });
 
   await reconciler.tick();
-  assert.equal(connectedCalls, 1, "expected reconciler to connect peer on first tick");
-  sources.observeDescriptors("close-mesh", sources.beginRead(), [
+  assert.equal(connectedCalls, 1, 'expected reconciler to connect peer on first tick');
+  sources.observeDescriptors('close-mesh', sources.beginRead(), [
     {
-      meshName: "close-mesh",
+      meshName: 'close-mesh',
       rid,
       lifecycleGeneration: f.descriptor.lifecycleGeneration,
       descriptorRevision: 1n,
       endpoint: f.descriptor.advertisedEndpoint,
       securityIdentity: f.descriptor.securityIdentity,
-      ownerId: "peer-owner",
+      ownerId: 'peer-owner',
       leaseGeneration: 1n,
-      state: "serving",
-      objectRole: "server",
+      state: 'serving',
+      objectRole: 'server',
       placementWeight: 100
     }
   ]);
-  const initialFence = await sources.accept("close-mesh", rid, f.descriptor.lifecycleGeneration, ridHex);
-  assert.ok(initialFence !== undefined, "expected initial fence to be verified");
+  const initialFence = await sources.accept(
+    'close-mesh',
+    rid,
+    f.descriptor.lifecycleGeneration,
+    ridHex
+  );
+  assert.ok(initialFence !== undefined, 'expected initial fence to be verified');
 
   await f.admitFirst();
   await f.endFirst();
 
   // Peer descriptor disappears while ended admission still exists.
   currentRows = [];
-  await sources.observeLiveDescriptors("close-mesh", []);
+  await sources.observeLiveDescriptors('close-mesh', []);
   sources.pruneDisconnectedTargetCandidates(
-    "close-mesh",
+    'close-mesh',
     (nodeRoutingId, nodeGeneration) =>
       f.backend.retainsPeerAdmission?.(nodeRoutingId, nodeGeneration) ??
       f.backend.isPeerRouteReady(nodeRoutingId, nodeGeneration)
   );
   assert.ok(
-    (await sources.accept("close-mesh", rid, f.descriptor.lifecycleGeneration, ridHex)) !== undefined,
-    "remembered source must be retained while ended admission remains"
+    (await sources.accept('close-mesh', rid, f.descriptor.lifecycleGeneration, ridHex)) !==
+      undefined,
+    'remembered source must be retained while ended admission remains'
   );
   await reconciler.tick();
-  assert.equal(disconnectedCalls, 0, "intent removal must defer while ended admission remains");
+  assert.equal(disconnectedCalls, 0, 'intent removal must defer while ended admission remains');
 
   // Retired wake drains empty receive; next reconcile removes intent & prunes source without reconnect.
   const clearDeadline = Date.now() + 30_000;
   while (f.backend.retainsPeerAdmission(rid, f.descriptor.lifecycleGeneration)) {
-    assert.ok(Date.now() < clearDeadline, "ended admission did not clear after retired wake");
+    assert.ok(Date.now() < clearDeadline, 'ended admission did not clear after retired wake');
     await new Promise((r) => setTimeout(r, 5));
   }
   await reconciler.tick();
   sources.pruneDisconnectedTargetCandidates(
-    "close-mesh",
+    'close-mesh',
     (nodeRoutingId, nodeGeneration) =>
       f.backend.retainsPeerAdmission?.(nodeRoutingId, nodeGeneration) ??
       f.backend.isPeerRouteReady(nodeRoutingId, nodeGeneration)
   );
-  assert.equal(disconnectedCalls, 1, "intent must be removed after ended admission clears");
+  assert.equal(disconnectedCalls, 1, 'intent must be removed after ended admission clears');
   assert.equal(
-    await sources.accept("close-mesh", rid, f.descriptor.lifecycleGeneration, ridHex),
+    await sources.accept('close-mesh', rid, f.descriptor.lifecycleGeneration, ridHex),
     undefined,
-    "remembered source must be pruned after ended admission clears without reconnect"
+    'remembered source must be pruned after ended admission clears without reconnect'
   );
 });

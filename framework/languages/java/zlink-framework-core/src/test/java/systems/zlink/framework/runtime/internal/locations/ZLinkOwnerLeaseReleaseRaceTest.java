@@ -13,7 +13,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
@@ -25,7 +25,7 @@ final class ZLinkOwnerLeaseReleaseRaceTest {
 
     @Test
     void releaseRetriesAfterARenewalOfTheSameTokenLandsFirst() {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var leases = new ZLinkProviderLocationRepository(inner);
         var claimed =
                 assertInstanceOf(

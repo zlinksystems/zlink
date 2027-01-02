@@ -264,7 +264,10 @@ test('async handler 1 waiting does not block handler 2 and keeps payload/reply i
           return this;
         },
         submit() {
-          replies.set(tok, { rid, value: decodeChannelReply(msgs, undefined, undefined, undefined, true) });
+          replies.set(tok, {
+            rid,
+            value: decodeChannelReply(msgs, undefined, undefined, undefined, true)
+          });
           if (tok === 'tok-2') h2Done.resolve();
         }
       };
@@ -288,7 +291,15 @@ test('async handler 1 waiting does not block handler 2 and keeps payload/reply i
     }
   };
 
-  const loop = new ZLinkChannelReceiveLoop('orders', router, dispatcher, undefined, undefined, poller, queue);
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue
+  );
   const running = loop.run();
   await h1Entered.promise;
   await h2Done.promise;
@@ -369,7 +380,15 @@ test('stop() waits until all received and queued records finish and returns all 
     }
   };
 
-  const loop = new ZLinkChannelReceiveLoop('orders', router, dispatcher, undefined, undefined, poller, queue);
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue
+  );
   const running = loop.run();
   await entered.promise;
 
@@ -385,7 +404,10 @@ test('stop() waits until all received and queued records finish and returns all 
   await running;
 
   assert.equal(stopFinished, true);
-  assert.deepEqual(completed.sort((a, b) => a - b), [1, 2, 3]);
+  assert.deepEqual(
+    completed.sort((a, b) => a - b),
+    [1, 2, 3]
+  );
   assert.equal(queue.snapshot().permitsInUse, 0n);
 });
 
@@ -450,14 +472,26 @@ test('130 records drain across 3 rotations without any new waitForReadable event
     }
   };
 
-  const loop = new ZLinkChannelReceiveLoop('orders', router, dispatcher, undefined, undefined, poller, queue);
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue
+  );
   const running = loop.run();
   await allDone;
   await loop.stop();
   await running;
 
   assert.equal(handled, TOTAL);
-  assert.equal(waitForReadableWhileNonEmpty, 0, 'budget yield must resume without new readable event');
+  assert.equal(
+    waitForReadableWhileNonEmpty,
+    0,
+    'budget yield must resume without new readable event'
+  );
   assert.equal(queue.snapshot().permitsInUse, 0n);
 });
 
@@ -541,7 +575,15 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
     dispose() {}
   };
 
-  const loop = new ZLinkChannelReceiveLoop('orders', router, dispatcher, undefined, undefined, poller, queue);
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue
+  );
   await loop.run();
   await allSeen;
   await loop.stop();
@@ -793,7 +835,9 @@ test('cleanup throw in permit release or releaseStorage reports once, returns pe
 
   await Promise.race([
     dispatchQueue.close(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('waitForIdle hung')), 2000).unref())
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('waitForIdle hung')), 2000).unref()
+    )
   ]);
 
   assert.deepEqual(handled, [1, 2, 3]);
@@ -806,4 +850,91 @@ test('cleanup throw in permit release or releaseStorage reports once, returns pe
     release3: 1,
     storage3: 1
   });
+});
+
+test('ChannelDispatchQueue reuses end clock as next item start clock, preserves per-item budget, and records started only for async items', async (t) => {
+  let now = 1000;
+  let nowCalls = 0;
+  t.mock.method(performance, 'now', () => {
+    nowCalls += 1;
+    return now;
+  });
+
+  const dispatchQueue = new ChannelDispatchQueue();
+  const noopPermit = {
+    detachedForHandlerTurn: false,
+    releaseAfterInternalProcessing() {},
+    releaseStorage() {}
+  };
+  const releases = [];
+  const items = [];
+
+  for (let i = 0; i < 4; i += 1) {
+    const isAsync = i === 1 || i === 3;
+    const item = {
+      permit: noopPermit,
+      run() {
+        now += 2;
+        if (isAsync) {
+          return new Promise((resolve) => {
+            releases.push(resolve);
+          });
+        }
+      },
+      finish() {}
+    };
+    items.push(item);
+    dispatchQueue.enqueue(item);
+  }
+
+  // Wait for the microtask drain to run all 4 items (total elapsed 8ms < 10ms budget).
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // 1 drain start + 3 post-item budget checks (when queuedCount > 0) = 4 calls total (not 2*4=8).
+  assert.equal(nowCalls, 4);
+  assert.equal(items[0].started, undefined);
+  assert.equal(items[2].started, undefined);
+
+  const runningStarted = [];
+  dispatchQueue.visitRunning((started) => runningStarted.push(started));
+  // Linked list prepends, so item 3 (started at 1006) precedes item 1 (started at 1002).
+  assert.deepEqual(runningStarted, [1006, 1002]);
+
+  for (const release of releases) release();
+  await dispatchQueue.close();
+
+  // Verify a slow sync item still triggers immediate yield after that item.
+  const slowQueue = new ChannelDispatchQueue();
+  const order = [];
+  let sawYieldBeforeSecond = false;
+  now = 2000;
+  nowCalls = 0;
+
+  slowQueue.enqueue({
+    permit: noopPermit,
+    run() {
+      order.push('item1');
+      now += 15;
+    },
+    finish() {}
+  });
+  slowQueue.enqueue({
+    permit: noopPermit,
+    run() {
+      order.push('item2');
+    },
+    finish() {}
+  });
+
+  queueMicrotask(() => {
+    if (order.length === 1 && order[0] === 'item1') {
+      sawYieldBeforeSecond = true;
+    }
+  });
+
+  await slowQueue.close();
+  assert.equal(sawYieldBeforeSecond, true);
+  assert.deepEqual(order, ['item1', 'item2']);
+  // Turn 1: 1 start + 1 post-item1 check (yields); Turn 2: 1 start (queuedCount=0 after item2). Total = 3.
+  assert.equal(nowCalls, 3);
 });

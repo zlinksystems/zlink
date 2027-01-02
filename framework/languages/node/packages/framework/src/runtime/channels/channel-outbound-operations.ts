@@ -1,6 +1,6 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
-import type { PendingOperation } from '../foundation/operation-registry';
+import type { OperationObserver, PendingOperation } from '../foundation/operation-registry';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -19,8 +19,11 @@ import {
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import {
+  completedRequestAdmission,
   identityRequestReply,
+  ignoreRequestAdmissionFailure,
   rejectZLinkRequestReply,
+  type ZLinkRequestAdmission,
   type ZLinkRequestResult
 } from '../messaging/request-result';
 import {
@@ -40,8 +43,8 @@ import {
   ZLinkChannelMessageKind
 } from './channel-envelope';
 import {
-  bindingRequestReply,
-  translateBindingResultError
+  translateBindingResultError,
+  withdrawWithOperation
 } from '../backend/node/node-backend-adapter-support';
 import { requirePublicFanoutTopic } from './fanout-service-wire';
 import { ZLinkChannelDispatchServices } from './channel-dispatch-services';
@@ -60,13 +63,18 @@ const OUTBOUND_ENVELOPE_KINDS = Object.freeze({
 });
 
 interface ClientServerDrainWaiter {
-  readonly onNoServingServer: () => void;
+  drainChannel: ClientServerDrainChannelState | undefined;
+  drainPrev?: ClientServerDrainWaiter;
+  drainNext?: ClientServerDrainWaiter;
+  onNoServingServer(): void;
 }
 
 interface ClientServerDrainChannelState {
   readonly channelName: string;
   readonly signalState: ClientServerDrainSignalState;
-  readonly waiters: Set<ClientServerDrainWaiter>;
+  waitersHead: ClientServerDrainWaiter | undefined;
+  waitersTail: ClientServerDrainWaiter | undefined;
+  waiterCount: number;
   observation?: ReturnType<ZLinkChannelSocketRegistry['clientServerMonitoringSource']>;
   checking: boolean;
   revision: number;
@@ -81,6 +89,9 @@ interface ClientServerDrainSignalState {
 export class ZLinkChannelOutboundOperations {
   private readonly pendingCounters = new Map<string, { count: number }>();
   private readonly clientServerDrainStates = new Map<AbortSignal, ClientServerDrainSignalState>();
+  private cachedDrainSignal: AbortSignal | undefined;
+  private cachedDrainChannelName: string | undefined;
+  private cachedDrainChannel: ClientServerDrainChannelState | undefined;
   constructor(
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
@@ -111,8 +122,12 @@ export class ZLinkChannelOutboundOperations {
     // Call-scoped flow (spec 27 §4): the envelope encoder and the trace
     // points below share one ambient flow that does not outlive this call.
     try {
-      return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
-        this.sendScoped(channelName, packetName, message, metadata)
+      const flowEnabled = this.dispatchServices.flowCreationEnabled();
+      if (!flowEnabled) {
+        return this.sendScoped(channelName, packetName, message, metadata, false);
+      }
+      return runWithOutboundFlow(true, () =>
+        this.sendScoped(channelName, packetName, message, metadata, true)
       );
     } catch (error) {
       return Promise.reject(error);
@@ -123,16 +138,19 @@ export class ZLinkChannelOutboundOperations {
     channelName: string,
     packetName: string | undefined,
     message: unknown,
-    metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
+    metadata: ReadonlyMap<string, string>,
+    flowEnabled: boolean
   ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     const dealer = this.sockets.clientDealerForOutbound(channelName);
-    const flowEnabled = this.dispatchServices.flowCreationEnabled();
     const payload = this.encodeClientServerRecord(
       ZLinkDispatchMessageKind.Send,
       channelName,
       packetName,
       message,
-      metadata
+      metadata,
+      undefined,
+      undefined,
+      flowEnabled
     );
     let submission: import('../backend/raw-binding-port').ZLinkRawSendSubmission;
     try {
@@ -192,6 +210,118 @@ export class ZLinkChannelOutboundOperations {
     });
   }
 
+  /** @internal */
+  drainingSignal(): AbortSignal | undefined {
+    return this.outboundDrainingSignal?.();
+  }
+
+  /** @internal */
+  attachClientServerDrainWaiter(
+    channelName: string,
+    signal: AbortSignal | undefined,
+    waiter: ClientServerDrainWaiter
+  ): void {
+    if (signal === undefined) return;
+    let channel: ClientServerDrainChannelState | undefined;
+    let signalState: ClientServerDrainSignalState;
+    if (
+      this.cachedDrainChannel !== undefined &&
+      this.cachedDrainSignal === signal &&
+      this.cachedDrainChannelName === channelName
+    ) {
+      channel = this.cachedDrainChannel;
+      signalState = channel.signalState;
+    } else {
+      let existingSignalState = this.clientServerDrainStates.get(signal);
+      if (existingSignalState === undefined) {
+        const channels = new Map<string, ClientServerDrainChannelState>();
+        const created: ClientServerDrainSignalState = {
+          signal,
+          channels,
+          onAbort: () => {
+            for (const ch of channels.values()) this.startClientServerDrainObservation(ch);
+            if (
+              channels.size === 0 &&
+              this.clientServerDrainStates.get(signal)?.channels === channels
+            ) {
+              this.clientServerDrainStates.delete(signal);
+              if (this.cachedDrainSignal === signal) {
+                this.cachedDrainSignal = undefined;
+                this.cachedDrainChannelName = undefined;
+                this.cachedDrainChannel = undefined;
+              }
+            }
+          }
+        };
+        existingSignalState = created;
+        this.clientServerDrainStates.set(signal, created);
+        if (!signal.aborted) signal.addEventListener('abort', created.onAbort, { once: true });
+      }
+      signalState = existingSignalState;
+      channel = signalState.channels.get(channelName);
+      if (channel === undefined) {
+        channel = {
+          channelName,
+          signalState,
+          waitersHead: undefined,
+          waitersTail: undefined,
+          waiterCount: 0,
+          checking: false,
+          revision: 0
+        };
+        signalState.channels.set(channelName, channel);
+      }
+      this.cachedDrainSignal = signal;
+      this.cachedDrainChannelName = channelName;
+      this.cachedDrainChannel = channel;
+    }
+    if (waiter.drainChannel === channel) {
+      if (signal.aborted) signalState.onAbort();
+      return;
+    }
+    if (waiter.drainChannel !== undefined) {
+      this.disposeClientServerDrainWaiter(waiter);
+    }
+    waiter.drainChannel = channel;
+    const tail = channel.waitersTail;
+    if (tail === undefined) {
+      channel.waitersHead = waiter;
+    } else {
+      tail.drainNext = waiter;
+      waiter.drainPrev = tail;
+    }
+    channel.waitersTail = waiter;
+    channel.waiterCount += 1;
+    if (signal.aborted) signalState.onAbort();
+  }
+
+  private unlinkClientServerDrainWaiter(
+    channel: ClientServerDrainChannelState,
+    waiter: ClientServerDrainWaiter
+  ): boolean {
+    if (waiter.drainChannel !== channel) return false;
+    waiter.drainChannel = undefined;
+    const prev = waiter.drainPrev;
+    const next = waiter.drainNext;
+    waiter.drainPrev = undefined;
+    waiter.drainNext = undefined;
+    if (prev !== undefined) prev.drainNext = next;
+    else channel.waitersHead = next;
+    if (next !== undefined) next.drainPrev = prev;
+    else channel.waitersTail = prev;
+    channel.waiterCount -= 1;
+    return true;
+  }
+
+  /** @internal */
+  disposeClientServerDrainWaiter(waiter: ClientServerDrainWaiter | undefined): void {
+    if (waiter === undefined) return;
+    const channelState = waiter.drainChannel;
+    if (channelState === undefined) return;
+    if (!this.unlinkClientServerDrainWaiter(channelState, waiter)) return;
+    if (channelState.waiterCount === 0) this.disposeClientServerDrainChannel(channelState);
+  }
+
   private watchClientServerDrain(
     channelName: string,
     signal: AbortSignal | undefined,
@@ -199,51 +329,20 @@ export class ZLinkChannelOutboundOperations {
     onNoServingServer: () => void
   ): () => void {
     if (signal === undefined) return () => {};
-    let signalState = this.clientServerDrainStates.get(signal);
-    if (signalState === undefined) {
-      const channels = new Map<string, ClientServerDrainChannelState>();
-      const created: ClientServerDrainSignalState = {
-        signal,
-        channels,
-        onAbort: () => {
-          for (const channel of channels.values()) this.startClientServerDrainObservation(channel);
-          if (
-            channels.size === 0 &&
-            this.clientServerDrainStates.get(signal)?.channels === channels
-          )
-            this.clientServerDrainStates.delete(signal);
-        }
-      };
-      signalState = created;
-      this.clientServerDrainStates.set(signal, created);
-      if (!signal.aborted) signal.addEventListener('abort', created.onAbort, { once: true });
-    }
-
-    let channel = signalState.channels.get(channelName);
-    if (channel === undefined) {
-      channel = {
-        channelName,
-        signalState,
-        waiters: new Set(),
-        checking: false,
-        revision: 0
-      };
-      signalState.channels.set(channelName, channel);
-    }
-    const waiter = { onNoServingServer };
-    channel.waiters.add(waiter);
-    if (signal.aborted) signalState.onAbort();
-    const channelState = channel;
-    const dispose = () => {
-      if (!channelState.waiters.delete(waiter)) return;
-      if (channelState.waiters.size === 0) this.disposeClientServerDrainChannel(channelState);
+    const waiter: ClientServerDrainWaiter = {
+      drainChannel: undefined,
+      drainPrev: undefined,
+      drainNext: undefined,
+      onNoServingServer
     };
+    this.attachClientServerDrainWaiter(channelName, signal, waiter);
+    const dispose = (): void => this.disposeClientServerDrainWaiter(waiter);
     void admitted.then(dispose, dispose);
     return dispose;
   }
 
   private startClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
-    if (channel.waiters.size === 0) return;
+    if (channel.waiterCount === 0) return;
     if (channel.observation === undefined) {
       const observation = this.sockets.clientServerMonitoringSource(channel.channelName);
       channel.observation = observation;
@@ -253,7 +352,7 @@ export class ZLinkChannelOutboundOperations {
   }
 
   private checkClientServerDrain(channel: ClientServerDrainChannelState): void {
-    if (channel.waiters.size === 0 || channel.observation === undefined) return;
+    if (channel.waiterCount === 0 || channel.observation === undefined) return;
     if (channel.checking) {
       channel.revision += 1;
       return;
@@ -263,20 +362,24 @@ export class ZLinkChannelOutboundOperations {
       for (;;) {
         const seen = channel.revision;
         const targets = this.sockets.clientServerActiveTargets(channel.channelName);
-        if (channel.waiters.size === 0) return;
+        if (channel.waiterCount === 0) return;
         if (channel.revision !== seen) continue;
         const hasServingServer = targets.some(
           (target) => target.state === 'serving' && target.weight > 0
         );
         if (!hasServingServer) {
-          const waiters = [...channel.waiters];
-          for (const waiter of waiters) {
-            if (!channel.waiters.delete(waiter)) continue;
-            if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
+          const waiters: ClientServerDrainWaiter[] = [];
+          for (let w = channel.waitersHead; w !== undefined; w = w.drainNext) {
+            waiters.push(w);
+          }
+          for (let i = 0; i < waiters.length; i++) {
+            const waiter = waiters[i]!;
+            if (!this.unlinkClientServerDrainWaiter(channel, waiter)) continue;
+            if (channel.waiterCount === 0) this.disposeClientServerDrainChannel(channel);
             waiter.onNoServingServer();
           }
           if (channel.revision !== seen) continue;
-          if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
+          if (channel.waiterCount === 0) this.disposeClientServerDrainChannel(channel);
           return;
         }
         return;
@@ -296,16 +399,57 @@ export class ZLinkChannelOutboundOperations {
   private disposeClientServerDrainChannel(channel: ClientServerDrainChannelState): void {
     this.disposeClientServerDrainObservation(channel);
     channel.signalState.channels.delete(channel.channelName);
+    if (this.cachedDrainChannel === channel) {
+      this.cachedDrainSignal = undefined;
+      this.cachedDrainChannelName = undefined;
+      this.cachedDrainChannel = undefined;
+    }
     if (channel.signalState.channels.size > 0 || !channel.signalState.signal.aborted) return;
     channel.signalState.signal.removeEventListener('abort', channel.signalState.onAbort);
     this.clientServerDrainStates.delete(channel.signalState.signal);
   }
 
-  private drainingShutdownError(): ZLinkFrameworkException {
+  /** @internal */
+  drainingShutdownError(): ZLinkFrameworkException {
     return new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Host is draining outbound calls.'
     );
+  }
+
+  /** @internal */
+  traceClientServerTerminal(
+    channelName: string,
+    packetName: string | undefined,
+    correlationId: string | undefined,
+    ambientFlow: ReturnType<typeof currentFlowContext>,
+    result: ZLinkRuntimeMessageFlowResult
+  ): void {
+    if (ambientFlow === undefined) {
+      this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.ReplyReceived, result)?.trace({
+        surface: ZLinkDispatchErrorSurface.Channel,
+        messageKind: ZLinkDispatchMessageKind.Request,
+        channelName,
+        channelRouteKind: 'client_server',
+        serverRid: undefined,
+        packetName,
+        correlationId,
+        result
+      });
+      return;
+    }
+    runWithFlow(ambientFlow, () => {
+      this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.ReplyReceived, result)?.trace({
+        surface: ZLinkDispatchErrorSurface.Channel,
+        messageKind: ZLinkDispatchMessageKind.Request,
+        channelName,
+        channelRouteKind: 'client_server',
+        serverRid: undefined,
+        packetName,
+        correlationId,
+        result
+      });
+    });
   }
 
   /**
@@ -326,7 +470,22 @@ export class ZLinkChannelOutboundOperations {
     existing?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    const flowEnabled = this.dispatchServices.flowCreationEnabled();
+    if (!flowEnabled) {
+      return this.requestResultScoped<TReply>(
+        channelName,
+        packetName,
+        request,
+        timeoutMs,
+        signal,
+        metadata,
+        onAdmitted,
+        existing,
+        replyType,
+        false
+      );
+    }
+    return runWithOutboundFlow(true, () =>
       this.requestResultScoped<TReply>(
         channelName,
         packetName,
@@ -336,7 +495,8 @@ export class ZLinkChannelOutboundOperations {
         metadata,
         onAdmitted,
         existing,
-        replyType
+        replyType,
+        true
       )
     );
   }
@@ -346,32 +506,16 @@ export class ZLinkChannelOutboundOperations {
     packetName: string | undefined,
     request: unknown,
     timeoutMs: number | undefined,
-    signal?: AbortSignal,
-    metadata?: ReadonlyMap<string, string>,
-    onAdmitted?: () => void,
-    existing?: PendingOperation<unknown>,
-    replyType?: Type<TReply>
+    signal: AbortSignal | undefined,
+    metadata: ReadonlyMap<string, string> | undefined,
+    onAdmitted: (() => void) | undefined,
+    existing: PendingOperation<unknown> | undefined,
+    replyType: Type<TReply> | undefined,
+    flowEnabled: boolean
   ): ZLinkRequestResult<TReply> {
     let correlationId: string | undefined;
     let encoding = false;
-    const flowEnabled = this.dispatchServices.flowCreationEnabled();
     const ambientFlow = flowEnabled ? currentFlowContext() : undefined;
-    const traceTerminal = (result: ZLinkRuntimeMessageFlowResult): void => {
-      const emit = (): void => {
-        this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.ReplyReceived, result)?.trace({
-          surface: ZLinkDispatchErrorSurface.Channel,
-          messageKind: ZLinkDispatchMessageKind.Request,
-          channelName,
-          channelRouteKind: 'client_server',
-          serverRid: undefined,
-          packetName,
-          correlationId,
-          result
-        });
-      };
-      if (ambientFlow !== undefined) runWithFlow(ambientFlow, emit);
-      else emit();
-    };
     try {
       if (signal?.aborted === true) {
         throw signal.reason ?? createAbortError();
@@ -393,7 +537,8 @@ export class ZLinkChannelOutboundOperations {
         request,
         metadata ?? EMPTY_OUTBOUND_METADATA,
         deadlineUnixMs,
-        correlationId
+        correlationId,
+        flowEnabled
       );
       encoding = false;
       this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
@@ -455,11 +600,23 @@ export class ZLinkChannelOutboundOperations {
                 undefined,
                 true
               );
-              traceTerminal('succeeded');
+              this.traceClientServerTerminal(
+                channelName,
+                packetName,
+                correlationId,
+                ambientFlow,
+                'succeeded'
+              );
               return value;
             } catch (error) {
               if (!isRemoteChannelErrorReply(error))
-                traceTerminal(requestTerminalResult(error, signal));
+                this.traceClientServerTerminal(
+                  channelName,
+                  packetName,
+                  correlationId,
+                  ambientFlow,
+                  requestTerminalResult(error, signal)
+                );
               throw error;
             } finally {
               closeMessages(replyParts);
@@ -471,7 +628,13 @@ export class ZLinkChannelOutboundOperations {
             }
             const mapped = mapClientServerRequestError(channelName, error, signal);
             if (!isRemoteChannelErrorReply(mapped))
-              traceTerminal(requestTerminalResult(mapped, signal));
+              this.traceClientServerTerminal(
+                channelName,
+                packetName,
+                correlationId,
+                ambientFlow,
+                requestTerminalResult(mapped, signal)
+              );
             throw mapped;
           }
         );
@@ -480,7 +643,13 @@ export class ZLinkChannelOutboundOperations {
             ? decodedReply
             : raceWithAbortSignal(decodedReply, signal, () => {
                 if (finishPending()) {
-                  traceTerminal('cancelled');
+                  this.traceClientServerTerminal(
+                    channelName,
+                    packetName,
+                    correlationId,
+                    ambientFlow,
+                    'cancelled'
+                  );
                 }
               });
         return {
@@ -491,75 +660,53 @@ export class ZLinkChannelOutboundOperations {
         };
       }
       // Backpressured slow path (or caller-supplied existing operation in tests):
-      // register one logical entry bounded by the original deadline.
-      const operation = this.requests.begin(timeoutMs, signal, existing, deadlineMs, replyType);
-      const pending = this.requests.run<TReply>(
-        operation,
-        (receiver) => {
-          this.measureRequest(channelName, operation);
-          operation.mapCaller(
-            (value) => {
-              traceTerminal('succeeded');
-              return value;
-            },
-            (error) => {
-              if (!isRemoteChannelErrorReply(error))
-                traceTerminal(requestTerminalResult(error, signal));
-              throw error;
-            }
-          );
-          bindingRequestReply(
-            submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
-            receiver,
-            operation,
-            undefined,
-            onAdmitted
-          );
-        },
-        (raw) => {
-          const replyParts = raw as readonly Message[];
-          try {
-            return decodeChannelReply<TReply>(
-              replyParts,
-              this.codecs,
-              operation.replyType,
-              undefined,
-              true
-            );
-          } finally {
-            closeMessages(replyParts);
-          }
-        },
-        (error) => mapClientServerRequestError(channelName, error, signal)
+      // register one logical entry bounded by the original deadline and track
+      // lifecycle, admission, drain observation, and abort in one state object.
+      const operation = this.requests.begin<TReply>(
+        timeoutMs,
+        undefined,
+        existing,
+        deadlineMs,
+        replyType
       );
-      if (submission.result === SubmitResult.Backpressured) {
-        this.watchClientServerDrain(
+      let admission: ZLinkRequestAdmission | undefined;
+      if (existing === undefined || operation.isPending()) {
+        const state = new BackpressuredClientServerRequest<TReply>(
+          this,
+          operation,
+          this.pendingCounter(channelName),
+          this.codecs,
           channelName,
-          this.outboundDrainingSignal?.(),
-          submission.admitted,
-          () => {
-            const failure = this.drainingShutdownError();
-            if (operation.withdraw?.() === true) {
-              operation.fail(failure);
-              return;
-            }
-            void submission.admitted.then(
-              () => operation.fail(failure),
-              () => {}
-            );
-          }
+          packetName,
+          correlationId,
+          ambientFlow,
+          signal,
+          onAdmitted
         );
+        state.start(
+          submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
+          existing === undefined,
+          existing !== undefined
+        );
+        admission = state;
       }
       return {
-        pending,
+        pending: operation.promise,
         decode: identityRequestReply<TReply>,
         mapFailure: identityRequestReply,
-        operation: operation as PendingOperation<TReply>
+        operation,
+        ...(admission === undefined ? {} : { admission })
       };
     } catch (error) {
       // A payload that could not be encoded has its `encode_error` record only.
       if (!(encoding && isEncoderPayloadFailure(error)) && !isRemoteChannelErrorReply(error))
-        traceTerminal(requestTerminalResult(error, signal));
+        this.traceClientServerTerminal(
+          channelName,
+          packetName,
+          correlationId,
+          ambientFlow,
+          requestTerminalResult(error, signal)
+        );
       if (existing !== undefined && existing.isPending()) {
         const pending = this.requests.run<TReply>(
           existing,
@@ -609,7 +756,10 @@ export class ZLinkChannelOutboundOperations {
     event: unknown,
     metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
   ): ZLinkSubmitResult {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    if (!this.dispatchServices.flowCreationEnabled()) {
+      return this.tryPublishScoped(channelName, topic, packetName, event, metadata);
+    }
+    return runWithOutboundFlow(true, () =>
       this.tryPublishScoped(channelName, topic, packetName, event, metadata)
     );
   }
@@ -643,7 +793,10 @@ export class ZLinkChannelOutboundOperations {
     signal?: AbortSignal,
     metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
   ): Promise<ZLinkSubmitResult> {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    if (!this.dispatchServices.flowCreationEnabled()) {
+      return this.publishScoped(channelName, topic, packetName, event, signal, metadata);
+    }
+    return runWithOutboundFlow(true, () =>
       this.publishScoped(channelName, topic, packetName, event, signal, metadata)
     );
   }
@@ -679,7 +832,10 @@ export class ZLinkChannelOutboundOperations {
     message: unknown,
     metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
   ): Promise<ZLinkSubmitResult> {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    if (!this.dispatchServices.flowCreationEnabled()) {
+      return this.routeSubmitScoped(routerChannelId, targetNodeRid, packetName, message, metadata);
+    }
+    return runWithOutboundFlow(true, () =>
       this.routeSubmitScoped(routerChannelId, targetNodeRid, packetName, message, metadata)
     );
   }
@@ -739,7 +895,20 @@ export class ZLinkChannelOutboundOperations {
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>
   ): Promise<TReply> {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    if (!this.dispatchServices.flowCreationEnabled()) {
+      return this.routeRequestScoped<TReply>(
+        routerChannelId,
+        targetNodeRid,
+        packetName,
+        request,
+        timeoutMs,
+        signal,
+        metadata,
+        onAdmitted,
+        requestOperation
+      );
+    }
+    return runWithOutboundFlow(true, () =>
       this.routeRequestScoped<TReply>(
         routerChannelId,
         targetNodeRid,
@@ -870,7 +1039,8 @@ export class ZLinkChannelOutboundOperations {
     message: unknown,
     metadata: ReadonlyMap<string, string>,
     deadlineUnixMs?: number,
-    correlationId?: string
+    correlationId?: string,
+    flowEnabled = this.dispatchServices.flowCreationEnabled()
   ): Buffer {
     try {
       return encodeChannelRecordBufferAtDeadline(
@@ -884,7 +1054,7 @@ export class ZLinkChannelOutboundOperations {
         undefined,
         this.codecs,
         correlationId,
-        this.dispatchServices.flowCreationEnabled(),
+        flowEnabled,
         metadata
       );
     } catch (error) {
@@ -970,6 +1140,344 @@ export class ZLinkChannelOutboundOperations {
         throw error;
       }
     );
+  }
+}
+
+const enum BackpressuredRequestState {
+  WaitingAdmission = 0,
+  DrainDeferred = 1,
+  Admitted = 2,
+  Settled = 3
+}
+
+const enum AdmissionOutcome {
+  Pending = 0,
+  Confirmed = 1,
+  Failed = 2
+}
+
+/**
+ * Single state object for a backpressured (or externally-owned) ClientServer
+ * request. Consolidates four roles without per-request wrapper closures:
+ * 1. OperationObserver — receives registry-owned terminal failures (timeout,
+ *    shutdown, abort, drain, reply/admission errors) and runs cleanup once.
+ * 2. ZLinkRequestAdmission — backs the public `request.admitted` getter lazily.
+ * 3. ClientServerDrainWaiter — participates directly in the channel drain set.
+ * 4. EventListenerObject — listens to caller `AbortSignal` without allocating
+ *    an intermediate `AbortController`.
+ */
+class BackpressuredClientServerRequest<TReply>
+  implements
+    OperationObserver<TReply, unknown>,
+    ZLinkRequestAdmission,
+    ClientServerDrainWaiter,
+    EventListenerObject
+{
+  private state = BackpressuredRequestState.WaitingAdmission;
+  private pendingDecremented = false;
+  private signalAttached = false;
+  private useUpstreamMapper = false;
+  private drainFailure: ZLinkFrameworkException | undefined;
+  private admissionOutcome = AdmissionOutcome.Pending;
+  private admissionFailure: unknown;
+  private admittedPromise: Promise<void> | undefined;
+  private resolveAdmission: (() => void) | undefined;
+  private rejectAdmission: ((error: unknown) => void) | undefined;
+
+  /** Role 3 (DrainWaiter): active channel bucket while waiting for admission. */
+  drainChannel: ClientServerDrainChannelState | undefined;
+  drainPrev: ClientServerDrainWaiter | undefined;
+  drainNext: ClientServerDrainWaiter | undefined;
+
+  constructor(
+    private readonly outbound: ZLinkChannelOutboundOperations,
+    private readonly operation: PendingOperation<TReply>,
+    private readonly counter: { count: number },
+    private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
+    private readonly channelName: string,
+    private readonly packetName: string | undefined,
+    private readonly correlationId: string | undefined,
+    private readonly ambientFlow: ReturnType<typeof currentFlowContext>,
+    private readonly signal: AbortSignal | undefined,
+    private readonly onAdmitted: (() => void) | undefined
+  ) {}
+
+  /** Wires registry observation, abort listener, reply reaction, and admission/drain tracking. */
+  start(
+    submission: import('@zlink-systems/zlink').RequestSubmission,
+    attachSignal: boolean,
+    hasUpstreamMapper = false
+  ): void {
+    this.counter.count += 1;
+    this.useUpstreamMapper = hasUpstreamMapper;
+    if (hasUpstreamMapper) {
+      this.operation.mapCaller(
+        (value) => {
+          this.transitionSettled();
+          this.outbound.traceClientServerTerminal(
+            this.channelName,
+            this.packetName,
+            this.correlationId,
+            this.ambientFlow,
+            'succeeded'
+          );
+          this.confirm();
+          return value;
+        },
+        (error) => {
+          this.transitionSettled();
+          this.fail(error);
+          if (!isRemoteChannelErrorReply(error)) {
+            this.outbound.traceClientServerTerminal(
+              this.channelName,
+              this.packetName,
+              this.correlationId,
+              this.ambientFlow,
+              requestTerminalResult(error, this.signal)
+            );
+          }
+          throw error;
+        }
+      );
+    } else {
+      this.operation.setObserver(this);
+    }
+    void submission.reply.then(
+      (replyParts) => this.handleReply(replyParts as unknown as readonly Message[]),
+      (error) => this.handleReplyError(error)
+    );
+    if (submission.result === SubmitResult.Backpressured) {
+      withdrawWithOperation(submission, this.operation);
+      void submission.admitted.then(
+        () => this.handleAdmitted(),
+        (error) => this.handleAdmittedError(error)
+      );
+      if (this.attachAbortSignal(attachSignal)) return;
+      const drainSignal = this.outbound.drainingSignal();
+      this.outbound.attachClientServerDrainWaiter(this.channelName, drainSignal, this);
+      if (drainSignal?.aborted === true && !this.operation.isPending()) {
+        this.outbound.disposeClientServerDrainWaiter(this);
+      }
+      return;
+    }
+    if (this.attachAbortSignal(attachSignal)) return;
+    this.state = BackpressuredRequestState.Admitted;
+    try {
+      this.onAdmitted?.();
+    } catch (error) {
+      this.operation.fail(mapClientServerRequestError(this.channelName, error, this.signal));
+      return;
+    }
+    if (!this.isSettled()) this.confirm();
+  }
+
+  // --- Centralized state & resource transitions ---
+
+  private isSettled(): boolean {
+    return this.state === BackpressuredRequestState.Settled;
+  }
+
+  private transitionSettled(): void {
+    this.state = BackpressuredRequestState.Settled;
+    if (!this.pendingDecremented) {
+      this.pendingDecremented = true;
+      this.counter.count -= 1;
+    }
+    this.outbound.disposeClientServerDrainWaiter(this);
+    if (this.signalAttached) {
+      this.signalAttached = false;
+      this.signal?.removeEventListener('abort', this);
+    }
+  }
+
+  // --- Role 1: OperationObserver & reply/admission lifecycle ---
+
+  operationCompleted(): void {}
+
+  operationFailed(_id: bigint, reason: unknown): void {
+    this.transitionSettled();
+    this.fail(reason);
+    if (!isRemoteChannelErrorReply(reason)) {
+      try {
+        this.outbound.traceClientServerTerminal(
+          this.channelName,
+          this.packetName,
+          this.correlationId,
+          this.ambientFlow,
+          requestTerminalResult(reason, this.signal)
+        );
+      } catch (traceError) {
+        this.fail(traceError);
+        this.operation.rejectCaller(traceError);
+      }
+    }
+  }
+
+  /**
+   * Sole entry point for `replyParts`. Because `submission.reply` resolves at
+   * most once and both branches close `replyParts` unconditionally, every
+   * reply buffer is closed exactly once.
+   */
+  private handleReply(replyParts: readonly Message[]): void {
+    let decoded: TReply;
+    try {
+      decoded = decodeChannelReply<TReply>(
+        replyParts,
+        this.codecs,
+        this.operation.replyType,
+        undefined,
+        true
+      );
+    } catch (error) {
+      if (!this.isSettled()) this.operation.fail(error);
+      return;
+    } finally {
+      closeMessages(replyParts);
+    }
+    // Non-mapped ClientServer requests settle exclusively through this observer, so isSettled() tracks pending state.
+    if (this.isSettled() || (this.useUpstreamMapper && !this.operation.isPending())) return;
+    if (this.useUpstreamMapper) {
+      this.operation.complete(decoded);
+      return;
+    }
+    this.transitionSettled();
+    try {
+      this.outbound.traceClientServerTerminal(
+        this.channelName,
+        this.packetName,
+        this.correlationId,
+        this.ambientFlow,
+        'succeeded'
+      );
+    } catch (traceError) {
+      this.fail(traceError);
+      this.operation.takeFailure(traceError);
+      return;
+    }
+    this.confirm();
+    this.operation.complete(decoded);
+  }
+
+  private handleReplyError(error: unknown): void {
+    if (this.state === BackpressuredRequestState.Settled) return;
+    this.operation.fail(
+      mapClientServerRequestError(this.channelName, translateBindingResultError(error), this.signal)
+    );
+  }
+
+  private handleAdmitted(): void {
+    this.outbound.disposeClientServerDrainWaiter(this);
+    this.operation.withdraw = undefined;
+    if (this.state === BackpressuredRequestState.Settled) {
+      try {
+        this.onAdmitted?.();
+      } catch {
+        // Already settled before admitted microtask ran.
+      }
+      return;
+    }
+    const deferredDrainFailure =
+      this.state === BackpressuredRequestState.DrainDeferred ? this.drainFailure : undefined;
+    try {
+      this.onAdmitted?.();
+    } catch (error) {
+      this.operation.fail(mapClientServerRequestError(this.channelName, error, this.signal));
+      return;
+    }
+    if (this.isSettled()) return;
+    this.confirm();
+    if (deferredDrainFailure !== undefined) {
+      this.operation.fail(deferredDrainFailure);
+      return;
+    }
+    this.state = BackpressuredRequestState.Admitted;
+  }
+
+  private handleAdmittedError(error: unknown): void {
+    this.outbound.disposeClientServerDrainWaiter(this);
+    this.operation.withdraw = undefined;
+    if (this.state === BackpressuredRequestState.Settled) return;
+    this.operation.fail(
+      mapClientServerRequestError(
+        this.channelName,
+        translateBindingResultError(error, 'completion'),
+        this.signal
+      )
+    );
+  }
+
+  // --- Role 2: ZLinkRequestAdmission (lazy `request.admitted` backing) ---
+
+  confirm(): void {
+    if (this.admissionOutcome !== AdmissionOutcome.Pending) return;
+    this.admissionOutcome = AdmissionOutcome.Confirmed;
+    this.admittedPromise ??= completedRequestAdmission;
+    const resolve = this.resolveAdmission;
+    this.resolveAdmission = undefined;
+    this.rejectAdmission = undefined;
+    resolve?.();
+  }
+
+  fail(error: unknown): void {
+    if (this.admissionOutcome !== AdmissionOutcome.Pending) return;
+    this.admissionOutcome = AdmissionOutcome.Failed;
+    this.admissionFailure = error;
+    if (this.rejectAdmission !== undefined) {
+      const reject = this.rejectAdmission;
+      this.resolveAdmission = undefined;
+      this.rejectAdmission = undefined;
+      void this.admittedPromise!.catch(ignoreRequestAdmissionFailure);
+      reject(error);
+    }
+  }
+
+  observe(): Promise<void> {
+    if (this.admittedPromise === undefined) {
+      if (this.admissionOutcome === AdmissionOutcome.Confirmed) {
+        this.admittedPromise = completedRequestAdmission;
+      } else if (this.admissionOutcome === AdmissionOutcome.Failed) {
+        this.admittedPromise = Promise.reject(this.admissionFailure);
+        void this.admittedPromise.catch(ignoreRequestAdmissionFailure);
+      } else {
+        this.admittedPromise = new Promise<void>((resolve, reject) => {
+          this.resolveAdmission = resolve;
+          this.rejectAdmission = reject;
+        });
+      }
+    }
+    return this.admittedPromise;
+  }
+
+  // --- Role 3: ClientServerDrainWaiter ---
+
+  onNoServingServer(): void {
+    if (this.state !== BackpressuredRequestState.WaitingAdmission) return;
+    const failure = this.outbound.drainingShutdownError();
+    if (this.operation.withdraw?.() === true) {
+      this.operation.fail(failure);
+      return;
+    }
+    this.drainFailure = failure;
+    this.state = BackpressuredRequestState.DrainDeferred;
+  }
+
+  // --- Role 4: EventListenerObject (caller AbortSignal) ---
+
+  private attachAbortSignal(attachSignal: boolean): boolean {
+    if (!attachSignal || this.signal === undefined) return false;
+    if (this.signal.aborted) {
+      this.handleEvent();
+      return true;
+    }
+    this.signalAttached = true;
+    this.signal.addEventListener('abort', this, { once: true });
+    return false;
+  }
+
+  handleEvent(): void {
+    this.signalAttached = false;
+    if (this.state === BackpressuredRequestState.Settled) return;
+    this.operation.fail(this.signal?.reason ?? createAbortError());
   }
 }
 

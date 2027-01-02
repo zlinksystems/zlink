@@ -12,7 +12,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReclaimsAbandonedAggregateOnFirstUse()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var abandoned = await SeedRuntimeStagingAggregateAsync(inner);
         var fence = new ZLinkAggregateFence(abandoned.AggregateId, abandoned.AggregateGeneration);
         var repository = new ZLinkProviderLocationRepository(inner);
@@ -46,7 +46,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task AggregatePrepareRestartsAfterInterruptedPublication(bool interruptAtClaim)
     {
         var clock = new ManualTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var inner = new ZLinkInMemoryLocationStore(clock);
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider, clock);
         var abandoned = await CreateRuntimeAggregateRequestAsync(
@@ -108,7 +108,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task AggregatePrepareConflictsWithDifferentRequestForSameFence(bool raceClaim)
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var competitor = await StartedRepositoryAsync(inner);

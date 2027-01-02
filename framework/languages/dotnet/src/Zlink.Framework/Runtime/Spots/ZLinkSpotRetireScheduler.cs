@@ -491,6 +491,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             IReadOnlyList<ZLinkAcceptedWorkRecord> committedHeld = [];
             var committed = false;
             var stageStarted = false;
+            var relayReadyAccepted = false;
             var targetPublished = false;
             ulong targetAuthorityOwnerGeneration = 0;
             var messageFollowStarted = false;
@@ -756,7 +757,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                     && exception is not ZLinkFrameworkException { FrameworkFailureCode: > 0 }
                 )
                 {
-                    return await ReconcileUncertainCommitAsync().ConfigureAwait(false);
+                    return await ReconcileUncertainCommitAsync(exception).ConfigureAwait(false);
                 }
                 try
                 {
@@ -775,8 +776,18 @@ internal sealed class ZLinkSpotRetireScheduler(
                     );
                 }
             }
-            async ValueTask<ZLinkRelocationUnitResult> ReconcileUncertainCommitAsync()
+            async ValueTask<ZLinkRelocationUnitResult> ReconcileUncertainCommitAsync(
+                Exception trigger
+            )
             {
+                var preservedReason =
+                    !relayReadyAccepted
+                    && MapFailureReason(trigger, committed: false)
+                        == ZLinkFrameworkRelocationReason.DeadlineExceeded
+                        ? ZLinkFrameworkRelocationReason.DeadlineExceeded
+                        : ZLinkFrameworkRelocationReason.RelocationFailed;
+                if (!relayReadyAccepted && published is not null)
+                    published = published with { PreserveImmediately = true };
                 try
                 {
                     // StageAsync may have published the target before its ACK
@@ -787,7 +798,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 }
                 catch (ZLinkCanonicalRelocationDurablyAbortedException)
                 {
-                    return await RestorePreservedSourceAsync().ConfigureAwait(false);
+                    return await RestorePreservedSourceAsync(preservedReason).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -803,7 +814,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                 }
             }
 
-            async ValueTask<ZLinkRelocationUnitResult> RestorePreservedSourceAsync()
+            async ValueTask<ZLinkRelocationUnitResult> RestorePreservedSourceAsync(
+                ZLinkFrameworkRelocationReason reason =
+                    ZLinkFrameworkRelocationReason.RelocationFailed
+            )
             {
                 committed = false;
                 try
@@ -811,7 +825,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                     await AbortUncommittedAsync().ConfigureAwait(false);
                     metric.CompleteSource(ZLinkSourceSettlement.SourcePreserved);
                     return ZLinkRelocationUnitResult.Terminal(
-                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        reason,
                         ZLinkRelocationCommitKnowledge.NotCommitted,
                         sourceTerminalized: true
                     );
@@ -828,6 +842,7 @@ internal sealed class ZLinkSpotRetireScheduler(
 
             async ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>> FreezeBoundaryAsync()
             {
+                relayReadyAccepted = true;
                 var result = await activation
                     .FreezeRelocationIngressAsync(seal!)
                     .ConfigureAwait(false);

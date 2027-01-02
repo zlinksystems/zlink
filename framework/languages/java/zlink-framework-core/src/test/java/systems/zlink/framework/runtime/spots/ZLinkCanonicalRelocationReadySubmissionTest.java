@@ -50,7 +50,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
@@ -120,7 +120,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-ready-race";
         String authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationOwnerToken sourceOwner = owner(locations, "source-owner");
         ZLinkLocationOwnerToken targetOwner = owner(locations, "target-owner");
         locations
@@ -181,6 +181,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
 
         AtomicInteger commits = new AtomicInteger();
         AtomicInteger authorityAborts = new AtomicInteger();
+        CompletableFuture<Void> preserveStarted = new CompletableFuture<>();
+        CompletableFuture<Void> allowPreserve = new CompletableFuture<>();
         ZLinkLocationRepository observedLocations =
                 (ZLinkLocationRepository)
                         Proxy.newProxyInstance(
@@ -193,11 +195,31 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                             return CompletableFuture.failedFuture(
                                                     new ZLinkFrameworkException(
                                                             ZLinkFrameworkErrorKind.DATA_LOST,
-                                                            "Location Store capacity record is inconsistent"));
+                                                            "Location Store capacity record is"
+                                                                    + " inconsistent"));
                                         }
                                     } else if (ZLinkAggregateRelocationCoordinatorTestAccess
                                             .isStandaloneAbort(method, args)) {
                                         authorityAborts.incrementAndGet();
+                                        if (preserve) {
+                                            preserveStarted.complete(null);
+                                            return allowPreserve.thenCompose(
+                                                    ignored -> {
+                                                        try {
+                                                            return (CompletionStage<?>)
+                                                                    method.invoke(locations, args);
+                                                        } catch (
+                                                                InvocationTargetException failure) {
+                                                            return CompletableFuture.failedFuture(
+                                                                    failure.getCause());
+                                                        } catch (
+                                                                ReflectiveOperationException
+                                                                        failure) {
+                                                            return CompletableFuture.failedFuture(
+                                                                    failure);
+                                                        }
+                                                    });
+                                        }
                                     }
                                     try {
                                         return method.invoke(locations, args);
@@ -423,57 +445,73 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 retainedExpiry.add(new ScheduledExpiry(deadline, cleanup))));
 
         if (preserve) {
-            var deadline = Instant.now().plusSeconds(1);
-            var settled =
-                    ZLinkRelocationHandOff.run(
-                                    source.get(),
-                                    request,
-                                    ignored -> {
-                                        throw new AssertionError("no relay without READY");
-                                    },
-                                    Duration.ofSeconds(1),
-                                    deadline,
-                                    new ZLinkRelocationMetricOperation(request, System.nanoTime()),
-                                    null,
-                                    null,
-                                    () ->
-                                            CompletableFuture.failedFuture(
-                                                    new AssertionError("explicit rejection")),
-                                    () ->
-                                            CompletableFuture.failedFuture(
-                                                    new AssertionError("early abort")),
-                                    (restore, failure) ->
-                                            ZLinkRelocationHandOff.failAfter(
-                                                    restore.get(), failure),
-                                    () -> CompletableFuture.completedFuture(null),
-                                    settlement -> {
-                                        assertEquals(
-                                                ZLinkRelocationTransitionClient.Settlement
-                                                        .SOURCE_PRESERVED,
-                                                settlement.outcome());
-                                        assertFalse(Instant.now().isBefore(deadline));
-                                        return CompletableFuture.completedFuture(null);
-                                    },
-                                    cleanup -> cleanup)
-                            .toCompletableFuture();
-            byte[] original = rejectedReady.get(3, TimeUnit.SECONDS);
-            assertEquals(1, target.get().attemptCountsForTest().targets());
-            assertFalse(settled.isDone());
-            var duplicate =
-                    ZLinkCanonicalRelocationProtocolTest.applyControl(
-                                    target.get(),
-                                    sourceRid,
-                                    2L,
-                                    ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                                    submittedPrepare.get())
-                            .toCompletableFuture()
-                            .get(3, TimeUnit.SECONDS);
-            assertArrayEquals(original, duplicate);
-            assertEquals(1, targetEndpoint.staged.get());
-            assertEquals(0, targetEndpoint.aborted.get());
-            settled.get(5, TimeUnit.SECONDS);
-            targetEndpoint.ended.get(5, TimeUnit.SECONDS);
-            assertEquals(1, targetEndpoint.aborted.get());
+            var deadline = Instant.now().plusSeconds(5);
+            try {
+                var settled =
+                        ZLinkRelocationHandOff.run(
+                                        source.get(),
+                                        request,
+                                        ignored -> {
+                                            throw new AssertionError("no relay without READY");
+                                        },
+                                        Duration.ofSeconds(1),
+                                        deadline,
+                                        new ZLinkRelocationMetricOperation(
+                                                request, System.nanoTime()),
+                                        null,
+                                        null,
+                                        () ->
+                                                CompletableFuture.failedFuture(
+                                                        new AssertionError("explicit rejection")),
+                                        () ->
+                                                CompletableFuture.failedFuture(
+                                                        new AssertionError("early abort")),
+                                        (restore, failure) ->
+                                                ZLinkRelocationHandOff.failAfter(
+                                                        restore.get(), failure),
+                                        () -> CompletableFuture.completedFuture(null),
+                                        settlement -> {
+                                            assertEquals(
+                                                    ZLinkRelocationTransitionClient.Settlement
+                                                            .SOURCE_PRESERVED,
+                                                    settlement.outcome());
+                                            assertTrue(
+                                                    allowPreserve.isDone(),
+                                                    "source opens only after Preserve confirms");
+                                            assertTrue(
+                                                    Instant.now().isBefore(deadline),
+                                                    "missing PREPARE reply starts Preserve before"
+                                                            + " restoreDeadline");
+                                            return CompletableFuture.completedFuture(null);
+                                        },
+                                        cleanup -> cleanup)
+                                .toCompletableFuture();
+                byte[] original = rejectedReady.get(3, TimeUnit.SECONDS);
+                preserveStarted.get(3, TimeUnit.SECONDS);
+                assertTrue(
+                        Instant.now().isBefore(deadline),
+                        "Preserve must start immediately before restoreDeadline");
+                assertEquals(1, target.get().attemptCountsForTest().targets());
+                assertFalse(settled.isDone(), "source must stay closed until Preserve confirms");
+                var duplicate =
+                        ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                        target.get(),
+                                        sourceRid,
+                                        2L,
+                                        ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                        submittedPrepare.get())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS);
+                assertArrayEquals(original, duplicate);
+                assertEquals(1, targetEndpoint.staged.get());
+                assertEquals(0, targetEndpoint.aborted.get());
+                allowPreserve.complete(null);
+                settled.get(5, TimeUnit.SECONDS);
+                targetEndpoint.ended.get(5, TimeUnit.SECONDS);
+                assertEquals(1, targetEndpoint.aborted.get());
+            } finally {
+                allowPreserve.complete(null);
+            }
             var late =
                     ZLinkCanonicalRelocationProtocolTest.applyControl(
                                     target.get(),
@@ -685,7 +723,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
     }
 
     private static ZLinkLocationOwnerToken owner(
-            ZLinkInMemoryLocationStore locations, String ownerId) {
+            ZLinkInMemoryLocationRepository locations, String ownerId) {
         return assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
                         locations
@@ -846,7 +884,9 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                                             terminal.accept(
                                                                                     null,
                                                                                     new IllegalStateException(
-                                                                                            "READY transport rejected"));
+                                                                                            "READY"
+                                                                                                    + " transport"
+                                                                                                    + " rejected"));
                                                                         } else {
                                                                             terminal.accept(
                                                                                     reply, failure);

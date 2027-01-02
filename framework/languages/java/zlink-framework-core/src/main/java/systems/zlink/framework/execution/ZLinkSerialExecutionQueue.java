@@ -13,7 +13,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -398,6 +397,7 @@ public final class ZLinkSerialExecutionQueue {
         private final ZLinkSerialExecutionQueue spot;
         private final ConcurrentLinkedQueue<SharedTurn> ready = new ConcurrentLinkedQueue<>();
         private final AtomicInteger owned = new AtomicInteger();
+        private ZLinkSerialExecutionQueue pausedMailbox;
         private volatile BoundarySet pendingBoundary;
 
         private record BoundarySet(
@@ -523,15 +523,17 @@ public final class ZLinkSerialExecutionQueue {
             if (reserved == null) return null;
             for (var member : reserved.members().entrySet()) {
                 ZLinkSerialExecutionQueue mailbox = member.getKey();
-                mailbox.materializePublished();
-                if (mailbox.active != null
-                        || mailbox.suspendedLifecycle != null
-                        || mailbox.suspendedContinuations() != 0
-                        || !mailbox.continuationPending.isEmpty()
-                        || mailbox.lifecyclePending.peekFirst() == null
-                        || mailbox.lifecyclePending.peekFirst().relocationBoundary
-                                != member.getValue()) {
-                    return null;
+                synchronized (mailbox) {
+                    mailbox.materializePublished();
+                    if (mailbox.active != null
+                            || mailbox.suspendedLifecycle != null
+                            || mailbox.suspendedContinuations() != 0
+                            || !mailbox.continuationPending.isEmpty()
+                            || mailbox.lifecyclePending.peekFirst() == null
+                            || mailbox.lifecyclePending.peekFirst().relocationBoundary
+                                    != member.getValue()) {
+                        return null;
+                    }
                 }
             }
             for (var member : reserved.members().entrySet()) {
@@ -620,6 +622,19 @@ public final class ZLinkSerialExecutionQueue {
                 if (!stage.toCompletableFuture().isDone()) {
                     continueAfter(stage);
                     return;
+                }
+                if (pausedMailbox != null) {
+                    ZLinkSerialExecutionQueue mailbox = pausedMailbox;
+                    pausedMailbox = null;
+                    owned.set(0);
+                    // Only the gate owner may inspect the materialized lanes. A racing owner
+                    // must receive the retry through the concurrent ready queue instead.
+                    if (!owned.compareAndSet(0, 1)) {
+                        post(mailbox);
+                        return;
+                    }
+                    mailbox.materializePublished();
+                    if (mailbox.nextCandidate() != null) post(mailbox);
                 }
                 if (spot.ownerTimeBudgetNanos > 0
                         && System.nanoTime() - startedAtNanos >= spot.ownerTimeBudgetNanos) {
@@ -1446,12 +1461,6 @@ public final class ZLinkSerialExecutionQueue {
         if (timerOwner != null) timerOwner.requireStartedExecution(application);
     }
 
-    private boolean entryPaused(Entry entry) {
-        if (entry == null || isLifecycleTurn(entry)) return false;
-        ZLinkSerialExecutionQueue mailbox = entry.ownerMailbox == null ? this : entry.ownerMailbox;
-        return ownerPaused(mailbox.timerOwner == null ? mailbox : mailbox.timerOwner);
-    }
-
     private void restorePaused(Entry entry) {
         if (sharedSpotGate != null) {
             if (active != entry) return;
@@ -1464,9 +1473,7 @@ public final class ZLinkSerialExecutionQueue {
                 applicationPending.addFirst(entry);
                 updatePendingApplicationTailDurable();
             }
-            if (!entryPaused(entry)) {
-                sharedSpotGate.post(this);
-            }
+            sharedSpotGate.pausedMailbox = this;
             return;
         }
         boolean schedule;
@@ -3447,7 +3454,9 @@ public final class ZLinkSerialExecutionQueue {
                         && !(systems.zlink.framework.runtime.internal.handlers
                                         .ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
                                 instanceof ApplicationTurn)
-                        && !(stage instanceof ZLinkServiceOperationRegistry.Operation<?>)
+                        && !(stage
+                                instanceof
+                                ZLinkServiceCompletionDispatcher.SelfDispatchedCompletion)
                 ? ZLinkServiceCompletionDispatcher.deliver(stage)
                 : managed;
     }

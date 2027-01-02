@@ -15,7 +15,7 @@ namespace Zlink.Framework.UnitTests;
 /// Location runtime spec §5: work a local queue accepted before the gate paused runs exactly once
 /// after the gate reopens, without another message arriving to wake its queue.
 /// </summary>
-public sealed class HeldWorkResumeTests
+public sealed partial class HeldWorkResumeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
@@ -371,6 +371,74 @@ public sealed class HeldWorkResumeTests
         await host.ConfirmAllAsync();
 
         Assert.Equal("count", await request.WaitAsync(Limit));
+        Assert.Equal(1, host.Probe.Asked);
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task ARequestExpiredAtReopeningReleasesTheMailbox(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        var lane = await host.OccupyMailboxLaneAsync();
+        var dispatched = host.Probe.ObserveDispatch();
+        var request = host.Ask("count", TimeSpan.FromSeconds(1));
+        await dispatched.WaitAsync(Limit);
+        await host.PauseAsync();
+        await lane.ReleaseAsync();
+        Assert.True(
+            SpinWait.SpinUntil(() => host.Actor._dispatchMailbox.PendingRequestCount == 1, Limit)
+        );
+        Assert.Equal(0, host.Probe.Asked);
+        await host.ConfirmAllAsync();
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+        Assert.Equal(0, host.Probe.Asked);
+        await host.FlushMailboxAsync().WaitAsync(Limit);
+        Assert.Equal(0, host.Actor._dispatchMailbox.PendingRequestCount);
+        Assert.Equal("count", await host.Ask("count").WaitAsync(Limit));
+        Assert.Equal(1, host.Probe.Asked);
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task MemberRequestAdmissionFollowsLocationSectionFive(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        var release = NewSignal();
+        var occupant = await host.OccupyActorLaneAsync(release.Task);
+        Task<string> request;
+        try
+        {
+            request = host.Ask("count", TimeSpan.FromSeconds(1));
+            host.AwaitQueuedBehind(occupant);
+            await host.PauseAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        if (mode == ZLinkUserSpotExecutionMode.SpotWide)
+            await occupant.Record.HeldByPause.WaitAsync(Limit);
+        else
+            await occupant.Completion.WaitAsync(Limit);
+        Assert.False(request.IsCompleted);
+        await host.ConfirmAllAsync();
+        await occupant.Completion.WaitAsync(Limit);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+        Assert.Equal(0, host.Probe.Asked);
+        await host.FlushMemberQueuesAsync();
+        Assert.Equal(0, host.Probe.Asked);
+        Assert.Equal(0, host.Actor._dispatchMailbox.PendingRequestCount);
+        Assert.Equal("count", await host.Ask("count").WaitAsync(Limit));
         Assert.Equal(1, host.Probe.Asked);
     }
 
@@ -1511,7 +1579,7 @@ public sealed class HeldWorkResumeTests
     /// </summary>
     private sealed class RecoveryHost : IAsyncDisposable
     {
-        private readonly ControllableTimeProvider _time = new();
+        private readonly ControllableTimeProvider _time;
         private readonly LocationRuntimeTests.OutageLeaseStore _store;
         private readonly ZLinkLocationOptions _options = null!;
         private readonly ServiceProvider _services;
@@ -1529,6 +1597,7 @@ public sealed class HeldWorkResumeTests
             internal TaskCompletionSource Resumed { get; } = NewSignal();
         }
 
+        internal ControllableTimeProvider Clock => _time;
         internal HeldProbe Probe { get; } = new();
         internal ZLinkFrameworkRuntime Runtime { get; }
         internal ZLinkActorRuntimeState Actor { get; private set; } = null!;
@@ -1538,9 +1607,10 @@ public sealed class HeldWorkResumeTests
 
         internal void Called() => Interlocked.Increment(ref _calls);
 
-        private RecoveryHost(ZLinkUserSpotExecutionMode mode)
+        private RecoveryHost(ZLinkUserSpotExecutionMode mode, DateTimeOffset? initialUtcNow = null)
         {
-            _store = new(new ZLinkInMemoryLocationStore(_time));
+            _time = new(initialUtcNow);
+            _store = new(new ZLinkInMemoryLocationRepository(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
             services.AddZLinkFramework(builder =>
@@ -1583,10 +1653,11 @@ public sealed class HeldWorkResumeTests
             ZLinkUserSpotExecutionMode mode,
             bool instance = false,
             bool joined = true,
-            bool withNext = false
+            bool withNext = false,
+            DateTimeOffset? initialUtcNow = null
         )
         {
-            var host = new RecoveryHost(mode);
+            var host = new RecoveryHost(mode, initialUtcNow);
             try
             {
                 await host.InitializeAsync(instance, joined, withNext);
@@ -1932,12 +2003,12 @@ public sealed class HeldWorkResumeTests
                 )
                 .AsTask();
 
-        internal Task<string> Ask(string request) =>
+        internal Task<string> Ask(string request, TimeSpan? timeout = null) =>
             _services
                 .GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(Actor.ActorId, request)
                 // Recovery advances the test clock past the lease lifetime.
-                .Timeout(TimeSpan.FromHours(1))
+                .Timeout(timeout ?? TimeSpan.FromHours(1))
                 .Async<string>()
                 .AsTask();
 

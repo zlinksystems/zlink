@@ -25,7 +25,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -46,7 +46,7 @@ final class ZLinkSpotOutboundTurnTest {
     void actorPacketAndDisconnectRetainSpotGateUntilCallbackCompletes(boolean disconnect)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://outbound-turn-" + System.nanoTime())
@@ -124,7 +124,7 @@ final class ZLinkSpotOutboundTurnTest {
     @Test
     void entryDisconnectCallbackSharesTheSpotGateWithTheHandlersOfTheEntrySpot() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://entry-disconnect-gate-" + System.nanoTime())
@@ -214,7 +214,7 @@ final class ZLinkSpotOutboundTurnTest {
     private static void assertDisconnectReturnsPermit(boolean joinUserSpot) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://disconnect-permit-" + System.nanoTime())

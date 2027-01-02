@@ -27,11 +27,12 @@
 namespace zlink::framework::runtime::stateful
 {
 
-protocol::frozen_application_record_t
-accepted_actor_record (const protocol::actor_message_header_t &header,
-                       protocol::request_source_fence_t source,
-                       protocol::application_payload_t application,
-                       bool request)
+protocol::frozen_application_record_t accepted_actor_record (
+  const protocol::actor_message_header_t &header,
+  protocol::request_source_fence_t source,
+  protocol::application_payload_t application,
+  bool request,
+  std::optional<std::chrono::steady_clock::time_point> received_request_deadline)
 {
     protocol::frozen_application_record_t record;
     record.kind = request ? protocol::frozen_record_kind_t::actor_request
@@ -54,6 +55,8 @@ accepted_actor_record (const protocol::actor_message_header_t &header,
     record.operation_kind = request ? service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST
                                     : service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
     record.reply_route_id = header.correlation;
+    record.deadline_unix_ms = request ? header.deadline_unix_ms : std::nullopt;
+    record.received_request_deadline = request ? received_request_deadline : std::nullopt;
     record.body = protocol::frozen_actor_application_body_t{header.target, std::move (application)};
     return record;
 }
@@ -831,9 +834,17 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                 local_bs_guard.transport = _transport;
                 local_bs_guard.op = local_bs_op;
             }
+            const auto wire_deadline =
+              application.application
+                  && application.application->packet_name ()
+                       == protocol::session_disconnected_packet_name
+                ? mesh::raw_mesh_node_owner_t::actor_wire_deadline_t::omitted ()
+                : mesh::raw_mesh_node_owner_t::actor_wire_deadline_t::relayed (
+                    application.deadline_unix_ms);
             sent = co_await _transport->request_to_actor (
               target_routing_id, application.source_actor, target, *application.application, window,
-              std::move (complete), application.operation, session, std::nullopt, hop);
+              std::move (complete), application.operation, session, std::nullopt, hop, {}, {}, {},
+              foundation::operation_scope_t::request, {}, wire_deadline);
             if (sent)
                 local_bs_guard.transport = nullptr;
         } else {
@@ -1075,7 +1086,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 actor_header->target = std::move (accepted_target);
                 frozen = accepted_actor_record (
                   *actor_header, accepted_authority->source, std::move (payload),
-                  *application_command == protocol::service_command_t::kActorRequest);
+                  *application_command == protocol::service_command_t::kActorRequest,
+                  prepared->application_route->received_request_deadline);
             } else {
                 auto accepted_target = spot_header->target;
                 accepted_target.owner_lease_generation =
@@ -1420,6 +1432,8 @@ raw_stateful_dispatch_t::accepted_actor_authority (
     query.requested_authority_owner_generation = actor.target.authority_owner_generation;
     query.requested_object_generation = actor.target.object_generation;
     query.direct_actor_message = !actor.bound_session_source && actor.message_follow_hop_count == 0;
+    query.direct_bound_session_send =
+      !request && actor.bound_session_source && actor.message_follow_hop_count == 0;
     // Session binding §7 checks the body in the Actor turn, even after Message Follow.
     // Keep an already accepted sender for relocation replies, but never wait for a
     // departed Session owner's descriptor to admit a disconnect.

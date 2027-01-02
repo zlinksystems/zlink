@@ -4,11 +4,13 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { Message } = require('@zlink-systems/zlink');
-const { ZLinkFrameworkErrorKind, ZLinkSpotKind } = require('../../packages/framework/dist');
-const internal = require('../../packages/framework/dist/internal');
 const {
-  ZLinkLocationRuntime
-} = require('../../packages/framework/dist/runtime/locations/runtime');
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  ZLinkSpotKind
+} = require('../../packages/framework/dist');
+const internal = require('../../packages/framework/dist/internal');
+const { ZLinkLocationRuntime } = require('../../packages/framework/dist/runtime/locations/runtime');
 const {
   runActorHandlerWithDeferredJoins
 } = require('../../packages/framework/dist/runtime/actors/actor-join-deferred-scope');
@@ -16,8 +18,14 @@ const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
 const {
-  ZLinkHostServiceRelocationRuntime
+  ZLinkHostServiceRelocationRuntime,
+  classifyPreReadyUnknownActorJoinFailure
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
+const {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -336,7 +344,17 @@ for (const status of ['accepted', 'failed']) {
   });
 }
 
-async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery }) {
+async function runSourcePreservedCoordinatorRecovery(
+  t,
+  {
+    discardBeforeRecovery,
+    sendControlOverride,
+    sendRelocationStateChunksOverride,
+    deadlineAtMs,
+    realSettleSourceAuthority = false,
+    holdPreserve = false
+  }
+) {
   const h = await createDiscardedJoinHarness(t);
   const diagnostics = [];
   t.mock.method(messageFlowDelivery(), 'submit', (_lease, record) => {
@@ -344,6 +362,9 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   });
   let claimReleased = 0;
   let sourceAborted = 0;
+  let preserveCalls = 0;
+  const preserveStarted = deferred();
+  const releasePreserve = deferred();
   h.state.setJoinedSpot('entry', undefined, 1n, 1n);
 
   const key = encodeAuthorityKey('actor', 'actor-1');
@@ -437,6 +458,16 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
         };
       },
       async compareExchangeAuthority(_key, _expectedVersion, mutation) {
+        if (
+          mutation.generationTransition === 'preserve' &&
+          mutation.relocation?.phase === 'aborted'
+        ) {
+          preserveCalls += 1;
+          preserveStarted.resolve();
+          if (holdPreserve) {
+            await releasePreserve.promise;
+          }
+        }
         authorityVersion += 1;
         const storeVersion = { value: `source-version-${authorityVersion}` };
         currentAuthority = {
@@ -445,6 +476,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
           relocation: mutation.relocation
         };
         return {
+          ...currentAuthority,
           kind: 'stored',
           storeVersion,
           snapshot: currentAuthority,
@@ -455,22 +487,26 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   });
   t.after(() => runtime.dispose());
   runtime.waitForRelocationBudgetHeadroom = async () => {};
-  runtime.sendRelocationStateChunks = async () => {};
+  runtime.sendRelocationStateChunks = sendRelocationStateChunksOverride ?? (async () => {});
   const recoveryEntered = deferred();
   const releaseRecovery = deferred();
-  runtime.sendControl = async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
-    await onSubmitted(signal);
-    return {
-      kind: 'ready',
-      relocation: request.relocation,
-      targetAttemptGeneration: request.targetAttemptGeneration,
-      coordinator: request.coordinator,
-      target: request.target,
-      object: request.object,
-      senderRole: 'target'
-    };
-  };
-  runtime.settleSourceAuthority = async () => 'source';
+  runtime.sendControl =
+    sendControlOverride ??
+    (async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      return {
+        kind: 'ready',
+        relocation: request.relocation,
+        targetAttemptGeneration: request.targetAttemptGeneration,
+        coordinator: request.coordinator,
+        target: request.target,
+        object: request.object,
+        senderRole: 'target'
+      };
+    });
+  if (!realSettleSourceAuthority) {
+    runtime.settleSourceAuthority = async () => 'source';
+  }
   runtime.releaseSourceAuthority = async (_envelope, _primary, onRelease) => {
     recoveryEntered.resolve();
     await releaseRecovery.promise;
@@ -478,7 +514,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     return true;
   };
 
-  const moved = await runtime.relocateActorJoin({
+  const movedPromise = runtime.relocateActorJoin({
     meshName: 'mesh',
     actor: h.actor,
     state: h.state,
@@ -493,18 +529,37 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     relocationId: '00000000-0000-0000-0000-000000000001',
     operationId: { high: 9n, low: discardBeforeRecovery ? 1n : 2n },
     completionRequested: true,
+    deadlineAtMs,
     releaseClaim: () => {
       claimReleased += 1;
     }
   });
+  movedPromise.catch(() => {});
+  if (holdPreserve) {
+    await Promise.race([
+      preserveStarted.promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Timed out waiting for immediate Preserve')), 1_500)
+      )
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(h.completions.length, 0);
+    assert.equal(sourceAborted, 0);
+    releasePreserve.resolve();
+  }
   await recoveryEntered.promise;
   if (discardBeforeRecovery) {
     await h.loseLeaseAndReclaim();
   }
   releaseRecovery.resolve();
-  await assert.rejects(moved.sourceCleanup(), /Relocation aborted\./);
+  if (sendControlOverride === undefined && sendRelocationStateChunksOverride === undefined) {
+    const moved = await movedPromise;
+    await assert.rejects(moved.sourceCleanup(), /Relocation aborted\./);
+  } else {
+    await assert.rejects(movedPromise, (err) => err instanceof ZLinkBackendResultError);
+  }
 
-  return { h, diagnostics, claimReleased, sourceAborted };
+  return { h, diagnostics, claimReleased, sourceAborted, preserveCalls, runtime };
 }
 
 test('Location runtime §5.1: source-preserved Join failure omits onJoinCompleted after discard and releases claim', async (t) => {
@@ -537,4 +592,303 @@ test('Location runtime §5.1: source-preserved Join failure before discard invok
   );
   assert.equal(claimReleased, 1);
   assert.equal(sourceAborted, 1);
+});
+
+test('Relocation flow §9: pre-ready connection loss preserved on source reports Unavailable even after deadline', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.NotConnected);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
+});
+
+test('Relocation flow §9: pre-ready deadline expiry preserved on source reports DeadlineExceeded', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.TimedOut);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+});
+
+test('Relocation flow §9: pre-ready chunk disconnect failing before prepare timeout reports Unavailable', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendRelocationStateChunksOverride: async () => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    },
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.TimedOut);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
+
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('submit', SubmitResult.NotFound)
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('request', RequestResult.NotFound)
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('submit', SubmitResult.NotAdmitted)
+    ),
+    ZLinkFrameworkErrorKind.DeadlineExceeded
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, 'target missing', {
+        cause: new ZLinkBackendResultError('request', RequestResult.NotFound)
+      })
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, 'chunk target missing', {
+        cause: new ZLinkBackendResultError('submit', SubmitResult.NotFound)
+      })
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'backpressured', {
+        cause: new ZLinkBackendResultError('submit', SubmitResult.Backpressured)
+      })
+    ),
+    ZLinkFrameworkErrorKind.DeadlineExceeded
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'RouteNotConnected')
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+});
+
+test('Relocation flow §9: pre-ready connection loss starts Preserve before restore deadline and resumes only after Preserve', async (t) => {
+  const { h, sourceAborted, preserveCalls } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() + 15_000,
+    realSettleSourceAuthority: true,
+    holdPreserve: true,
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.NotConnected);
+    }
+  });
+  assert.equal(preserveCalls, 1);
+  assert.equal(sourceAborted, 1);
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
+});
+
+test('Relocation flow §9: after READY non-retriable cutover submit error waits for restore deadline without Preserve', async (t) => {
+  const h = await createDiscardedJoinHarness(t);
+  h.state.setJoinedSpot('entry', undefined, 1n, 1n);
+  const key = encodeAuthorityKey('actor', 'actor-1');
+  let preserveCalls = 0;
+  let authorityReads = 0;
+  let authorityVersion = 1;
+  const firstSettlementRead = deferred();
+  const stopController = new AbortController();
+  const target = {
+    rid: 'target',
+    lifecycleGeneration: 2n,
+    ownerId: 'target-owner',
+    leaseGeneration: 2n,
+    applicationVersion: 1n,
+    entrySpotId: 'entry-target'
+  };
+  let currentAuthority = {
+    kind: 'snapshot',
+    key,
+    storeVersion: { value: 'source-version-1' },
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerId: 'source-owner',
+    ownerLeaseGeneration: 1n,
+    allocation: {
+      state: 'active',
+      objectKind: 'actor',
+      stableType: 'JoinActor',
+      descriptor: { meshName: 'mesh', rid: 'node-a' },
+      descriptorLifecycleGeneration: 1n
+    },
+    payload: encodeActorAuthorityPayload({
+      state: 'ready',
+      stableType: 'JoinActor',
+      actorId: 'actor-1',
+      currentSpotId: 'entry',
+      currentSpotGeneration: 1n,
+      currentSpotKind: ZLinkSpotKind.Entry,
+      ownerId: 'source-owner',
+      ownerLeaseGeneration: 1n,
+      meshName: 'mesh',
+      nodeRid: 'node-a',
+      nodeGeneration: 1n
+    })
+  };
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    registration: {
+      spotNodes: new Map([
+        [
+          'mesh',
+          {
+            actorFactoryRegistrations: {
+              JoinActor: { relocation: { kind: 'recreate' } }
+            }
+          }
+        ]
+      ])
+    },
+    meshNode: () => ({
+      status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n }),
+      observePeerRoute: () => ({ ready: false, generation: 1n })
+    }),
+    currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 1n }),
+    shutdownDeadline: () => stopController.signal,
+    actorTransfer: {
+      async prepareMaintenanceSession() {
+        return {
+          handoffBacklog: [],
+          takeRelocationRelay: () => [],
+          rollback: async () => {},
+          commit: async () => {},
+          discard: async () => {}
+        };
+      }
+    },
+    spotManager: () => ({
+      executeActorTurn: (_mesh, _spotId, _actorId, fn) => fn(),
+      formalRemoteActorAdmissions: {
+        discardUnclaimedAccepted() {}
+      }
+    }),
+    liveDescriptors: async () => [target],
+    locationStore: () => ({
+      async readAuthority() {
+        authorityReads += 1;
+        if (currentAuthority.relocation !== undefined) {
+          firstSettlementRead.resolve();
+        }
+        return currentAuthority;
+      },
+      async readOwnerLease(ownerId) {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          storeNow: new Date(0),
+          leaseExpiresAt: new Date(60_000)
+        };
+      },
+      async compareExchangeAuthority(_key, _expectedVersion, mutation) {
+        if (mutation.relocation?.phase === 'aborted') {
+          preserveCalls += 1;
+        }
+        authorityVersion += 1;
+        const storeVersion = { value: `source-version-${authorityVersion}` };
+        currentAuthority = {
+          ...currentAuthority,
+          storeVersion,
+          relocation: mutation.relocation
+        };
+        return {
+          ...currentAuthority,
+          kind: 'stored',
+          storeVersion,
+          snapshot: currentAuthority,
+          storeNow: new Date(0)
+        };
+      }
+    })
+  });
+  t.after(() => runtime.dispose());
+  runtime.waitForRelocationBudgetHeadroom = async () => {};
+  runtime.sendRelocationStateChunks = async () => {};
+  runtime.sendControl = async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
+    await onSubmitted(signal);
+    return {
+      kind: 'ready',
+      relocation: request.relocation,
+      targetAttemptGeneration: request.targetAttemptGeneration,
+      coordinator: request.coordinator,
+      target: request.target,
+      object: request.object,
+      senderRole: 'target'
+    };
+  };
+  let cutoverSubmitted = 0;
+  runtime.submitControlFrame = async (_mesh, _targetRid, _frame, kind) => {
+    if (kind === 'cutover') {
+      cutoverSubmitted += 1;
+    }
+    throw new Error('non-retriable cutover submit failure');
+  };
+
+  const restoreDeadlineAtMs = performance.now() + 15_000;
+  const movedPromise = runtime.relocateActorJoin({
+    meshName: 'mesh',
+    actor: h.actor,
+    state: h.state,
+    target: {
+      routerChannelId: 'mesh',
+      targetNodeRid: target.rid,
+      targetNodeGeneration: target.lifecycleGeneration,
+      spotId: 'spot-target',
+      spotKind: ZLinkSpotKind.User,
+      targetSpotGeneration: 1n
+    },
+    relocationId: '00000000-0000-0000-0000-000000000002',
+    operationId: { high: 9n, low: 3n },
+    completionRequested: true,
+    deadlineAtMs: restoreDeadlineAtMs,
+    releaseClaim: () => {}
+  });
+  movedPromise.catch(() => {});
+
+  const moved = await movedPromise;
+  const cleanupPromise = moved.sourceCleanup();
+  cleanupPromise.catch(() => {});
+
+  await Promise.race([
+    firstSettlementRead.promise,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error('Timed out waiting for first settlement Store read')),
+        3_000
+      )
+    )
+  ]);
+  // Yield one turn so any immediate Preserve write after the first read would have been issued.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cutoverSubmitted, 1);
+  assert.ok(authorityReads >= 1);
+  assert.equal(preserveCalls, 0);
+  stopController.abort();
+  await assert.rejects(cleanupPromise);
+  assert.equal(preserveCalls, 0);
 });

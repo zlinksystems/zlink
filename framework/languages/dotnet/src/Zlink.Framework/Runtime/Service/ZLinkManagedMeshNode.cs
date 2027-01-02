@@ -273,6 +273,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     private bool _waitsToReceive;
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
+    internal bool IsWaitingToReceive => Volatile.Read(ref _waitsToReceive);
     private bool _inboundOperationAdmissionClosed;
     private int _lingerDisabled;
     private ulong _activeSocketGeneration;
@@ -6496,10 +6497,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return null;
         try
         {
-            var header = ZLinkEnvelopeCodec.DecodeHeader(payload, validateFlow: false);
-            if (
-                !ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var deadline)
-            )
+            var headerView = ZLinkEnvelopeCodec.DecodeHeaderView(payload, validateFlow: false);
+            if (!headerView.TryGetDeadline(out var deadline))
                 return null;
             var remaining = deadline - _deadlineTimeProvider.GetUtcNow();
             return remaining > TimeSpan.Zero ? _deadlineClock.Elapsed + remaining : null;
@@ -6732,6 +6731,24 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ulong DeadlineUnixMs
     );
 
+    private ZLinkServiceWireCodec.ReceivedWireDeadline? CaptureLocalOperationDeadline(
+        bool request,
+        PendingOperation? operation
+    )
+    {
+        if (!request || operation is null || operation.Deadline == TimeSpan.MaxValue)
+            return null;
+        var timestamp = _deadlineTimeProvider.GetTimestamp();
+        var remaining = operation.Deadline - _deadlineTimeProvider.GetElapsedTime(0, timestamp);
+        return remaining > TimeSpan.Zero
+            ? new ZLinkServiceWireCodec.ReceivedWireDeadline(
+                remaining,
+                timestamp,
+                _deadlineTimeProvider
+            )
+            : null;
+    }
+
     private bool IsLocalTarget(RoutingId targetRid) => targetRid == _routingId;
 
     internal async ValueTask SendToActorDirectAsync(
@@ -6810,7 +6827,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         cancellationToken.ThrowIfCancellationRequested();
         if (targetNodeRid == _routingId)
         {
-            var stateful = ZLinkServiceWireCodec.ProjectStateful(wire, _meshName);
+            var stateful = ZLinkServiceWireCodec.ProjectStateful(
+                wire,
+                _meshName,
+                _deadlineTimeProvider
+            );
             var authority = new ObservedAuthority(
                 stateful.TargetNodeGeneration,
                 stateful.AuthorityOwnerGeneration,
@@ -6855,7 +6876,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
                 messageFollowHopCount: stateful.MessageFollowHopCount,
                 replyRouteId: correlation,
-                actorPacket: ZLinkServiceWireCodec.ActorCommand(wire)
+                deadlineUnixMs: stateful.DeadlineUnixMs,
+                actorPacket: ZLinkServiceWireCodec.ActorCommand(wire),
+                requestDeadline: stateful.ReceivedRequestDeadline,
+                hasResolvedRequestDeadline: stateful.HasResolvedRequestDeadline
             )
             {
                 ApplicationPayloadBytes = SumParts(parts, 1),
@@ -7080,7 +7104,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     authority.TargetNodeGeneration,
                     authority.AuthorityOwnerGeneration,
                     authority.OwnerLeaseGeneration,
-                    ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
+                    ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
+                    deadlineUnixMs: request && operation is { DeadlineUnixMs: > 0 }
+                        ? operation.DeadlineUnixMs
+                        : null
                 );
                 if (request && operation is not null)
                     return SubmitNativeDurableRequest(
@@ -7192,7 +7219,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         ?? throw new InvalidOperationException(
                             "Actor requests require an absolute deadline."
                         )
-                    : 0
+                    : 0,
+                requestDeadline: CaptureLocalOperationDeadline(request, operation),
+                hasResolvedRequestDeadline: request
             );
             record.ApplicationPayloadBytes = SumParts(retained, 1);
             EnqueueOwned(
@@ -8062,9 +8091,22 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ZLinkApplicationJobOrigin.Remote,
             granted
         );
+        try
+        {
+            reservation.ReserveAvailable(ReceiveBatchSize);
+        }
+        catch (ObjectDisposedException)
+        {
+            reservation.Dispose();
+            if (!_receiveClock.IsStopped)
+                _recordsSinceReceiveWait = 0;
+            _receiveClock.Stop();
+            _waitsToReceive = true;
+            _poller!.Modify(_socket!, InfrastructurePollEvents);
+            return;
+        }
         if (granted != 0)
             _poller!.Modify(_socket!, PollEventFlags.PollIn | InfrastructurePollEvents);
-        reservation.ReserveAvailable(ReceiveBatchSize);
         _waitsToReceive = reservation.Count == 0;
         if (_waitsToReceive)
         {
@@ -8747,7 +8789,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 return ProcessStateful(
                     sourceRid,
                     generation,
-                    ZLinkServiceWireCodec.ProjectStateful(wire, _meshName),
+                    ZLinkServiceWireCodec.ProjectStateful(wire, _meshName, _deadlineTimeProvider),
                     ref ownership,
                     rawPayload: payload,
                     rawMetadata: metadata,
@@ -10742,7 +10784,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         stateful.AuthorityOwnerGeneration,
                         stateful.OwnerLeaseGeneration,
                         stateful.MessageFollowHopCount,
-                        0,
+                        stateful.DeadlineUnixMs,
                         default,
                         Array.Empty<Message>(),
                         messageFollowReply
@@ -10829,11 +10871,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
+            deadlineUnixMs: stateful.DeadlineUnixMs,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
             actorPacket: actorPacket,
-            targetSpot: spot
+            targetSpot: spot,
+            requestDeadline: stateful.ReceivedRequestDeadline,
+            hasResolvedRequestDeadline: stateful.HasResolvedRequestDeadline
         );
         record.ApplicationPayloadBytes = SumParts(rawPayload, 1);
         return EnqueueOwned(
@@ -11177,13 +11222,20 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
-        var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
+        var remaining = localDeadline - _deadlineClock.Elapsed;
 
         // An admitted User Spot creation owns a drain admission lease. Let it
         // finish under its request deadline so shutdown can wait for its reply.
         var stop = _stop?.Token ?? CancellationToken.None;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
+        using var timeout =
+            remaining <= TimeSpan.Zero
+                ? null
+                : new CancellationTokenSource(remaining, _deadlineTimeProvider);
+        using var deadline = timeout is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+            : CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+        if (timeout is null)
+            deadline.Cancel();
         try
         {
             var terminal =
@@ -11714,13 +11766,20 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
-        var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
+        var remaining = localDeadline - _deadlineClock.Elapsed;
 
         // An admitted Actor creation owns a drain admission lease. Let it finish
         // under its request deadline so shutdown can wait for its terminal reply.
         var stop = _stop?.Token ?? CancellationToken.None;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
+        using var timeout =
+            remaining <= TimeSpan.Zero
+                ? null
+                : new CancellationTokenSource(remaining, _deadlineTimeProvider);
+        using var deadline = timeout is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+            : CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+        if (timeout is null)
+            deadline.Cancel();
         try
         {
             var terminal = await target
@@ -16640,7 +16699,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
         internal override void Execute() { }
 
-        internal override void Completed(Exception? failure)
+        protected void ReleaseDispatcherReservation(Exception? failure = null)
         {
             var owner = DispatcherOwner;
             DispatcherOwner = null;
@@ -16653,9 +16712,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             finally
             {
                 RequestAdmission = null;
-                owner?.ReleaseReservation(failure);
+                if (owner is not null)
+                    owner.ReleaseReservation(failure);
+                else if (failure is not null)
+                    ZLinkMeshCompletionTable.LogCallbackFailure(failure);
             }
         }
+
+        internal override void Completed(Exception? failure) =>
+            ReleaseDispatcherReservation(failure);
 
         internal long DeadlineStartTimestamp { get; set; }
         internal TimeSpan DeadlineTimeout { get; set; }
@@ -16770,13 +16835,30 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             var failure = _completionFailure;
             if (failure is not null && _mapFailure is not null)
-                failure = _mapFailure(failure);
+            {
+                try
+                {
+                    failure = _mapFailure(failure);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            }
+            var caller = _caller!;
+            var result = _completionResult!;
+            _caller = null;
+            _decode = null;
+            _mapFailure = null;
+            _completionResult = default;
+            _completionFailure = null;
+            ReleaseDispatcherReservation();
             if (failure is OperationCanceledException canceled)
-                _caller!.TrySetCanceled(canceled.CancellationToken);
+                caller.TrySetCanceled(canceled.CancellationToken);
             else if (failure is not null)
-                _caller!.TrySetException(failure);
+                caller.TrySetException(failure);
             else
-                _caller!.TrySetResult(_completionResult!);
+                caller.TrySetResult(result);
         }
 
         internal override void Completed(Exception? failure)

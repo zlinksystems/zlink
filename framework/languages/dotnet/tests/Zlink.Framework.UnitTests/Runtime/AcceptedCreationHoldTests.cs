@@ -125,7 +125,7 @@ public sealed class AcceptedCreationHoldTests
         foreach (var kind in new[] { "actor", "spot" })
         {
             var clock = new ManualTimeProvider();
-            var store = new ReservationStore(new ZLinkInMemoryProviderLocationStore(clock));
+            var store = new ReservationStore(new ZLinkInMemoryLocationStore(clock));
             await using var host = await ObjectHost.Start(store, clock);
             var owner = host.Locations.OwnerToken;
             var term = host.Locations.CurrentTerm;

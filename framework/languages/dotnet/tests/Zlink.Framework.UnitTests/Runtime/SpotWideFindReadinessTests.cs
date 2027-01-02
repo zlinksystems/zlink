@@ -67,7 +67,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             };
         }
         trace.ReleaseTargetLifecycle.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var spotId = $"find-ready-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
         var sourceClosing = new TaskCompletionSource(

@@ -857,7 +857,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.ROOM;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             f.create(id);
             var handling = f.holdNext(f.state.handling);
             var running = f.start(id, CompletableFuture.completedFuture(null));
@@ -902,7 +903,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.LOBBY_ACTOR;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             f.create(id);
             var old = f.authorityOf(id);
             var handling = f.holdNext(f.state.handling);
@@ -1520,7 +1522,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     void aRunningHandlerOfAnIsolatedObjectPutsOnlyItsAcknowledgmentOff(String id) throws Exception {
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        var backing = new ZLinkInMemoryLocationStore(storeTime);
+        var backing = new ZLinkInMemoryLocationRepository(storeTime);
         try (var f = new RetainedHost("source", null, backing)) {
             f.create(id);
             var handling = f.holdNext(f.state.handling);
@@ -1561,6 +1563,87 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             f.now.incrementAndGet();
             get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
             assertEquals(1, isolationAcknowledgments(backing), f.locations::lastError);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void settlementRechecksAuthorityBeforeRefusing(boolean finishLocally) throws Exception {
+        String id = RetainedHost.INSTANCE;
+        String key = RetainedHost.key(id);
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var old =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class, get(f.provider.read(key, () -> false)));
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            var renewal = f.locations.renewOwnerLeaseOnce();
+            var readReply = new CompletableFuture<Void>();
+            var cleanupStarted = new CompletableFuture<Void>();
+            var allowCleanup = new CompletableFuture<Void>();
+            try {
+                RetainedHost.awaitCondition(
+                        "old execution still attached",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended)
+                                        && !f.isLocal(id)
+                                        && f.locations.localGenerationCount() == 0);
+                var read = new CompletableFuture<Void>();
+                var reads = new AtomicInteger();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("cleanupDiscarded") && key.equals(arguments[0])) {
+                                cleanupStarted.complete(null);
+                                return allowCleanup.thenCompose(ignored -> call.get());
+                            }
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                if (reads.incrementAndGet() != (finishLocally ? 2 : 1))
+                                    return call.get();
+
+                                return call.get()
+                                        .thenCompose(
+                                                value -> {
+                                                    read.complete(null);
+                                                    return readReply.thenApply(ignored -> value);
+                                                });
+                            }
+                            return call.get();
+                        };
+                var settlement = f.locations.settleEndedCreation(key);
+                get(read);
+                if (finishLocally) {
+                    handling.release().complete(null);
+                    get(running.handle((value, failure) -> null));
+                    get(cleanupStarted);
+                } else {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            key,
+                                            old,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)));
+                    f.assertRecordRemoved(id);
+                }
+                readReply.complete(null);
+                if (finishLocally) {
+                    assertFalse(settlement.toCompletableFuture().isDone());
+                    allowCleanup.complete(null);
+                }
+                get(settlement);
+                assertEquals(2, reads.get());
+            } finally {
+                allowCleanup.complete(null);
+                readReply.complete(null);
+                handling.release().complete(null);
+            }
+            get(running.handle((reply, failure) -> null));
+            get(renewal);
         }
     }
 
@@ -1625,7 +1708,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    private static int isolationAcknowledgments(ZLinkInMemoryLocationStore store) throws Exception {
+    private static int isolationAcknowledgments(ZLinkInMemoryLocationRepository store)
+            throws Exception {
         return assertInstanceOf(
                         systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult.class,
                         get(
@@ -1782,7 +1866,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.INSTANCE;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             assertEquals(1, get(f.start(id)).handled());
             var ready = f.authorityOf(id);
             var token = f.locations.currentOwnerToken();
@@ -2098,8 +2183,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         static final StoreCalls PASS = (host, method, arguments, call) -> call.get();
 
         /** Store time stands still, so a slow run cannot expire a lease. */
-        static ZLinkInMemoryLocationStore store() {
-            return new ZLinkInMemoryLocationStore(Clock.fixed(Instant.now(), ZoneOffset.UTC));
+        static ZLinkInMemoryLocationRepository store() {
+            return new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.now(), ZoneOffset.UTC));
         }
 
         final AtomicLong now = new AtomicLong(1);
@@ -2117,7 +2202,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final ZLinkFrameworkRuntime host;
         volatile StoreCalls calls = PASS;
 
-        RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
+        RetainedHost(String name, String peer, ZLinkInMemoryLocationRepository backing)
                 throws Exception {
             this(name, peer, backing, null, null);
         }
@@ -2125,7 +2210,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         RetainedHost(
                 String name,
                 String peer,
-                ZLinkInMemoryLocationStore backing,
+                ZLinkInMemoryLocationRepository backing,
                 Duration instanceSpotIdleTimeout,
                 java.util.concurrent.ScheduledExecutorService spotTimerExecutor)
                 throws Exception {
@@ -3226,7 +3311,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         return stage.toCompletableFuture().get(20, TimeUnit.SECONDS);
     }
 
-    private static DefaultZLinkFrameworkOptions outageOptions(ZLinkInMemoryLocationStore backing) {
+    private static DefaultZLinkFrameworkOptions outageOptions(
+            ZLinkInMemoryLocationRepository backing) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(backing);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -3234,7 +3320,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     private static final class OutageHost implements AutoCloseable {
-        final ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository backing = new ZLinkInMemoryLocationRepository();
         final AtomicLong now = new AtomicLong(1);
         final ZLinkLocationRepository provider =
                 new ZLinkProviderLocationRepository(backing, now::get, RELEASE_WAIT);
@@ -3499,8 +3585,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     new LeaseStore(
                             provider
                                     ? new ZLinkProviderLocationRepository(
-                                            new ZLinkInMemoryProviderLocationStore(clock))
-                                    : new ZLinkInMemoryLocationStore(clock));
+                                            systems.zlink.framework.locations
+                                                    .ZLinkInMemoryLocationStoreTestAccess.create(
+                                                    clock))
+                                    : new ZLinkInMemoryLocationRepository(clock));
             runtime =
                     new ZLinkLocationRuntime(
                             ZLinkRegisteredLocationStores.fromUnified(store),

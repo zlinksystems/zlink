@@ -206,7 +206,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ManualAndAutomaticSameEndpoint_WithDifferentNotation_DeduplicatesToOneConnection()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var serverServices = new ServiceCollection();
         serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
@@ -928,7 +928,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task MalformedAutomaticDescriptorEndpoint_IsIsolatedFromOtherEndpointsAndChannels()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repo = new ZLinkProviderLocationRepository(store);
 
         var serverServices = new ServiceCollection();
@@ -2630,7 +2630,7 @@ public sealed class SingleDealerClientTests
     }
 
     [Fact]
-    public async Task SnapshotConnections_BeforeMonitorEvent_UsesAutomaticDescriptorWeight()
+    public async Task SnapshotConnections_BeforeMonitorEvent_UsesDefaultWeight()
     {
         await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         await using var context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
@@ -2666,7 +2666,7 @@ public sealed class SingleDealerClientTests
 
         var target = Assert.Single(client.SnapshotConnections());
         Assert.Equal(serverRid, target.ServerRid);
-        Assert.Equal(0, target.Weight);
+        Assert.Equal(100, target.Weight);
     }
 
     public sealed class SignalingNoticeHandler(TaskCompletionSource received)
