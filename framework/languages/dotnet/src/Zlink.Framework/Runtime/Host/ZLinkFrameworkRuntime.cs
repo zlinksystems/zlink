@@ -991,7 +991,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         // the lifecycle owner. Neither fence enters an object's state lane.
         foreach (var execution in executions)
             if (execution is ZLinkActorRuntimeState actor)
+            {
+                actor.MarkDiscardedByExecutionRightLoss();
                 actor.FenceRuntimeGeneration();
+            }
             else if (execution is ZLinkSpotActivation spot)
                 spot.FenceLocationExecution();
     }

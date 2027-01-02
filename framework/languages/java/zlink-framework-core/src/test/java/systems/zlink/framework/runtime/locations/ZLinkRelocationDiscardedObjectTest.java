@@ -436,6 +436,32 @@ final class ZLinkRelocationDiscardedObjectTest {
             assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
             assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
             assertEquals(ZLinkFrameworkRuntimeState.ERROR, hostState);
+            var actors =
+                    ZLinkFrameworkRuntimeTestAccess.actors(cluster.source.host);
+            assertEquals(0, actors.executionDiscardedRecordCount());
+        }
+    }
+
+    @Test
+    void discardRecordsDoNotAccumulateOutsideRelocation() throws Exception {
+        String id1 = "zl252-leak-1-" + UUID.randomUUID().toString().substring(0, 8);
+        String id2 = "zl252-leak-2-" + UUID.randomUUID().toString().substring(0, 8);
+        String id3 = "zl252-leak-3-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var cluster = Cluster.start(id1, id2, id3)) {
+            var locations = cluster.source.locations;
+            var owner = locations.currentOwnerToken();
+            var repo = new ZLinkProviderLocationRepository(cluster.rawStore);
+            get(repo.releaseOwnerLease(owner, () -> false));
+            get(locations.renewOwnerLeaseOnce());
+            awaitCondition(
+                    "actors were not discarded outside relocation",
+                    () ->
+                            !cluster.source.hasLocalActor(id1)
+                                    && !cluster.source.hasLocalActor(id2)
+                                    && !cluster.source.hasLocalActor(id3));
+            var actors =
+                    ZLinkFrameworkRuntimeTestAccess.actors(cluster.source.host);
+            assertEquals(0, actors.executionDiscardedRecordCount());
         }
     }
 

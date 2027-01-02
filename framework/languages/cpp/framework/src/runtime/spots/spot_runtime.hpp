@@ -1565,6 +1565,8 @@ class spot_node_runtime_t
     void begin_relocation_discard_tracking () const;
     void end_relocation_discard_tracking () const;
     task_t<bool> discarded_for_relocation (const actor_ref_t &actor) const;
+    task_t<bool> has_discarded_for_relocation () const;
+    bool relocation_discard_tracking_active () const;
     task_t<bool> has_inflight_relocation_work_async () const;
     task_t<relocation_units_t> relocation_units () const;
     task_t<relocation_units_t>

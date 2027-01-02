@@ -24,8 +24,11 @@ internal sealed partial class ZLinkActorSessionManager(
     );
 
     private ZLinkLocationLifecycle? LocationLifecycle { get; } = locationLifecycle;
+    private readonly object _relocationDiscardGate = new();
     private int _relocationDiscardTrackingDepth;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<ZLinkActorRuntimeState, byte> _relocationDiscardedActors = new();
+    private readonly HashSet<ZLinkActorRuntimeState> _relocationDiscardedActors = new(
+        ReferenceEqualityComparer.Instance
+    );
 
     private ZLinkActorCreationCoordinator? _actorCreationInitialized;
     private ZLinkActorDispatchRouter? _dispatchRouterInitialized;
@@ -53,13 +56,28 @@ internal sealed partial class ZLinkActorSessionManager(
 
     internal IDisposable BeginRelocationDiscardTracking()
     {
-        if (Interlocked.Increment(ref _relocationDiscardTrackingDepth) == 1)
-            _relocationDiscardedActors.Clear();
+        lock (_relocationDiscardGate)
+        {
+            if (++_relocationDiscardTrackingDepth == 1)
+                _relocationDiscardedActors.Clear();
+        }
         return new RelocationDiscardTrackingScope(this);
     }
 
-    internal ZLinkActorRuntimeState[] SnapshotDiscardedDuringRelocation() =>
-        _relocationDiscardedActors.Keys.ToArray();
+    internal void TryRecordRelocationDiscard(ZLinkActorRuntimeState state)
+    {
+        lock (_relocationDiscardGate)
+        {
+            if (_relocationDiscardTrackingDepth > 0)
+                _relocationDiscardedActors.Add(state);
+        }
+    }
+
+    internal ZLinkActorRuntimeState[] SnapshotDiscardedDuringRelocation()
+    {
+        lock (_relocationDiscardGate)
+            return _relocationDiscardedActors.ToArray();
+    }
 
     private sealed class RelocationDiscardTrackingScope(ZLinkActorSessionManager owner) : IDisposable
     {
@@ -69,8 +87,12 @@ internal sealed partial class ZLinkActorSessionManager(
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
-            if (Interlocked.Decrement(ref owner._relocationDiscardTrackingDepth) == 0)
-                owner._relocationDiscardedActors.Clear();
+            lock (owner._relocationDiscardGate)
+            {
+                if (owner._relocationDiscardTrackingDepth > 0
+                    && --owner._relocationDiscardTrackingDepth == 0)
+                    owner._relocationDiscardedActors.Clear();
+            }
         }
     }
 
@@ -117,9 +139,9 @@ internal sealed partial class ZLinkActorSessionManager(
         Exception? detachError = null;
         try
         {
+            state.MarkDiscardedByExecutionRightLoss();
             state.FenceRuntimeGeneration();
-            if (Volatile.Read(ref _relocationDiscardTrackingDepth) > 0)
-                _relocationDiscardedActors.TryAdd(state, 0);
+            TryRecordRelocationDiscard(state);
             bound = state.TryGetBoundSession(out session);
             nativeActor = state.NativeActorRef;
             instance = state.Actor;

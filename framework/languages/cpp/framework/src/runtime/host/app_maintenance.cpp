@@ -518,6 +518,9 @@ relocation_topology_preflight_until (detail::app_state_t &state,
             const auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh);
             if (!runtime)
                 continue;
+            if (co_await runtime->has_discarded_for_relocation ()) {
+                co_return relocation_preflight_t{relocation_reason_t::relocation_failed, 0};
+            }
             inventory.emplace (mesh, co_await runtime->read_relocation_units ());
             if (!has_inflight_work)
                 has_inflight_work = co_await runtime->has_inflight_relocation_work_async ();
@@ -1079,6 +1082,32 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 });
         }
 
+        auto initial_provider = state.services.build_provider ();
+        auto initial_location_runtime = initial_provider.get<runtime::location_runtime_t> ();
+        const auto initial_owner_token = initial_location_runtime
+                                           ? initial_location_runtime->get ().current_owner_token ()
+                                           : std::nullopt;
+        const auto is_initial_owner_lease_lost = [&] {
+            if (!initial_location_runtime)
+                return true;
+            auto &lr = initial_location_runtime->get ();
+            if (!lr.owner_lease_usable ())
+                return true;
+            const auto current = lr.current_owner_token ();
+            return !current || !initial_owner_token
+                   || current->owner_id != initial_owner_token->owner_id
+                   || current->lease_generation != initial_owner_token->lease_generation;
+        };
+        const auto any_discarded_for_relocation = [&] () -> task_t<bool> {
+            for (const auto &mesh_name : discard_tracking_meshes) {
+                if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name)) {
+                    if (co_await runtime->has_discarded_for_relocation ())
+                        co_return true;
+                }
+            }
+            co_return false;
+        };
+
         std::vector<std::string> relocation_meshes;
         for (const auto &node : relocation_nodes) {
             if (!node)
@@ -1142,6 +1171,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             if (!post_seal.blocker)
                 break;
             co_await release_inventory_seals (state, sealed_meshes);
+            if (!shutdown_requested () && co_await any_discarded_for_relocation ()) {
+                terminal.reason = relocation_reason_t::relocation_failed;
+                co_await complete_shared_relocation (completion, terminal,
+                                                     is_initial_owner_lease_lost ());
+                co_return;
+            }
             if (post_seal.blocker != relocation_reason_t::target_unavailable) {
                 terminal.reason = *post_seal.blocker;
                 co_await complete_shared_relocation (completion, terminal);
@@ -1149,6 +1184,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             }
             const auto waited = co_await relocation_topology_preflight_until (
               state, operation.options, deadline_at, shutdown_requested);
+            if (!shutdown_requested () && co_await any_discarded_for_relocation ()) {
+                terminal.reason = relocation_reason_t::relocation_failed;
+                co_await complete_shared_relocation (completion, terminal,
+                                                     is_initial_owner_lease_lost ());
+                co_return;
+            }
             if (waited.blocker) {
                 terminal.reason = *waited.blocker;
                 co_await complete_shared_relocation (completion, terminal);
@@ -1165,6 +1206,13 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::deadline_exceeded;
             co_await complete_shared_relocation (completion, terminal);
+            co_return;
+        }
+        if (co_await any_discarded_for_relocation ()) {
+            co_await release_inventory_seals (state, sealed_meshes);
+            terminal.reason = relocation_reason_t::relocation_failed;
+            co_await complete_shared_relocation (completion, terminal,
+                                                 is_initial_owner_lease_lost ());
             co_return;
         }
         relocating_publish_attempted = true;
@@ -1430,6 +1478,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 co_await spot_runtime.retire_relocation_source (sources);
                 relocated_ready_spots[node_mesh].push_back (unit.spot_id);
             }
+        }
+        if (co_await any_discarded_for_relocation ()) {
+            terminal.reason = relocation_reason_t::relocation_failed;
+            co_await complete_shared_relocation (completion, terminal,
+                                                 is_initial_owner_lease_lost ());
+            co_return;
         }
         terminal.outcome = relocation_outcome_t::relocated;
         terminal.reason = relocation_reason_t::none;

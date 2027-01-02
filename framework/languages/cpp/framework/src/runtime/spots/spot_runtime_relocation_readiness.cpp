@@ -980,6 +980,20 @@ task_t<bool> spot_node_runtime_t::discarded_for_relocation (const actor_ref_t &a
       });
 }
 
+task_t<bool> spot_node_runtime_t::has_discarded_for_relocation () const
+{
+    co_return co_await _state->lane.run_task (
+      [state = _state] { return !state->relocation_discarded_actors.empty (); });
+}
+
+bool spot_node_runtime_t::relocation_discard_tracking_active () const
+{
+    bool active = false;
+    _state->lane.run_sync (
+      [state = _state, &active] { active = state->relocation_discard_tracking_depth > 0; });
+    return active;
+}
+
 task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_relocation_units () const
 {
     const auto state = _state;

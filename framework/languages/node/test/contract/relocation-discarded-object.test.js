@@ -511,7 +511,10 @@ test(
     // Recover store with valid lease first, then lose owner lease before judgment finishes.
     cluster.sourceControl.unavailable = false;
     assert.equal(await location.renewOwnerLeaseOnce(), true);
-    await new Promise((r) => setTimeout(r, 20));
+    await until(
+      () => location.ownerAdmissionOpen && !location.ownerLeaseRecoveryRequired && location.currentOwnerToken !== undefined,
+      "recovered owner lease was not observed before judgment lease loss"
+    );
     const owner = location.currentOwnerToken;
     const repo = new internal.ZLinkLocationStoreRepository(cluster.baseProvider, () => new Date());
     await repo.releaseOwnerLease(owner);

@@ -64,10 +64,32 @@ class gated_location_store_t final : public fw::location_store_t
         _read_release.complete (fw::result_t<void>::success ());
     }
 
+    void hold_scan (std::function<bool ()> predicate = {})
+    {
+        std::lock_guard lock (_mutex);
+        _hold_scan = true;
+        _hold_scan_predicate = std::move (predicate);
+        _scan_entered = fw::task_completion_source_t<void> ();
+        _scan_release = fw::task_completion_source_t<void> ();
+    }
+
+    fw::task_t<void> scan_entered ()
+    {
+        std::lock_guard lock (_mutex);
+        return _scan_entered.task ();
+    }
+
+    void release_scan ()
+    {
+        std::lock_guard lock (_mutex);
+        _scan_release.complete (fw::result_t<void>::success ());
+    }
+
     void release_all ()
     {
         unavailable = false;
         release_read ();
+        release_scan ();
     }
 
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
@@ -103,6 +125,18 @@ class gated_location_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
     {
+        std::optional<fw::task_t<void>> wait_release;
+        {
+            std::lock_guard lock (_mutex);
+            if (_hold_scan && (!_hold_scan_predicate || _hold_scan_predicate ())) {
+                _hold_scan = false;
+                _hold_scan_predicate = {};
+                _scan_entered.complete (fw::result_t<void>::success ());
+                wait_release = _scan_release.task ();
+            }
+        }
+        if (wait_release)
+            co_await std::move (*wait_release);
         if (unavailable.load ())
             co_return co_await fw::task_t<fw::store_scan_result_t> (
               fw::result_t<fw::store_scan_result_t>::failure (
@@ -117,6 +151,10 @@ class gated_location_store_t final : public fw::location_store_t
     std::function<bool ()> _hold_read_predicate;
     fw::task_completion_source_t<void> _read_entered;
     fw::task_completion_source_t<void> _read_release;
+    bool _hold_scan = false;
+    std::function<bool ()> _hold_scan_predicate;
+    fw::task_completion_source_t<void> _scan_entered;
+    fw::task_completion_source_t<void> _scan_release;
 };
 
 class RelocationDiscardedObjectTest : public testing::Test
@@ -469,6 +507,55 @@ TEST_F (RelocationDiscardedObjectTest,
       source_services.get_required<fw::actor_manager_t> ().find (fw::actor_id_t (actor_id)).result ();
     ASSERT_TRUE (old_resolved);
     EXPECT_FALSE (old_resolved.value ().has_value ());
+}
+
+// ZL-252 Case 6: actor discarded while relocation is waiting before inventory re-collection must
+// not be lost when inventory is re-collected as empty; relocation must end Blocked/RelocationFailed
+// and Error.
+TEST_F (RelocationDiscardedObjectTest,
+        Case6DiscardedBeforeInventoryRecollectionReturnsBlockedRelocationFailed)
+{
+    ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto &location = source_services.get_required<rt::location_runtime_t> ();
+    const auto spot =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (spot);
+
+    // Pause the post-seal preflight scan after relocation discard tracking has begun.
+    source_store->hold_scan ([&] { return spot->relocation_discard_tracking_active (); });
+
+    auto relocating = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    ASSERT_TRUE (source_store->scan_entered ().result_for (wait_budget));
+
+    // Stop target while post-seal scan is held so post-seal preflight sees target_unavailable,
+    // releases seals, and loops to re-collect inventory after preflight wait.
+    target.app.request_stop ();
+    if (target.thread.joinable ())
+        target.thread.join ();
+    ASSERT_TRUE (rt::eventually ([&] {
+        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (),
+                            second_rid, 1);
+    }));
+    // Lose owner lease while post-seal scan is paused so the standalone actor is discarded
+    // before post-seal completes and before inventory can be re-collected.
+    const auto owner = location.current_owner_token ();
+    ASSERT_TRUE (owner.has_value ());
+    ASSERT_TRUE (repository.release_owner_lease (*owner).result ());
+    rt::lease_access::heartbeat (location, std::chrono::steady_clock::now ());
+
+    ASSERT_TRUE (rt::eventually ([&] { return spot->local_actor_count () == 0; }));
+    source_store->release_scan ();
+
+    auto result = relocating.result_for (wait_budget);
+    ASSERT_TRUE (result && *result);
+    const auto host_state =
+      source_services.get_required<fw::framework_runtime_t> ().status ().state;
+
+    EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (host_state, fw::framework_runtime_state_t::error);
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join

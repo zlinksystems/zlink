@@ -424,8 +424,13 @@ internal sealed class ZLinkActorRuntimeState(
         transitioning?._serial.SchedulePendingActor(RuntimeActorId);
     }
 
+    private int _discardedByExecutionRightLoss;
+
     internal bool IsDiscardedByExecutionRightLoss =>
-        Volatile.Read(ref _contextInvalidated) == (int)ZLinkObjectExecutionStatus.OwnershipLost;
+        Volatile.Read(ref _discardedByExecutionRightLoss) != 0;
+
+    internal void MarkDiscardedByExecutionRightLoss() =>
+        Volatile.Write(ref _discardedByExecutionRightLoss, 1);
 
     internal void FenceRuntimeGeneration(
         ZLinkObjectExecutionStatus status = ZLinkObjectExecutionStatus.OwnershipLost
