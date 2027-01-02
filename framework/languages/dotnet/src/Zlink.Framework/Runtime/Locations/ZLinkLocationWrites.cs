@@ -109,5 +109,5 @@ internal abstract record ZLinkOwnerLeaseReadResult
         DateTimeOffset StoreNow
     ) : ZLinkOwnerLeaseReadResult;
 
-    public sealed record Missing : ZLinkOwnerLeaseReadResult;
+    public sealed record Missing(DateTimeOffset StoreNow = default) : ZLinkOwnerLeaseReadResult;
 }

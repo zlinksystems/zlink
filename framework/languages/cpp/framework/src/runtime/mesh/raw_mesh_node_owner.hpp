@@ -242,6 +242,7 @@ class raw_mesh_node_owner_t
                       const std::string &endpoint);
     void retire_ended_admission (const std::vector<std::uint8_t> &node_routing_id,
                                  std::uint64_t lifecycle_generation = 0);
+    void retire_missing_manual_peer_admissions ();
     peer_admission_result_t admit_peer (service_node_descriptor_t descriptor,
                                         std::vector<std::uint8_t> connection_id,
                                         service_liveness_registry_t::clock_t::time_point now);

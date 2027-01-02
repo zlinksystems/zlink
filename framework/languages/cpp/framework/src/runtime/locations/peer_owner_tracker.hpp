@@ -47,6 +47,8 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
     using store_time_reached_t = std::function<bool (std::chrono::system_clock::time_point)>;
     using local_lease_t = std::function<std::shared_ptr<const location_owner_token_t> ()>;
     using is_connected_t = std::function<bool (const zlink::routing_id_t &, std::uint64_t)>;
+    using route_retention_t =
+      std::function<bool (const std::vector<std::uint8_t> &, std::uint64_t)>;
     using completion_executor_t = std::function<void (std::function<void ()>)>;
 
     explicit peer_owner_tracker_t (location_repository_t &store,
@@ -57,6 +59,8 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
     void configure_store_time_reached (store_time_reached_t store_time_reached);
     void configure_local_lease (local_lease_t local_lease);
     void configure_completion_executor (completion_executor_t completion_executor);
+    void bind_route_retention (const std::string &mesh_name, route_retention_t retains);
+    void unbind_route_retention (const std::string &mesh_name);
 
     // Current Store epoch, captured before starting a Store read.
     std::uint64_t store_epoch () const noexcept override;
@@ -72,7 +76,16 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
     // A lane-owned reader follows one admission across owner and Store changes.
     std::function<bool ()> channel_exclusion (const std::string &mesh_name,
                                               const std::vector<std::uint8_t> &rid,
-                                              std::uint64_t generation) const;
+                                              std::uint64_t generation,
+                                              bool check_missing = true) const;
+
+    bool is_descriptor_missing_from_scan (const std::string &mesh_name,
+                                          const std::vector<std::uint8_t> &rid,
+                                          std::uint64_t node_generation) const;
+
+    void on_ended_admission_removed (const std::string &mesh_name,
+                                     const std::vector<std::uint8_t> &rid,
+                                     std::uint64_t node_generation);
 
     // Returns the remembered verified descriptor without querying or waiting on the Store (§4.1).
     descriptor_ptr_t cached (const std::string &mesh_name,

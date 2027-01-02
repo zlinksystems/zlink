@@ -251,8 +251,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
         var result = await _provider
             .ReadAsync(OwnerKey(ownerId), cancellationToken)
             .ConfigureAwait(false);
-        if (result is ZLinkStoreReadResult.Missing)
-            return new ZLinkOwnerLeaseReadResult.Missing();
+        if (result is ZLinkStoreReadResult.Missing missing)
+            return new ZLinkOwnerLeaseReadResult.Missing(missing.StoreNow);
         var found = ((ZLinkStoreReadResult.Found)result).Value;
         var record = DecodeOwner(found.Bytes);
         if (

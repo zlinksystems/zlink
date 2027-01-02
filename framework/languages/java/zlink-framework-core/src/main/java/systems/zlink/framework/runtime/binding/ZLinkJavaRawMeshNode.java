@@ -2613,6 +2613,60 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void retireMissingManualPeerAdmissions(
+            java.util.function.BiPredicate<RoutingId, Long> isDescriptorMissingFromScan) {
+        if (isDescriptorMissingFromScan == null) return;
+        boolean wake =
+                port.inStateLane(
+                        () -> {
+                            boolean markedEnded = false;
+                            if (!endedAdmissions.isEmpty()) {
+                                List<RoutingId> toRetire = null;
+                                for (var entry : endedAdmissions.entrySet()) {
+                                    RoutingId peerRid = entry.getKey();
+                                    EndedAdmission ended = entry.getValue();
+                                    if (!peerAdmissionExpectations.containsKey(peerRid)
+                                            && !ended.isRetired()
+                                            && isDescriptorMissingFromScan.test(
+                                                    peerRid, ended.lifecycleGeneration())) {
+                                        if (toRetire == null) toRetire = new ArrayList<>();
+                                        toRetire.add(peerRid);
+                                    }
+                                }
+                                if (toRetire != null) {
+                                    for (RoutingId peerRid : toRetire) {
+                                        var ended = endedAdmissions.get(peerRid);
+                                        if (ended != null && !ended.isRetired()) {
+                                            endedAdmissions.put(
+                                                    peerRid, ended.markRetired(receiveStartSeq));
+                                            markedEnded = true;
+                                        }
+                                    }
+                                }
+                            }
+                            ZLinkServiceTopologyRegistry current = topology;
+                            if (current != null) {
+                                for (var peer : current.peers()) {
+                                    RoutingId peerRid = peer.descriptor().nodeRoutingId();
+                                    if (peerAdmissionExpectations.containsKey(peerRid)) continue;
+                                    long lifecycle = peer.descriptor().lifecycleGeneration();
+                                    if (isDescriptorMissingFromScan.test(peerRid, lifecycle)) {
+                                        withdrawnAdmittedLifecycles.put(peerRid, lifecycle);
+                                    } else {
+                                        Long withdrawn = withdrawnAdmittedLifecycles.get(peerRid);
+                                        if (withdrawn != null && withdrawn == lifecycle) {
+                                            withdrawnAdmittedLifecycles.remove(peerRid);
+                                        }
+                                    }
+                                }
+                            }
+                            if (markedEnded) syncEndedAdmissionsOnLane();
+                            return markedEnded;
+                        });
+        if (wake && pendingReceiveAcquire.get() == null) port.signalReceiveOwner(router);
+    }
+
+    @Override
     public void markPeerConnectionNotRequired(
             RoutingId peerRid, String endpoint, long lifecycleGeneration) {
         knownPeerChannels.remove(peerRid);
@@ -6779,8 +6833,21 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 }
                             }
                             helloExchanges.clear();
+                            List<Map.Entry<RoutingId, EndedAdmission>> clearedEnded =
+                                    endedAdmissions.isEmpty()
+                                            ? List.of()
+                                            : List.copyOf(endedAdmissions.entrySet());
                             endedAdmissions.clear();
                             syncEndedAdmissionsOnLane();
+                            var resolver = peerAuthorityResolver;
+                            if (resolver != null) {
+                                for (var entry : clearedEnded) {
+                                    resolver.onEndedAdmissionRemoved(
+                                            meshName,
+                                            entry.getKey(),
+                                            entry.getValue().lifecycleGeneration());
+                                }
+                            }
                             withdrawnAdmittedLifecycles.clear();
                             selectedRoutes = Map.of();
                             publishPeerObservation();
@@ -10389,7 +10456,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         HelloExchange completedExchange =
                 command == CommandCase.ADMIT ? helloExchanges.get(sourceRid) : null;
         if (command == CommandCase.ADMIT) {
-            if (endedAdmissions.remove(sourceRid) != null) syncEndedAdmissionsOnLane();
+            removeEndedAdmissionOnLane(sourceRid);
             withdrawnAdmittedLifecycles.remove(sourceRid);
             refreshAdmissionPending(nanoTime.getAsLong());
         }
@@ -10866,7 +10933,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return null;
         List<RoutingId> disconnected = null;
         for (RoutingId peer : tick.timedOutNodes()) {
-            if (endedAdmissions.remove(peer) != null) syncEndedAdmissionsOnLane();
+            removeEndedAdmissionOnLane(peer);
             if (disconnectAdmitted(peer, admittedConnectionId(peer))) {
                 if (disconnected == null) disconnected = new ArrayList<>();
                 disconnected.add(peer);
@@ -10964,7 +11031,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         var ended = endedAdmissions.get(peer);
         if (ended != null && lifecycle != 0 && ended.lifecycleGeneration() != lifecycle)
-            if (endedAdmissions.remove(peer) != null) syncEndedAdmissionsOnLane();
+            removeEndedAdmissionOnLane(peer);
     }
 
     private void clearAdmittedWithdrawal(RoutingId peer, long lifecycle) {
@@ -10997,17 +11064,39 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         markSelectedAdmittedWithdrawn(peer);
     }
 
+    private boolean removeEndedAdmissionOnLane(RoutingId peer) {
+        var removed = endedAdmissions.remove(peer);
+        if (removed == null) return false;
+        syncEndedAdmissionsOnLane();
+        var resolver = peerAuthorityResolver;
+        if (resolver != null) {
+            resolver.onEndedAdmissionRemoved(meshName, peer, removed.lifecycleGeneration());
+        }
+        return true;
+    }
+
     private void clearRetiredEndedAdmissionsOnEmptyReceive(long startedReceiveSeq) {
         if (endedAdmissions.isEmpty()) return;
-        boolean removed =
-                endedAdmissions
-                        .values()
-                        .removeIf(
-                                ended ->
-                                        ended.isRetired()
-                                                && ended.retiredAfterReceiveSeq()
-                                                        < startedReceiveSeq);
-        if (removed) syncEndedAdmissionsOnLane();
+        List<Map.Entry<RoutingId, EndedAdmission>> removed = null;
+        for (var it = endedAdmissions.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            var ended = entry.getValue();
+            if (ended.isRetired() && ended.retiredAfterReceiveSeq() < startedReceiveSeq) {
+                if (removed == null) removed = new ArrayList<>();
+                removed.add(entry);
+                it.remove();
+            }
+        }
+        if (removed != null) {
+            syncEndedAdmissionsOnLane();
+            var resolver = peerAuthorityResolver;
+            if (resolver != null) {
+                for (var entry : removed) {
+                    resolver.onEndedAdmissionRemoved(
+                            meshName, entry.getKey(), entry.getValue().lifecycleGeneration());
+                }
+            }
+        }
     }
 
     /** Ends the peer's logical admission on the route it was admitted on. */

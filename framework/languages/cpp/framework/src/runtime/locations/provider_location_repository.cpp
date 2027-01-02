@@ -646,8 +646,11 @@ task_t<owner_lease_read_result_t> provider_location_repository_t::read_lease_fro
 {
     auto result = co_await store.read (key_owner (owner_id), cancellation);
     const auto *found = std::get_if<store_found_t> (&result);
-    if (!found)
-        co_return owner_lease_read_result_t{owner_lease_missing_t{}};
+    if (!found) {
+        const auto *missing = std::get_if<store_missing_t> (&result);
+        co_return owner_lease_read_result_t{owner_lease_missing_t{
+          missing ? missing->store_now : std::chrono::system_clock::time_point{}}};
+    }
     auto lease = decode_owner_lease (*found);
     if (lease.token.owner_id != owner_id)
         throw framework_exception_t (framework_error_kind_t::internal_failure,

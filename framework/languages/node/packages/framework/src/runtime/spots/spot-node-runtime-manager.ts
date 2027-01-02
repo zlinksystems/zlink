@@ -100,7 +100,12 @@ import {
   ZLinkSubmitStatus,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
-import { encodeRoutingIdStorageHex, routingIdsEqual, toBackendRoutingId } from '../routing-id';
+import {
+  decodeRoutingId,
+  encodeRoutingIdStorageHex,
+  routingIdsEqual,
+  toBackendRoutingId
+} from '../routing-id';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { reportActorJoinCallbackFailure } from './spot-actor-membership';
 import { ZLinkEntrySpotActivation } from './spot-entry-activation';
@@ -373,6 +378,25 @@ export class ZLinkSpotNodeRuntimeManager {
             node.refreshTargetCandidates?.()
           )
         );
+        this.unsubscribeTargetCandidateChanges.push(
+          location.requestSources.bindRouteRetention(
+            capability.local.meshName,
+            (ridHex, nodeGeneration) => {
+              const rid = decodeRoutingId('', ridHex);
+              return (
+                node.retainsPeerAdmission?.(rid, nodeGeneration) ??
+                node.isPeerRouteReady?.(rid, nodeGeneration) === true
+              );
+            }
+          )
+        );
+        node.setEndedAdmissionRemovedObserver?.((nodeRoutingId, lifecycleGeneration) => {
+          location.requestSources.onEndedAdmissionRemoved(
+            capability.local.meshName,
+            encodeRoutingIdStorageHex(nodeRoutingId),
+            lifecycleGeneration
+          );
+        });
         let deferred = reconciler.shouldDeferMissingTarget();
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
@@ -381,6 +405,15 @@ export class ZLinkSpotNodeRuntimeManager {
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
           onReconciled: () => {
+            if (!reconciler.storeFailed && !reconciler.shouldDeferMissingTarget()) {
+              node.retireMissingManualPeerAdmissions?.((nodeRoutingId, lifecycleGeneration) =>
+                location.requestSources.isDescriptorMissingFromScan(
+                  capability.local.meshName,
+                  encodeRoutingIdStorageHex(nodeRoutingId),
+                  lifecycleGeneration
+                )
+              );
+            }
             location.requestSources.pruneDisconnectedTargetCandidates(
               capability.local.meshName,
               (nodeRoutingId, nodeGeneration) =>

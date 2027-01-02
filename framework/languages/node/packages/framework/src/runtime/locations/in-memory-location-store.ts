@@ -907,7 +907,7 @@ export class ZLinkInMemoryLocationRepository
     const current = this.leases.get(ownerId);
     if (current === undefined || current.leaseExpiresAt.getTime() <= storeNow.getTime()) {
       this.leases.delete(ownerId);
-      return { kind: 'missing' };
+      return { kind: 'missing', storeNow };
     }
     return {
       kind: 'found',

@@ -19,7 +19,11 @@ internal sealed class ZLinkPeerOwnerValues
 
     private readonly record struct Key(string MeshName, RoutingId NodeRid, ulong NodeGeneration);
 
-    private sealed record VerifiedOwner(ZLinkLocationOwnerToken Token, DateTimeOffset ExpiresAt)
+    private sealed record VerifiedOwner(
+        ZLinkLocationOwnerToken Token,
+        DateTimeOffset ExpiresAt,
+        bool GracefulRelease = false
+    )
     {
         internal ZLinkServiceWireCodec.RequestSourceFence ToFence(Key key) =>
             new(
@@ -55,10 +59,20 @@ internal sealed class ZLinkPeerOwnerValues
     private long _sequence;
     private volatile StoreState _state = new(0);
     private volatile Func<DateTimeOffset, bool>? _hasStoreTimeReached;
+    private readonly ConcurrentDictionary<
+        string,
+        Func<RoutingId, ulong, bool>
+    > _routeRetentionByMesh = new(StringComparer.Ordinal);
     internal event Action? TargetEligibilityChanged;
 
     internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
         _hasStoreTimeReached = hasStoreTimeReached;
+
+    internal void BindRouteRetention(string meshName, Func<RoutingId, ulong, bool> retainsRoute) =>
+        _routeRetentionByMesh[meshName] = retainsRoute;
+
+    internal void UnbindRouteRetention(string meshName) =>
+        _routeRetentionByMesh.TryRemove(meshName, out _);
 
     internal ReadIdentity BeginRead() => new(_state.Epoch, Interlocked.Increment(ref _sequence));
 
@@ -210,7 +224,13 @@ internal sealed class ZLinkPeerOwnerValues
                 )
                     continue;
                 var wasInvalid = IsInvalid(entry);
-                var updated = ApplyLease(entry, readIdentity.Sequence, TokenOf(descriptor), result);
+                var updated = ApplyLease(
+                    key,
+                    entry,
+                    readIdentity.Sequence,
+                    TokenOf(descriptor),
+                    result
+                );
                 changed |= wasInvalid != IsInvalid(entry);
                 if (updated is { } verified && entry.InFlight is { } waiter)
                     (completions ??= []).Add((entry, key, waiter, verified));
@@ -241,7 +261,11 @@ internal sealed class ZLinkPeerOwnerValues
             return null;
 
         var fast = entry.Verified;
-        if (fast is { } verified && !HasStoreTimeReached(verified.ExpiresAt))
+        if (
+            fast is { } verified
+            && !HasStoreTimeReached(verified.ExpiresAt)
+            && (!verified.GracefulRelease || RetainsRoute(key))
+        )
             return verified.ToFence(key);
 
         if (fast is not null)
@@ -249,13 +273,44 @@ internal sealed class ZLinkPeerOwnerValues
             lock (entry)
             {
                 if (IsCurrentEntry(currentState, entry))
-                    _ = UsableVerified(entry);
+                    _ = UsableVerifiedForInboundSource(key, entry);
             }
         }
         return null;
     }
 
     internal bool IsTargetOwnerKnownInvalid(
+        string meshName,
+        RoutingId nodeRid,
+        ulong nodeGeneration,
+        bool checkMissingFromScan = true
+    )
+    {
+        if (nodeRid.IsEmpty || nodeGeneration == 0)
+            return false;
+
+        var currentState = _state;
+        var key = new Key(meshName, nodeRid, nodeGeneration);
+        if (!currentState.Peers.TryGetValue(key, out var entry) || entry.Removed)
+            return false;
+
+        VerifiedOwner? verified;
+        lock (entry)
+        {
+            if (!IsCurrentEntry(currentState, entry))
+                return false;
+            if (checkMissingFromScan && entry.MissingFromScan)
+                return true;
+            verified = entry.Verified;
+            if (verified is null)
+                return entry.AppliedLeaseSequence != 0;
+            if (verified.GracefulRelease)
+                return true;
+        }
+        return HasStoreTimeReached(verified.ExpiresAt);
+    }
+
+    internal bool IsDescriptorMissingFromScan(
         string meshName,
         RoutingId nodeRid,
         ulong nodeGeneration
@@ -271,19 +326,13 @@ internal sealed class ZLinkPeerOwnerValues
 
         lock (entry)
         {
-            if (!IsCurrentEntry(currentState, entry))
-                return false;
-            return IsInvalid(entry);
+            return IsCurrentEntry(currentState, entry) && entry.MissingFromScan;
         }
     }
 
     private bool IsInvalid(PeerEntry entry) =>
         entry.MissingFromScan
-        || (
-            entry.Verified is { } verified
-                ? HasStoreTimeReached(verified.ExpiresAt)
-                : entry.AppliedLeaseSequence != 0
-        );
+        || (UsableVerifiedForTarget(entry) is null && entry.AppliedLeaseSequence != 0);
 
     internal void PruneMissingDescriptors(string meshName, Func<RoutingId, ulong, bool> admitted)
     {
@@ -297,7 +346,8 @@ internal sealed class ZLinkPeerOwnerValues
     internal void PruneMissingDescriptorEntry(
         string meshName,
         RoutingId nodeRid,
-        ulong nodeGeneration
+        ulong nodeGeneration,
+        bool retainsAdmission = false
     )
     {
         var currentState = _state;
@@ -307,8 +357,12 @@ internal sealed class ZLinkPeerOwnerValues
 
         lock (entry)
         {
+            if (!IsCurrentEntry(currentState, entry))
+                return;
+            if (entry.Verified is { GracefulRelease: true })
+                entry.Verified = null;
             if (
-                !IsCurrentEntry(currentState, entry)
+                retainsAdmission
                 || !entry.MissingFromScan
                 || entry.InFlight is not null
                 || !((ICollection<KeyValuePair<Key, PeerEntry>>)currentState.Peers).Remove(
@@ -351,6 +405,7 @@ internal sealed class ZLinkPeerOwnerValues
                 && !entry.Removed
                 && ReferenceEquals(_state, currentState)
                 && !HasStoreTimeReached(fastVerified.ExpiresAt)
+                && (!fastVerified.GracefulRelease || RetainsRoute(key))
             )
                 return fastVerified.ToFence(key);
 
@@ -361,7 +416,7 @@ internal sealed class ZLinkPeerOwnerValues
             {
                 if (!IsCurrentEntry(currentState, entry))
                     continue;
-                if (UsableVerified(entry) is { } current)
+                if (UsableVerifiedForInboundSource(key, entry) is { } current)
                     return current.ToFence(key);
                 if (entry.InFlight is { } pending)
                 {
@@ -473,7 +528,7 @@ internal sealed class ZLinkPeerOwnerValues
             if (current)
             {
                 changed = ApplyDescriptor(currentState, key, entry, descRead.Sequence, match);
-                if (UsableVerified(entry) is null)
+                if (UsableVerifiedForInboundSource(key, entry) is null)
                     nextDescriptor = entry.Descriptor;
             }
         }
@@ -536,9 +591,9 @@ internal sealed class ZLinkPeerOwnerValues
             if (IsCurrentEntry(currentState, entry))
             {
                 var wasInvalid = IsInvalid(entry);
-                _ = ApplyLease(entry, leaseRead.Sequence, expectedToken, result);
+                _ = ApplyLease(key, entry, leaseRead.Sequence, expectedToken, result);
                 changed = wasInvalid != IsInvalid(entry);
-                if (UsableVerified(entry) is null && allowRereadOnMismatch)
+                if (UsableVerifiedForInboundSource(key, entry) is null && allowRereadOnMismatch)
                 {
                     var descriptorTokenChanged =
                         entry.Descriptor is { } latest && TokenOf(latest) != expectedToken;
@@ -605,7 +660,7 @@ internal sealed class ZLinkPeerOwnerValues
                 && ReferenceEquals(entry.InFlight, expectedWaiter)
                 && entry.Descriptor is { } descriptor
                 && TokenOf(descriptor) == expectedVerified.Token
-                && UsableVerified(entry) is { } current
+                && UsableVerifiedForInboundSource(key, entry) is { } current
                 && current.Token == expectedVerified.Token
             )
             {
@@ -656,7 +711,7 @@ internal sealed class ZLinkPeerOwnerValues
                 entry.InFlight = null;
             if (IsCurrentEntry(currentState, entry))
             {
-                if (UsableVerified(entry) is { } current)
+                if (UsableVerifiedForInboundSource(key, entry) is { } current)
                     value = current.ToFence(key);
                 else if (failure is not null)
                     toFail = failure;
@@ -710,6 +765,7 @@ internal sealed class ZLinkPeerOwnerValues
     }
 
     private VerifiedOwner? ApplyLease(
+        Key key,
         PeerEntry entry,
         long sequence,
         ZLinkLocationOwnerToken expectedToken,
@@ -735,20 +791,66 @@ internal sealed class ZLinkPeerOwnerValues
             entry.Verified = next;
             return next;
         }
+        if (
+            result is ZLinkOwnerLeaseReadResult.Missing missing
+            && missing.StoreNow != DateTimeOffset.MinValue
+            && entry.Verified is { } existing
+            && existing.Token == expectedToken
+            && missing.StoreNow < existing.ExpiresAt
+            && !HasStoreTimeReached(existing.ExpiresAt)
+            && HasRetainedRouteForGracefulRelease(key)
+        )
+        {
+            entry.Verified = existing.GracefulRelease
+                ? existing
+                : existing with
+                {
+                    GracefulRelease = true,
+                };
+            return null;
+        }
         entry.Verified = null;
         return null;
     }
 
-    private VerifiedOwner? UsableVerified(PeerEntry entry)
+    private VerifiedOwner? UsableVerifiedForTarget(PeerEntry entry)
     {
         var current = entry.Verified;
-        if (current is { } verified && HasStoreTimeReached(verified.ExpiresAt))
+        if (current is null)
+            return null;
+        if (HasStoreTimeReached(current.ExpiresAt))
+        {
+            entry.Verified = null;
+            return null;
+        }
+        return current.GracefulRelease ? null : current;
+    }
+
+    private VerifiedOwner? UsableVerifiedForInboundSource(Key key, PeerEntry entry)
+    {
+        var current = entry.Verified;
+        if (current is null)
+            return null;
+        if (HasStoreTimeReached(current.ExpiresAt))
+        {
+            entry.Verified = null;
+            return null;
+        }
+        if (current.GracefulRelease && !RetainsRoute(key))
         {
             entry.Verified = null;
             return null;
         }
         return current;
     }
+
+    private bool RetainsRoute(Key key) =>
+        !_routeRetentionByMesh.TryGetValue(key.MeshName, out var retains)
+        || retains(key.NodeRid, key.NodeGeneration);
+
+    private bool HasRetainedRouteForGracefulRelease(Key key) =>
+        _routeRetentionByMesh.TryGetValue(key.MeshName, out var retains)
+        && retains(key.NodeRid, key.NodeGeneration);
 
     private bool HasStoreTimeReached(DateTimeOffset storeTime) =>
         _hasStoreTimeReached?.Invoke(storeTime) == true;

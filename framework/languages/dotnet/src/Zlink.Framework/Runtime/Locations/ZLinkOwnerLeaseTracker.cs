@@ -187,10 +187,10 @@ internal sealed class ZLinkOwnerLeaseTracker
                 fetchedAt,
                 readIdentity.Sequence
             ),
-            ZLinkOwnerLeaseReadResult.Missing => new Snapshot(
+            ZLinkOwnerLeaseReadResult.Missing missing => new Snapshot(
                 null,
                 DateTimeOffset.MinValue,
-                DateTimeOffset.MinValue,
+                missing.StoreNow,
                 fetchedAt,
                 readIdentity.Sequence
             ),

@@ -73,8 +73,8 @@ final class ZLinkProviderOwnerLeaseRepository {
         return ZLinkProviderStoreRead.read(provider, ownerKey(ownerId), cancellation, "owner lease")
                 .thenApply(
                         result -> {
-                            if (result instanceof ZLinkStoreReadMissing) {
-                                return new ZLinkOwnerLeaseMissing();
+                            if (result instanceof ZLinkStoreReadMissing missing) {
+                                return new ZLinkOwnerLeaseMissing(missing.storeNow());
                             }
                             ZLinkStoreValue value = ((ZLinkStoreReadFound) result).value();
                             ZLinkOwnerLeaseRecordCodec.Record record =
@@ -328,6 +328,8 @@ final class ZLinkProviderOwnerLeaseRepository {
         return provider.read(key, active())
                 .thenCompose(
                         result -> {
+                            if (result instanceof ZLinkStoreReadMissing missing)
+                                return completed(new ZLinkOwnerLeaseMissing(missing.storeNow()));
                             if (!(result instanceof ZLinkStoreReadFound found))
                                 return completed(new ZLinkOwnerLeaseMissing());
                             var record = ZLinkOwnerLeaseRecordCodec.decode(found.value().bytes());
@@ -335,7 +337,8 @@ final class ZLinkProviderOwnerLeaseRepository {
                                     new ZLinkLocationOwnerToken(
                                             record.ownerId(), record.leaseGeneration());
                             if (!isLive(result, ownerId, token.leaseGeneration()))
-                                return completed(new ZLinkOwnerLeaseMissing());
+                                return completed(
+                                        new ZLinkOwnerLeaseMissing(found.value().storeNow()));
                             return isolation
                                     .confirmLease(
                                             key, found.value().version(), token, discard, active())

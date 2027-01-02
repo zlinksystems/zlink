@@ -706,7 +706,7 @@ internal partial class ZLinkInMemoryLocationRepository : IZLinkLocationRepositor
         {
             var now = _time.GetUtcNow();
             if (!_leases.TryGetValue(ownerId, out var lease) || lease.LeaseExpiresAt <= now)
-                return new ZLinkOwnerLeaseReadResult.Missing();
+                return new ZLinkOwnerLeaseReadResult.Missing(now);
             return new ZLinkOwnerLeaseReadResult.Found(
                 new ZLinkLocationOwnerToken(ownerId, lease.LeaseGeneration),
                 lease.LeaseExpiresAt,

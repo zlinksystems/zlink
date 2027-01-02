@@ -97,6 +97,24 @@ export class ServiceTopologyRegistry {
   private readonly selections = new Map<string, ServiceSelectionCacheEntry>();
   private targetCandidateEligible: (nodeRoutingId: string, generation: bigint) => boolean = () =>
     true;
+  private endedAdmissionRemovedObserver?: (
+    nodeRoutingId: string,
+    lifecycleGeneration: bigint
+  ) => void;
+
+  observeEndedAdmissionRemoved(
+    observer?: (nodeRoutingId: string, lifecycleGeneration: bigint) => void
+  ): void {
+    this.endedAdmissionRemovedObserver = observer;
+  }
+
+  private deleteEndedAdmission(nodeRoutingId: string): boolean {
+    const removed = this.endedByRid.get(nodeRoutingId);
+    if (removed === undefined) return false;
+    this.endedByRid.delete(nodeRoutingId);
+    this.endedAdmissionRemovedObserver?.(nodeRoutingId, removed.descriptor.lifecycleGeneration);
+    return true;
+  }
 
   constructor(local: ServiceNodeDescriptor) {
     validateDescriptor(local);
@@ -216,7 +234,7 @@ export class ServiceTopologyRegistry {
     };
     if (descriptorConnectionNotRequired(this.local, descriptor)) {
       this.peersByRid.delete(descriptor.nodeRoutingId);
-      this.endedByRid.delete(descriptor.nodeRoutingId);
+      this.deleteEndedAdmission(descriptor.nodeRoutingId);
       this.remember(descriptor);
       this.notRequiredByRid.set(descriptor.nodeRoutingId, admission);
       this.rebuildSelections();
@@ -224,7 +242,7 @@ export class ServiceTopologyRegistry {
     }
     this.notRequiredByRid.delete(descriptor.nodeRoutingId);
     if (receivedAdmit) {
-      this.endedByRid.delete(descriptor.nodeRoutingId);
+      this.deleteEndedAdmission(descriptor.nodeRoutingId);
     } else {
       this.discardEndedAdmissionFromPreviousLifecycle(
         descriptor.nodeRoutingId,
@@ -259,7 +277,7 @@ export class ServiceTopologyRegistry {
     const withdrawnLifecycle = this.withdrawnAdmittedLifecycles.get(nodeRoutingId);
     this.withdrawnAdmittedLifecycles.delete(nodeRoutingId);
     if (endedRoute === undefined) {
-      this.endedByRid.delete(nodeRoutingId);
+      this.deleteEndedAdmission(nodeRoutingId);
     } else if (this.hasRemoteAdmit(nodeRoutingId)) {
       const { advertisedEndpoint, lifecycleGeneration } = current.descriptor;
       const ended: EndedServiceAdmission = {
@@ -291,7 +309,7 @@ export class ServiceTopologyRegistry {
       lifecycle !== 0n &&
       ended.descriptor.lifecycleGeneration !== lifecycle
     ) {
-      this.endedByRid.delete(nodeRoutingId);
+      this.deleteEndedAdmission(nodeRoutingId);
     }
   }
 
@@ -376,20 +394,60 @@ export class ServiceTopologyRegistry {
     return retired;
   }
 
+  retireMissingManualPeerAdmissions(
+    receiveSeq: number,
+    isExpected: (nodeRoutingId: string) => boolean,
+    isDescriptorMissingFromScan: (nodeRoutingId: string, lifecycleGeneration: bigint) => boolean
+  ): boolean {
+    let retired = false;
+    for (const [rid, ended] of this.endedByRid) {
+      if (
+        !isExpected(rid) &&
+        ended.retiredAfterReceiveSeq === undefined &&
+        isDescriptorMissingFromScan(rid, ended.descriptor.lifecycleGeneration)
+      ) {
+        ended.retiredAfterReceiveSeq = receiveSeq;
+        retired = true;
+      }
+    }
+    for (const [rid, peer] of this.peersByRid) {
+      if (isExpected(rid)) continue;
+      const lifecycle = peer.descriptor.lifecycleGeneration;
+      if (isDescriptorMissingFromScan(rid, lifecycle)) {
+        this.withdrawnAdmittedLifecycles.set(rid, lifecycle);
+      } else if (this.withdrawnAdmittedLifecycles.get(rid) === lifecycle) {
+        this.withdrawnAdmittedLifecycles.delete(rid);
+      }
+    }
+    return retired;
+  }
+
   clearRetiredEndedAdmissionsOnEmptyReceive(startedReceiveSeq: number): void {
+    const removed: Array<readonly [string, bigint]> = [];
     for (const [rid, ended] of this.endedByRid) {
       if (
         ended.retiredAfterReceiveSeq !== undefined &&
         ended.retiredAfterReceiveSeq < startedReceiveSeq
       ) {
         this.endedByRid.delete(rid);
+        removed.push([rid, ended.descriptor.lifecycleGeneration]);
       }
+    }
+    for (const [rid, lifecycle] of removed) {
+      this.endedAdmissionRemovedObserver?.(rid, lifecycle);
     }
   }
 
   clearEndedAdmissions(): void {
+    const removed: Array<readonly [string, bigint]> = [];
+    for (const [rid, ended] of this.endedByRid) {
+      removed.push([rid, ended.descriptor.lifecycleGeneration]);
+    }
     this.endedByRid.clear();
     this.withdrawnAdmittedLifecycles.clear();
+    for (const [rid, lifecycle] of removed) {
+      this.endedAdmissionRemovedObserver?.(rid, lifecycle);
+    }
   }
 
   claimIngress(

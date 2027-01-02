@@ -289,9 +289,9 @@ void store_observation_t::notify_owner_lease (const asked_t &asked,
 {
     try {
         const auto owner_id = key.value.substr (owner_lease_prefix.size ());
-        if (std::holds_alternative<store_missing_t> (answer)) {
+        if (const auto *missing = std::get_if<store_missing_t> (&answer)) {
             asked.peer_observer->on_owner_lease_read (owner_id, *asked.read_identity,
-                                                      owner_lease_missing_t{});
+                                                      owner_lease_missing_t{missing->store_now});
             return;
         }
         const auto *found = std::get_if<store_found_t> (&answer);

@@ -3049,7 +3049,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationRepositor
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseReadResult> {
     const result = await this.provider.read(ownerKey(ownerId), signal);
-    if (result.kind === 'missing') return { kind: 'missing' };
+    if (result.kind === 'missing') return { kind: 'missing', storeNow: result.storeNow };
     const leaseExpiresAt = requireOwnerLeaseExpiry(result.value);
     const record = decodeOwnerRecord(result.value.bytes);
     if (record.ownerId !== ownerId) {

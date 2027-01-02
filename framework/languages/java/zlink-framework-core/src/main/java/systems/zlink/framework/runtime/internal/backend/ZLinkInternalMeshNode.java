@@ -477,6 +477,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     default void retireEndedAdmission(RoutingId peerRid, long lifecycleGeneration) {}
 
+    default void retireMissingManualPeerAdmissions(
+            java.util.function.BiPredicate<RoutingId, Long> isDescriptorMissingFromScan) {}
+
     default PeerChannels peerChannels(RoutingId peerRid, long lifecycleGeneration) {
         return new PeerChannels(List.of(), List.of());
     }
@@ -1076,6 +1079,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         /** Starts validation for an admitted peer without blocking admission (Location §4.1). */
         default void prefetch(
                 String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {}
+
+        /**
+         * Notifies the resolver that a peer's ended admission record was discarded (Location §4.1).
+         */
+        default void onEndedAdmissionRemoved(
+                String meshName, RoutingId peerRid, long lifecycleGeneration) {}
 
         /**
          * Returns this host's current owner fence without reading the Store when this resolver owns

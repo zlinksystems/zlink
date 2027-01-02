@@ -160,8 +160,9 @@ final class ZLinkStoreObservation {
             ZLinkStoreReadResult answer) {
         try {
             String ownerId = key.value().substring(ZLinkOwnerLeaseRecordCodec.PREFIX.length());
-            if (answer instanceof ZLinkStoreReadMissing) {
-                listener.onOwnerLeaseRead(ownerId, readIdentity, new ZLinkOwnerLeaseMissing());
+            if (answer instanceof ZLinkStoreReadMissing missing) {
+                listener.onOwnerLeaseRead(
+                        ownerId, readIdentity, new ZLinkOwnerLeaseMissing(missing.storeNow()));
             } else if (answer instanceof ZLinkStoreReadFound found
                     && found.value().expiresAt() != null) {
                 var record = ZLinkOwnerLeaseRecordCodec.decode(found.value().bytes());

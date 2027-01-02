@@ -102,6 +102,12 @@ void mesh_node_runtime_t::retire_ended_admission (const zlink::routing_id_t &rid
         _node->transport ().retire_ended_admission (rid.to_bytes (), generation);
 }
 
+void mesh_node_runtime_t::retire_missing_manual_peer_admissions ()
+{
+    if (_node)
+        _node->transport ().retire_missing_manual_peer_admissions ();
+}
+
 void mesh_node_runtime_t::bind_channel_owners (
   std::shared_ptr<runtime::peer_owner_tracker_t> owners)
 {

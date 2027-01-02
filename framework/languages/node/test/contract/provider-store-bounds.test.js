@@ -1,4 +1,6 @@
-const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
+const {
+  createEmptyInMemoryLocationStoreForTesting
+} = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
@@ -61,7 +63,8 @@ test('owner lease renewal preserves an unapplied provider error', async () => {
 });
 
 test('owner lease claim preserves an error before a late provider commit', async () => {
-  const inner = createEmptyInMemoryLocationStoreForTesting();
+  const storeNow = new Date('2027-01-02T00:00:00.000Z');
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => storeNow);
   const failure = new Error('node-store pending commit response failed');
   let pending;
   const provider = {
@@ -82,7 +85,10 @@ test('owner lease claim preserves an error before a late provider commit', async
       error.kind === ZLinkFrameworkErrorKind.Unavailable &&
       error.cause === failure
   );
-  assert.deepEqual(await repository.readOwnerLease('node-store-late-claim'), { kind: 'missing' });
+  assert.deepEqual(await repository.readOwnerLease('node-store-late-claim'), {
+    kind: 'missing',
+    storeNow
+  });
   assert.equal((await inner.write(pending)).kind, 'applied');
   assert.equal((await repository.readOwnerLease('node-store-late-claim')).kind, 'found');
 });
@@ -171,7 +177,11 @@ test('in-memory Store limits each encoded scan page and preserves the snapshot',
     await store.write({
       conditions: [],
       mutations: [
-        { kind: 'put', key: { value: `page/${index}` }, bytes: new Uint8Array(internal.ZLINK_PROVIDER_MAX_VALUE_BYTES) }
+        {
+          kind: 'put',
+          key: { value: `page/${index}` },
+          bytes: new Uint8Array(internal.ZLINK_PROVIDER_MAX_VALUE_BYTES)
+        }
       ]
     });
   }

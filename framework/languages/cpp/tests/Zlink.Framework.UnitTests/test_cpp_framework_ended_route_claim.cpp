@@ -684,4 +684,67 @@ TEST_F (EndedRouteClaim, PeerOwnerTrackerRetainsEntryDuringEndedAdmissionAndPrun
     tracker.observe_descriptors ("ended-route", read (), {}, connected);
     EXPECT_FALSE (excluded ());
 }
+
+TEST_F (EndedRouteClaim, ManualConnectionGracefulReleaseRetiresOnScanAbsenceAndClearsOnEmptyReceive)
+{
+    framework::runtime::in_memory_location_repository_t store;
+    auto tracker = std::make_shared<framework::runtime::peer_owner_tracker_t> (store);
+    node.topology ().bind_channel_owners (tracker);
+    // Remove SetUp expectation so this peer is admitted as a manual connection.
+    node.forget_peer (remote.node_routing_id, remote.advertised_endpoint);
+
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+
+    const auto read = [&] {
+        return framework::runtime::owner_lease_read_order_t::begin (tracker->store_epoch ());
+    };
+    const auto connected = [&] (const zlink::routing_id_t &rid, std::uint64_t gen) {
+        return node.topology ().retains_admission (rid.to_bytes (), gen);
+    };
+    const auto at = [] (std::int64_t sec) {
+        return std::chrono::system_clock::time_point{std::chrono::seconds{sec}};
+    };
+    const framework::mesh_node_descriptor_t mesh_desc{
+      .mesh_name = "ended-route",
+      .rid = zlink::routing_id_t::from (remote.node_routing_id),
+      .lifecycle_generation = 1,
+      .descriptor_revision = 1,
+      .endpoint = remote.advertised_endpoint,
+      .state = framework::framework_runtime_state_t::serving,
+      .security_identity = "test",
+      .owner_id = "peer-manual-owner",
+      .lease_generation = 1};
+
+    tracker->observe_descriptors ("ended-route", read (), {mesh_desc}, connected);
+    tracker->on_owner_lease_read (
+      "peer-manual-owner", read (),
+      framework::owner_lease_found_t{{"peer-manual-owner", 1}, at (50), at (10)});
+    ASSERT_TRUE (tracker->cached ("ended-route", remote.node_routing_id, 1));
+
+    // Peer closes gracefully and releases owner lease before ExpiresAt.
+    ASSERT_NO_FATAL_FAILURE (end (source));
+    ASSERT_TRUE (node.topology ().retains_admission (remote.node_routing_id, 1));
+    tracker->on_owner_lease_read ("peer-manual-owner", read (),
+                                  framework::owner_lease_missing_t{at (20)});
+    EXPECT_TRUE (tracker->cached ("ended-route", remote.node_routing_id, 1));
+    auto manual_excluded =
+      tracker->channel_exclusion ("ended-route", remote.node_routing_id, 1, false);
+    EXPECT_TRUE (manual_excluded ());
+
+    // Full scan omits the manual peer: ended admission is retired and cleared on empty receive.
+    const auto missing_scan = read ();
+    tracker->observe_descriptors ("ended-route", missing_scan, {}, connected);
+    tracker->confirm_absence ("ended-route", missing_scan);
+    node.retire_missing_manual_peer_admissions ();
+    EXPECT_TRUE (node.topology ().retains_admission (remote.node_routing_id, 1));
+    EXPECT_TRUE (tracker->cached ("ended-route", remote.node_routing_id, 1));
+
+    const auto turn = node.begin_receive_turn ({}, /*accept_application_receive=*/true, now ());
+    ASSERT_TRUE (turn);
+    EXPECT_EQ (node.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::no_data);
+    EXPECT_FALSE (node.topology ().retains_admission (remote.node_routing_id, 1));
+    EXPECT_FALSE (tracker->cached ("ended-route", remote.node_routing_id, 1));
+}
 }

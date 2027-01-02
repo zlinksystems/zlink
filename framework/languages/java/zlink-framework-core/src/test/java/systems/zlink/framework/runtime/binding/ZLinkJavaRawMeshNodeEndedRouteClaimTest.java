@@ -323,6 +323,129 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
     }
 
     @Test
+    void manualConnectionRetainsGracefulLeaseReleaseUntilDescriptorWithdrawnAndEmptyReceive()
+            throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            var t0 = java.time.Instant.parse("2027-01-02T00:00:00Z");
+            var store =
+                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository(
+                            java.time.Clock.fixed(t0, java.time.ZoneOffset.UTC));
+            store.claimOwnerLease("peer-owner", Duration.ofSeconds(60))
+                    .toCompletableFuture()
+                    .join();
+            var ownerToken =
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken(
+                            "peer-owner", 1L);
+            var resolver =
+                    new systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver(
+                            store);
+            resolver.bindRouteRetention(fixture.mesh, fixture.node::retainsPeerAdmission);
+            fixture.node.setPeerAuthorityResolver(resolver);
+
+            var desc =
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor(
+                            fixture.mesh,
+                            fixture.sourceRid,
+                            1L,
+                            1L,
+                            fixture.endpoint + "-peer",
+                            Map.of("orders", 100),
+                            1L,
+                            List.of(),
+                            ZLinkMeshNodeObjectRole.SERVER,
+                            java.util.Optional.empty(),
+                            100,
+                            new systems.zlink.framework.locations.ZLinkPlacementCapacity(
+                                    new systems.zlink.framework.locations.ZLinkCapacityUsage(
+                                            0, 0, 0),
+                                    new systems.zlink.framework.locations.ZLinkCapacityUsage(
+                                            0, 0, 0),
+                                    List.of()),
+                            new systems.zlink.framework.locations.ZLinkActivationConcurrency(0, 1),
+                            java.util.Optional.empty(),
+                            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING,
+                            ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                            "peer-owner",
+                            1L,
+                            t0);
+            // 1. Real peer connects, buffers records, and disconnects -> ended admission recorded.
+            long ended = fixture.queueAndEndRoute();
+            assertTrue(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+
+            resolver.observeDescriptors(
+                    fixture.mesh,
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch()),
+                    List.of(desc),
+                    fixture.node::retainsPeerAdmission);
+            var expectedFence =
+                    new systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode
+                            .PeerAuthorityFence(fixture.sourceRid, 1L, "peer-owner", 1L);
+            assertEquals(
+                    java.util.Optional.of(expectedFence),
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join());
+
+            // 2. Owner lease is released gracefully before expiry (storeNow < expiresAt).
+            store.releaseOwnerLease(ownerToken).toCompletableFuture().join();
+            resolver.onOwnerLeaseRead(
+                    "peer-owner",
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch()),
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing(
+                            t0.plusSeconds(5)));
+
+            // 3. Excluded as new target, but inbound source verification succeeds while ended
+            // admission remains.
+            assertTrue(resolver.excludesChannelTarget(fixture.mesh, fixture.sourceRid, 1L));
+            assertEquals(
+                    java.util.Optional.of(expectedFence),
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join());
+            fixture.dispatch(ended);
+            assertEquals(List.of("buffered"), fixture.channelPayloads);
+
+            // 4. Full scan still containing descriptor keeps ended admission and graceful value.
+            var scanWithDesc =
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch());
+            resolver.observeDescriptors(
+                    fixture.mesh, scanWithDesc, List.of(desc), fixture.node::retainsPeerAdmission);
+            resolver.completeScan(fixture.mesh, scanWithDesc);
+            fixture.node.retireMissingManualPeerAdmissions(
+                    (rid, gen) -> resolver.isDescriptorMissingFromScan(fixture.mesh, rid, gen));
+            assertTrue(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+            assertEquals(
+                    java.util.Optional.of(expectedFence),
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join());
+
+            // 5. Full scan without descriptor retires ended admission; draining buffered records
+            // and an empty receive removes it and calls onEndedAdmissionRemoved -> discarded.
+            var scanWithoutDesc =
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch());
+            resolver.observeDescriptors(
+                    fixture.mesh, scanWithoutDesc, List.of(), fixture.node::retainsPeerAdmission);
+            resolver.completeScan(fixture.mesh, scanWithoutDesc);
+            fixture.node.retireMissingManualPeerAdmissions(
+                    (rid, gen) -> resolver.isDescriptorMissingFromScan(fixture.mesh, rid, gen));
+            fixture.dispatch(ended);
+            fixture.dispatch(ended);
+            fixture.node.drainIngressBatchForTest(fixture.target);
+            assertFalse(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+            assertEquals(
+                    java.util.Optional.empty(),
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join());
+        }
+    }
+
+    @Test
     void retiredEndedAdmissionWakesIdlePumpOnceAndDoesNotSpinWhenPaused() throws Exception {
         String endpoint = "inproc://retired-pause-" + UUID.randomUUID();
         var peerRid = RoutingId.from("retired-pause-peer-" + UUID.randomUUID());

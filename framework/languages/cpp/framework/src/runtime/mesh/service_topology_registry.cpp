@@ -136,6 +136,16 @@ service_topology_registry_t::service_topology_registry_t (
           "zlink.mesh_node.channel.selection_failures", "", "{failure}");
 }
 
+service_topology_registry_t::~service_topology_registry_t ()
+{
+    if (_channel_owners) {
+        const auto current =
+          std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+        if (current && !current->local.mesh_name.empty ())
+            _channel_owners->unbind_route_retention (current->local.mesh_name);
+    }
+}
+
 bool service_topology_registry_t::valid_descriptor (const service_node_descriptor_t &descriptor)
 {
     return !descriptor.mesh_name.empty () && !descriptor.node_routing_id.empty ()
@@ -278,6 +288,25 @@ service_topology_registry_t::publish_topology (std::shared_ptr<topology_state_t>
     const auto previous = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
     next->changed = std::make_shared<task_completion_source_t<void>> ();
     report_peer_changes (previous->peers, next->peers);
+    struct removed_ended_t
+    {
+        std::string mesh_name;
+        std::vector<std::uint8_t> rid;
+        std::uint64_t generation = 0;
+    };
+    std::vector<removed_ended_t> removed_ended;
+    if (_channel_owners && !previous->ended_admissions.empty ()) {
+        for (const auto &[rid, prev_ended] : previous->ended_admissions) {
+            const auto next_it = next->ended_admissions.find (rid);
+            if (next_it == next->ended_admissions.end ()
+                || next_it->second.peer.descriptor.lifecycle_generation
+                     != prev_ended.peer.descriptor.lifecycle_generation) {
+                removed_ended.push_back ({prev_ended.peer.descriptor.mesh_name, rid,
+                                          prev_ended.peer.descriptor.lifecycle_generation});
+            }
+        }
+    }
+    auto owners = removed_ended.empty () ? nullptr : _channel_owners;
     std::size_t retired_count = 0;
     for (const auto &[_, ended] : next->ended_admissions) {
         if (ended.retired_after_receive_seq.has_value ())
@@ -287,7 +316,13 @@ service_topology_registry_t::publish_topology (std::shared_ptr<topology_state_t>
     std::atomic_store_explicit (_topology.get (),
                                 std::shared_ptr<const topology_state_t>{std::move (next)},
                                 std::memory_order_release);
-    return [signal = previous->changed, handler = std::move (handler)] {
+    return [signal = previous->changed, handler = std::move (handler), owners = std::move (owners),
+            removed_ended = std::move (removed_ended)] {
+        if (owners) {
+            for (const auto &removed : removed_ended)
+                owners->on_ended_admission_removed (removed.mesh_name, removed.rid,
+                                                    removed.generation);
+        }
         signal->complete (result_t<void>::success ());
         if (handler)
             handler ();
@@ -422,6 +457,51 @@ bool service_topology_registry_t::retire_ended_admission_on_lane (
     next->ended_admissions.at (node_routing_id).retired_after_receive_seq = seq;
     (void) publish_topology (std::move (next), {});
     return true;
+}
+
+std::pair<bool, std::function<void ()>>
+service_topology_registry_t::retire_missing_manual_peer_admissions_on_lane ()
+{
+    if (!_channel_owners)
+        return {false, {}};
+    const auto current = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    if (current->ended_admissions.empty () && current->peers.empty ())
+        return {false, {}};
+    const auto seq = _receive_start_seq.load (std::memory_order_acquire);
+    std::shared_ptr<topology_state_t> next;
+    bool retired_ended = false;
+    for (const auto &[rid, ended] : current->ended_admissions) {
+        if (current->expected_peers.contains (rid))
+            continue;
+        const auto &d = ended.peer.descriptor;
+        if (!_channel_owners->is_descriptor_missing_from_scan (d.mesh_name, rid,
+                                                               d.lifecycle_generation))
+            continue;
+        if (ended.retired_after_receive_seq.has_value () && *ended.retired_after_receive_seq <= seq)
+            continue;
+        if (!next)
+            next = std::make_shared<topology_state_t> (*current);
+        next->ended_admissions.at (rid).retired_after_receive_seq = seq;
+        retired_ended = true;
+    }
+    for (const auto &[rid, active] : current->peers) {
+        if (!active.ready || current->expected_peers.contains (rid))
+            continue;
+        const auto &d = active.descriptor;
+        if (!_channel_owners->is_descriptor_missing_from_scan (d.mesh_name, rid,
+                                                               d.lifecycle_generation))
+            continue;
+        const auto existing = current->withdrawn_admitted_lifecycles.find (rid);
+        if (existing != current->withdrawn_admitted_lifecycles.end ()
+            && existing->second == d.lifecycle_generation)
+            continue;
+        if (!next)
+            next = std::make_shared<topology_state_t> (*current);
+        next->withdrawn_admitted_lifecycles.insert_or_assign (rid, d.lifecycle_generation);
+    }
+    if (!next)
+        return {false, {}};
+    return {retired_ended, publish_topology (std::move (next), {})};
 }
 
 std::function<void ()> service_topology_registry_t::retire_ended_admissions_at_endpoint_on_lane (
@@ -862,9 +942,40 @@ void service_topology_registry_t::bind_channel_owners (std::shared_ptr<peer_owne
 {
     _lane
       .run ([this, owners = std::move (owners)] {
+          const auto topology =
+            std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+          if (_channel_owners && _channel_owners != owners && topology
+              && !topology->local.mesh_name.empty ()) {
+              _channel_owners->unbind_route_retention (topology->local.mesh_name);
+          }
           _channel_owners = owners;
-          refresh_channel_owners (
-            *std::atomic_load_explicit (_topology.get (), std::memory_order_acquire));
+          if (_channel_owners && topology && !topology->local.mesh_name.empty ()) {
+              std::weak_ptr<std::shared_ptr<const topology_state_t>> weak_topology = _topology;
+              _channel_owners->bind_route_retention (
+                topology->local.mesh_name,
+                [weak_topology] (const std::vector<std::uint8_t> &rid, std::uint64_t generation) {
+                    const auto publication = weak_topology.lock ();
+                    if (!publication)
+                        return false;
+                    const auto current =
+                      std::atomic_load_explicit (publication.get (), std::memory_order_acquire);
+                    if (!current)
+                        return false;
+                    if (const auto it = current->peers.find (rid); it != current->peers.end ()) {
+                        if (it->second.ready
+                            && (generation == 0
+                                || it->second.descriptor.lifecycle_generation == generation))
+                            return true;
+                    }
+                    if (const auto ended = current->ended_admissions.find (rid);
+                        ended != current->ended_admissions.end ()) {
+                        return generation == 0
+                               || ended->second.peer.descriptor.lifecycle_generation == generation;
+                    }
+                    return false;
+                });
+          }
+          refresh_channel_owners (*topology);
       })
       .get ();
 }
@@ -876,13 +987,14 @@ void service_topology_registry_t::refresh_channel_owners (const topology_state_t
         state.exclusions.reserve (state.ordered_node_ids.size ());
         for (const auto &target : state.ordered_node_ids) {
             const auto &id = target.first;
-            if (!_channel_owners || !topology.expected_peers.contains (id)) {
+            if (!_channel_owners) {
                 state.exclusions.emplace_back ();
                 continue;
             }
             const auto &d = topology.peers.at (id).descriptor;
-            state.exclusions.push_back (
-              _channel_owners->channel_exclusion (d.mesh_name, id, d.lifecycle_generation));
+            const bool check_missing = topology.expected_peers.contains (id);
+            state.exclusions.push_back (_channel_owners->channel_exclusion (
+              d.mesh_name, id, d.lifecycle_generation, check_missing));
         }
     }
 }

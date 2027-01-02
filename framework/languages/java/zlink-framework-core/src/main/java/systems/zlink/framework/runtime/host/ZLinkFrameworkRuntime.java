@@ -518,9 +518,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 var meshPeerAuthorityResolver = peerAuthorityResolver;
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node -> {
+                                (meshName, node) -> {
+                                    meshPeerAuthorityResolver.bindRouteRetention(
+                                            meshName, node::retainsPeerAdmission);
                                     node.setPeerAuthorityResolver(meshPeerAuthorityResolver);
                                     if (node instanceof ZLinkStoreNewsMesh mesh)
                                         this.locationRuntime.exchangeStoreNews(mesh);
@@ -544,8 +545,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     systems.zlink.framework.runtime.locations
                                                     .ZLinkOwnerLeaseReadOrder.ReadIdentity
                                             readIdentity) {
-                                if (meshPeerAuthorityResolver != null)
+                                if (meshPeerAuthorityResolver != null) {
                                     meshPeerAuthorityResolver.completeScan(meshName, readIdentity);
+                                    var node = meshNodes.nodesByName().get(meshName);
+                                    if (node != null) {
+                                        node.retireMissingManualPeerAdmissions(
+                                                (rid, gen) ->
+                                                        meshPeerAuthorityResolver
+                                                                .isDescriptorMissingFromScan(
+                                                                        meshName, rid, gen));
+                                    }
+                                }
                             }
 
                             @Override

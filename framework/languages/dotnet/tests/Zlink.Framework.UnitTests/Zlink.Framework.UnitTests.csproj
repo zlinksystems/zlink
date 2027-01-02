@@ -549,6 +549,7 @@
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.PreparedRestore.cs"/>
         <Compile Include="Runtime/RouteCodecTests.cs"/>
         <Compile Include="Runtime/RouteMeshEndedRouteClaimTests.cs"/>
+        <Compile Include="Runtime/GracefulOwnerLeaseReleaseTests.cs"/>
         <Compile Include="Runtime/RouteMeshReceiveFlowTests.cs"/>
         <Compile Include="Runtime/RouteMeshRuntimeServiceTests.cs"/>
         <Compile Include="Runtime/RuntimeConformanceFixtureTests.cs"/>
