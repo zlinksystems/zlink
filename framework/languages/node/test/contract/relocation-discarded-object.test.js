@@ -14,6 +14,9 @@ const {
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
+const {
+  createEmptyInMemoryLocationStoreForTesting
+} = require('./fixtures/in-memory-location-store');
 
 function deferred() {
   let resolve;
@@ -62,7 +65,7 @@ async function createCluster(t, actorIds) {
   let hostNow = 100;
   t.mock.method(require('node:perf_hooks').performance, 'now', () => hostNow);
 
-  const baseProvider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(storeUtc));
+  const baseProvider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeUtc));
   const sourceControl = {
     unavailable: false,
     holdReadKey: undefined,
