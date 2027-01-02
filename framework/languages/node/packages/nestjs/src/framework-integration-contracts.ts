@@ -97,7 +97,6 @@ export interface ZLinkFrameworkRegistration {
 }
 
 export interface ZLinkLocationRegistration {
-  readonly useInMemoryStores: boolean;
   readonly storeInstance?: ZLinkLocationStore;
   readonly options: ZLinkLocationOptions;
 }
@@ -147,7 +146,6 @@ export interface ZLinkFrameworkRegistrationOptions {
   readonly dispatch?: ZLinkDispatchOptions;
   readonly metrics?: ZLinkMetricsOptions;
   readonly locations?: {
-    readonly useInMemoryStores?: boolean;
     readonly storeInstance?: ZLinkLocationStore;
     readonly options?: Partial<ZLinkLocationOptionValues>;
   };

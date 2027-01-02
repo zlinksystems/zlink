@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
@@ -12,9 +13,6 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nestjs = require('../../packages/nestjs/dist');
 const protobuf = require('protobufjs');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 
 test(
   'typed Actor send failures and User Spot handler failures are recorded at their packet boundaries',
@@ -81,7 +79,7 @@ test(
 
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     builder.configureDispatch().messageFlow('normal');
     builder

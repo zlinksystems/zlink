@@ -1607,7 +1607,6 @@ interface MutableFrameworkRegistrationOptions {
 }
 
 interface MutableLocationRegistrationOptions {
-  useInMemoryStores?: boolean;
   storeInstance?: ZLinkLocationStore;
   options?: MutableLocationOptionValues;
 }

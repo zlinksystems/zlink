@@ -41,7 +41,9 @@ async function startHost(t) {
   Injectable({ scope: Scope.TRANSIENT })(Room);
   Injectable()(PingHandler);
   nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
-  const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  const builder = nestjs
+    .zlinkFramework()
+    .options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
   builder
     .addRouteMesh(MESH)
     .listen('tcp://127.0.0.1:0')

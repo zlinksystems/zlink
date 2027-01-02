@@ -1250,6 +1250,7 @@ public sealed class ActorCommittedJoinAdoptionTests
             var drainingPublishedBeforeRecovery = false;
             locations.SubmitRecoveryDescriptorsAsync = async token =>
             {
+                Assert.False(host.Runtime.IsOwnerAdmissionOpen);
                 if (!drainingPublishedBeforeRecovery)
                 {
                     drainingPublishedBeforeRecovery = true;
@@ -1480,6 +1481,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         );
         var joinedCount = 0;
         var completionCount = 0;
+        var writes = new ConcurrentQueue<string>();
         var steadyWriteAttempts = 0;
         var targetStore = new CommittedAdoptionTestStore(
             shared,
@@ -1504,7 +1506,8 @@ public sealed class ActorCommittedJoinAdoptionTests
                     await releaseNormalizationRetry.Task.WaitAsync(Wait);
                     throw new IOException("Transient location store failure.");
                 }
-            }
+            },
+            writes: writes
         );
         var state = new RecoveryState
         {
@@ -1571,7 +1574,25 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
             await firstCompletion.Task.WaitAsync(Wait)
         );
-        await normalizationRetryHeld.Task.WaitAsync(Wait);
+        writes.Enqueue("Accepted");
+        try
+        {
+            await normalizationRetryHeld.Task.WaitAsync(Wait);
+        }
+        catch (TimeoutException error)
+        {
+            var row = await shared.ReadAsync(actorRow);
+            var phase = row is ZLinkStoreReadResult.Found found
+                ? RelocationPhase(found.Value.Bytes) ?? "steady"
+                : row.GetType().Name;
+            throw new TimeoutException(
+                $"Normalization retry missing after Accepted. Phase={phase}, "
+                + $"injected={firstFailureInjected.Task.IsCompleted}, attempts={steadyWriteAttempts}, "
+                + $"readsAfterCommit={targetStore.ReadsAfterCommit}, writes={string.Join(" -> ", writes)}",
+                error
+            );
+        }
+
         Assert.Equal(1, Volatile.Read(ref joinedCount));
 
         // Start a second Join while the first relocation's post-commit normalization is still pending.
@@ -2103,7 +2124,8 @@ public sealed class ActorCommittedJoinAdoptionTests
         Func<ValueTask>? onNormalizationWrite = null,
         Func<ZLinkStoreWriteRequest, ValueTask>? onWriteAfterCommit = null,
         Func<ValueTask>? onActivatedReadCaptured = null,
-        string? holdNormalizationPhase = null
+        string? holdNormalizationPhase = null,
+        ConcurrentQueue<string>? writes = null
     ) : IZLinkLocationStore
     {
         private int _targetCommitted;
@@ -2161,6 +2183,14 @@ public sealed class ActorCommittedJoinAdoptionTests
             CancellationToken ct = default
         )
         {
+            if (writes is not null)
+            {
+                foreach (var mutation in request.Mutations)
+                    if (mutation is ZLinkStoreMutation.Put put && put.Key == actorRow)
+                        writes.Enqueue(
+                            $"{RelocationPhase(put.Bytes) ?? "steady"}(versioned={HasVersionCondition(request, actorRow)}, committed={Volatile.Read(ref _targetCommitted)}, injected={injected.Task.IsCompleted})"
+                        );
+            }
             if (onWriteAfterCommit is not null && Volatile.Read(ref _targetCommitted) == 1)
                 await onWriteAfterCommit(request);
             foreach (var mutation in request.Mutations)

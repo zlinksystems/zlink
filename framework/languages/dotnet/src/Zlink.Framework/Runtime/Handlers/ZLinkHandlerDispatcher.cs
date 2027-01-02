@@ -16,24 +16,29 @@ internal sealed class ZLinkHandlerDispatcher(
     private readonly ZLinkDispatchErrorReporter _channelDispatchErrors =
         channelDispatchErrors ?? new ZLinkDispatchErrorReporter(registration.DispatchOptions);
 
+    internal bool HasFilters => registration.Filters.Count > 0;
+
     public ValueTask<ZLinkHandlerDispatchResult> DispatchAsync(
         ZLinkHandlerEndpointDescriptor endpoint,
         object? message,
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         return DispatchCoreAsync(
             endpoint.DeclaringType,
             endpoint.Invoker,
+            endpoint.TypedInvoker,
             endpoint.ArgumentPlan,
             message,
             context,
             dispatchKind,
             cancellationToken,
-            serverRid: serverRid
+            serverRid: serverRid,
+            admission: admission
         );
     }
 
@@ -49,6 +54,7 @@ internal sealed class ZLinkHandlerDispatcher(
         return DispatchCoreAsync(
             descriptor.HandlerType,
             descriptor.Invoker,
+            descriptor.TypedInvoker,
             ZLinkHandlerContractDescriptorSupport.HandleAsyncArgumentPlan,
             message,
             context,
@@ -61,48 +67,56 @@ internal sealed class ZLinkHandlerDispatcher(
     private ValueTask<ZLinkHandlerDispatchResult> DispatchCoreAsync(
         Type handlerType,
         ZLinkHandlerMethodInvoker invoker,
+        ZLinkChannelHandlerInvoker? typedInvoker,
         IReadOnlyList<ZLinkHandlerArgumentKind> argumentPlan,
         object? message,
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
         Action? handlerStarted = null,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     ) =>
         registration.Filters.Count == 0
             ? InvokeUnfilteredAsync(
                 handlerType,
                 invoker,
+                typedInvoker,
                 argumentPlan,
                 message,
                 context,
                 dispatchKind,
                 cancellationToken,
                 handlerStarted,
-                serverRid
+                serverRid,
+                admission
             )
             : InvokeFilteredAsync(
                 handlerType,
                 invoker,
+                typedInvoker,
                 argumentPlan,
                 message,
                 context,
                 dispatchKind,
                 cancellationToken,
                 handlerStarted,
-                serverRid
+                serverRid,
+                admission
             );
 
     private async ValueTask<ZLinkHandlerDispatchResult> InvokeUnfilteredAsync(
         Type handlerType,
         ZLinkHandlerMethodInvoker invoker,
+        ZLinkChannelHandlerInvoker? typedInvoker,
         IReadOnlyList<ZLinkHandlerArgumentKind> argumentPlan,
         object? message,
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
         Action? handlerStarted = null,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -137,9 +151,26 @@ internal sealed class ZLinkHandlerDispatcher(
                 ).Trace(_channelDispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
             }
             handlerStarted?.Invoke();
-            var result = await ZLinkHandlerInvocationEngine
-                .InvokeAsync(handler, invoker, argumentPlan, message, context, cancellationToken)
-                .ConfigureAwait(false);
+            var result = await (
+                typedInvoker is not null
+                    ? ZLinkHandlerInvocationEngine.InvokeAsync(
+                        handler,
+                        typedInvoker,
+                        message,
+                        context,
+                        cancellationToken,
+                        admission
+                    )
+                    : ZLinkHandlerInvocationEngine.InvokeAsync(
+                        handler,
+                        invoker,
+                        argumentPlan,
+                        message,
+                        context,
+                        cancellationToken,
+                        admission
+                    )
+            ).ConfigureAwait(false);
             return new ZLinkHandlerDispatchResult(true, result);
         }
         finally
@@ -154,13 +185,15 @@ internal sealed class ZLinkHandlerDispatcher(
     private async ValueTask<ZLinkHandlerDispatchResult> InvokeFilteredAsync(
         Type handlerType,
         ZLinkHandlerMethodInvoker invoker,
+        ZLinkChannelHandlerInvoker? typedInvoker,
         IReadOnlyList<ZLinkHandlerArgumentKind> argumentPlan,
         object? message,
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
         Action? handlerStarted = null,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -198,9 +231,26 @@ internal sealed class ZLinkHandlerDispatcher(
                     ).Trace(_channelDispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
                 }
                 handlerStarted?.Invoke();
-                result = await ZLinkHandlerInvocationEngine
-                    .InvokeAsync(handler, invoker, argumentPlan, message, filterContext.Message, ct)
-                    .ConfigureAwait(false);
+                result = await (
+                    typedInvoker is not null
+                        ? ZLinkHandlerInvocationEngine.InvokeAsync(
+                            handler,
+                            typedInvoker,
+                            message,
+                            filterContext.Message,
+                            ct,
+                            admission
+                        )
+                        : ZLinkHandlerInvocationEngine.InvokeAsync(
+                            handler,
+                            invoker,
+                            argumentPlan,
+                            message,
+                            filterContext.Message,
+                            ct,
+                            admission
+                        )
+                ).ConfigureAwait(false);
             },
             cancellationToken
         );

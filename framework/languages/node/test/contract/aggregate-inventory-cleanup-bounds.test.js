@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const golden = require('../../scripts/wire-paths').goldenPath;
@@ -6,10 +7,7 @@ const { fixtureInventory } = require('./helpers/aggregate-inventory-golden');
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  ZLinkInMemoryProviderLocationStore,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
 
 const READ_CONCURRENCY_LIMIT = 16;
@@ -113,7 +111,7 @@ function mutateBeforeFirstDelete(provider, changedKey, changedBytes) {
 
 for (const differentBytes of [false, true]) {
   test(`X01 cleanup restarts after delete conflict (${differentBytes ? 'changed' : 'same'} bytes)`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const { fence, records } = cleanupFixture();
     await populate(provider, records);
     const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
@@ -153,7 +151,7 @@ for (const differentBytes of [false, true]) {
 }
 
 test('X01 cleanup bounds simultaneous inventory reads for two-level-1025', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const { fence, records } = cleanupFixture();
   await populate(provider, records);
   const tracked = trackedProvider(provider);
@@ -168,7 +166,7 @@ test('X01 cleanup bounds simultaneous inventory reads for two-level-1025', async
 });
 
 test('X01 cleanup scans multiple pages within the inventory page item limit', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const { fence, records } = cleanupFixture();
   await populate(provider, records);
   const tracked = trackedProvider(provider);
@@ -182,7 +180,7 @@ test('X01 cleanup scans multiple pages within the inventory page item limit', as
 });
 
 test('X01 cleanup rescans when a verified record version changes', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const { fence, records } = cleanupFixture();
   await populate(provider, records);
   const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
@@ -196,7 +194,7 @@ test('X01 cleanup rescans when a verified record version changes', async () => {
 });
 
 test('X01 cleanup fails after the bounded version-change restarts', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const { fence, records } = cleanupFixture();
   await populate(provider, records);
   const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));

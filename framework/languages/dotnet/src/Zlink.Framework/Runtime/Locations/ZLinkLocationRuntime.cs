@@ -899,13 +899,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                                 "compare_exchange"
                             )
                             .AsTask();
-                        AttachLateClaimContinuation(claimTask, attempt);
                         ZLinkOwnerLeaseClaimResult claim;
                         try
                         {
                             claim = await claimTask
                                 .WaitAsync(operation.Token)
                                 .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+                        {
+                            AttachLateClaimContinuation(claimTask, attempt);
+                            throw;
                         }
                         finally
                         {
@@ -964,10 +968,21 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                                 "lease_renew"
                             )
                             .AsTask();
-                        AttachLateRenewContinuation(renewTask, token, attempt);
-                        var renewal = await renewTask
-                            .WaitAsync(deadlineToken)
-                            .ConfigureAwait(false);
+                        // A stale result still needs an exact read. Only a canceled wait
+                        // can leave a Store response for a continuation to process.
+                        ZLinkOwnerLeaseRenewResult renewal;
+                        try
+                        {
+                            renewal = await renewTask
+                                .WaitAsync(deadlineToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                            when (deadlineToken.IsCancellationRequested)
+                        {
+                            AttachLateRenewContinuation(renewTask, token, attempt);
+                            throw;
+                        }
                         if (renewal is not ZLinkOwnerLeaseRenewResult.Renewed renewed)
                         {
                             // Verify Stale with an exact read before discarding: a concurrent
@@ -1100,6 +1115,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         }
     }
 
+    // The caller already handles the interrupted attempt. Only new evidence from the Store
+    // can change the lease after that point.
     private void AttachLateClaimContinuation(
         Task<ZLinkOwnerLeaseClaimResult> claimTask,
         ZLinkExecutionRight.Attempt attempt
@@ -1133,7 +1150,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                             break;
                     }
                 }
-                _executionRight.AttemptUnresolved(attempt);
             },
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
@@ -1159,9 +1175,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                         renewed.LeaseExpiresAt,
                         renewed.StoreNow
                     );
-                    return;
                 }
-                _executionRight.AttemptUnresolved(attempt);
             },
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
