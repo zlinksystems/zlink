@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -327,7 +327,7 @@ final class ZLinkRelocatedPublishTest {
     private static DefaultZLinkFrameworkOptions options() {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.DETAILED);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         return options;
     }
 

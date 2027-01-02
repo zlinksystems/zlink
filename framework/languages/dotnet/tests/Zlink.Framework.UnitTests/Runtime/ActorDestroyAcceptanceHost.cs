@@ -69,7 +69,7 @@ internal sealed class DestroyHost : IAsyncDisposable
         TimeSpan? pollingInterval = null
     )
     {
-        var own = new DestroyStore(store ?? new ZLinkInMemoryProviderLocationStore());
+        var own = new DestroyStore(store ?? new ZLinkInMemoryLocationStore());
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<DestroyProbe>();
         builder.Services.AddZLinkFramework(options =>

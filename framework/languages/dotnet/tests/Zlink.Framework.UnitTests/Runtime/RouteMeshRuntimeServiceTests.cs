@@ -98,7 +98,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [Fact]
     public async Task AutomaticChannelDispatch()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var replyGate = new RouteMeshReplyGate();
         await using var first = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
@@ -244,7 +244,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [Fact]
     public async Task ManualChannelDispatch()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var target = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
             listenEndpoint: "tcp://127.0.0.1:0",
@@ -293,7 +293,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [InlineData(true)]
     public async Task AutomaticPeerLifecycle(bool forceStop)
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var first = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
             listenEndpoint: "tcp://127.0.0.1:0",
@@ -371,7 +371,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [Fact]
     public async Task AutomaticObjectPlacement()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var target = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
             listenEndpoint: "tcp://127.0.0.1:0",
@@ -482,7 +482,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [Fact]
     public async Task AutomaticEndpointLifecycle()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var first = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
             listenEndpoint: "tcp://127.0.0.1:0",
@@ -596,7 +596,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     [Fact]
     public async Task ManualEndpointLifecycle()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var first = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
             listenEndpoint: "tcp://127.0.0.1:0",
@@ -2570,7 +2570,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             (await fixture.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, default)).Items
         );
         var storeClock = new ManualTimeProvider();
-        var leases = new ZLinkInMemoryLocationStore(storeClock);
+        var leases = new ZLinkInMemoryLocationRepository(storeClock);
         var ttl = TimeSpan.FromSeconds(2);
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await leases.ClaimOwnerLeaseAsync("remote", ttl)

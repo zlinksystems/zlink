@@ -309,7 +309,7 @@ final class ZLinkStoreLocationResolversTest {
             boolean wrongOwner) {
         String ownerId = "owner-a";
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.createEmpty(
                         java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC));
         var seeded = new ZLinkProviderLocationRepository(backing);
         var claimed =

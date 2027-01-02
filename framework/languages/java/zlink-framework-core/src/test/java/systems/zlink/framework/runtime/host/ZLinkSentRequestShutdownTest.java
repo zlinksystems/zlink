@@ -36,7 +36,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -388,7 +388,7 @@ class ZLinkSentRequestShutdownTest {
     /** Closing stops the discovered connections before it closes the client. */
     @Test
     void closeEndsARequestToADiscoveredServerWithShuttingDown() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var options = options(SOURCE, locations);
         options.addClientServerChannel(CLIENT_SERVER).client();
         try (var target = start(server(TARGET, locations));
@@ -614,7 +614,7 @@ class ZLinkSentRequestShutdownTest {
                 UnaryOperator<ZLinkInternalMeshNode> sourceNode,
                 Duration sourceDefaultTimeout)
                 throws Exception {
-            var locations = new ZLinkInMemoryLocationStore();
+            var locations = new ZLinkInMemoryLocationRepository();
             var target = start(server(TARGET, locations));
             try {
                 var options = options(SOURCE, locations);
@@ -648,7 +648,7 @@ class ZLinkSentRequestShutdownTest {
         }
 
         static Hosts single() throws Exception {
-            var options = server(SOURCE, new ZLinkInMemoryLocationStore());
+            var options = server(SOURCE, new ZLinkInMemoryLocationRepository());
             var host = start(options);
             return new Hosts(host, host, options.registration().locations().storeLifetime())
                     .withObjects(host, SOURCE);
@@ -685,7 +685,7 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkInMemoryLocationStore locations) {
+            RoutingId rid, ZLinkInMemoryLocationRepository locations) {
         var options = new DefaultZLinkFrameworkOptions();
         if (rid.equals(SOURCE)) {
             // Only the stopping host reports its drain stages.
@@ -703,7 +703,7 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions server(
-            RoutingId rid, ZLinkInMemoryLocationStore locations) {
+            RoutingId rid, ZLinkInMemoryLocationRepository locations) {
         var options = options(rid, locations);
         var mesh =
                 options.addRouteMesh(MESH)

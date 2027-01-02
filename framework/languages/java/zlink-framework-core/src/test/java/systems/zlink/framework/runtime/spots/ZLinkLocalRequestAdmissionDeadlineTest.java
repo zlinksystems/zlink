@@ -28,7 +28,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -75,7 +75,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.registration().inboundDispatch().setMaxQueuedApplicationJobs(1);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("deadline")
                         .listen("inproc://local-deadline-" + System.nanoTime())
@@ -514,7 +514,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         heldEntered = new CompletableFuture<>();
         var options = admissionOptions();
         var now = new AtomicLong();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var locations =
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
                         ZLinkRegisteredLocationStores.fromUnified(store),
@@ -640,7 +640,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         options.registration().inboundDispatch().setMaxQueuedApplicationJobs(1);
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("admission")
                         .listen("inproc://admission-" + System.nanoTime())

@@ -27,7 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -408,7 +408,7 @@ final class ZLinkUserSpotClosingJoinTest {
     }
 
     private static final class HoldingStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final String spotId;
         private final AtomicBoolean holdClosingWrite = new AtomicBoolean();
         private final AtomicBoolean holdAuthorityDelete = new AtomicBoolean();

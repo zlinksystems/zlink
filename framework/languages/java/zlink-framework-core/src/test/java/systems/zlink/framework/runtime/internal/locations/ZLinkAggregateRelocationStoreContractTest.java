@@ -23,9 +23,9 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.Fixture;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -40,7 +40,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
     @Test
     void inMemoryActorOnlyUsesCanonicalRepresentative() {
-        actorOnlyUsesCanonicalRepresentative(new ZLinkInMemoryLocationStore());
+        actorOnlyUsesCanonicalRepresentative(new ZLinkInMemoryLocationRepository());
     }
 
     private static void actorOnlyUsesCanonicalRepresentative(ZLinkLocationRepository store) {
@@ -65,7 +65,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
     @Test
     void inMemoryAbortRestoresUnchangedAuthorities() {
-        abortAuthorityProjection(new ZLinkInMemoryLocationStore(), true);
+        abortAuthorityProjection(new ZLinkInMemoryLocationRepository(), true);
     }
 
     private static void abortAuthorityProjection(
@@ -112,7 +112,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
     @Test
     void inMemoryRejectsReplacementOnANonRepresentative() {
-        rejectsReplacementOnANonRepresentative(new ZLinkInMemoryLocationStore());
+        rejectsReplacementOnANonRepresentative(new ZLinkInMemoryLocationRepository());
     }
 
     private static void rejectsReplacementOnANonRepresentative(ZLinkLocationRepository store) {
@@ -190,7 +190,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
     /** Interrupts only the scan of authority rows; every write first scans isolation markers. */
     private static final class InterruptedScanStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         volatile boolean interrupted;
 
         @Override
@@ -219,6 +219,6 @@ final class ZLinkAggregateRelocationStoreContractTest {
     }
 
     private static ZLinkLocationRepository provider() {
-        return new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        return new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
     }
 }

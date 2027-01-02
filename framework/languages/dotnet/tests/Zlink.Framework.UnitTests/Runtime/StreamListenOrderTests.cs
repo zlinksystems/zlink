@@ -191,10 +191,7 @@ public sealed class StreamListenOrderTests
     {
         var endpoint = $"ws://127.0.0.1:{FreePort()}";
         var observer = new DispatchOrderObserver(expectedRequests: 8);
-        var store = new HoldingServingDescriptorStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            observer
-        );
+        var store = new HoldingServingDescriptorStore(new ZLinkInMemoryLocationStore(), observer);
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(observer);
         builder.Services.AddZLinkFramework(o =>
@@ -603,7 +600,7 @@ public sealed class StreamListenOrderTests
         builder.Services.AddZLinkFramework(o =>
         {
             o.DisableImplicitHandlerAutoRegistration();
-            o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            o.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = o.AddRouteMesh("start").Listen("tcp://127.0.0.1:0").Objects().Server();
             objects.AddEntrySpot<SEntry>();
             objects.AddActorFactory<SActor, SFactory>("actor", f => f.DisableRelocation());

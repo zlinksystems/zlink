@@ -24,7 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.spots.*;
 import systems.zlink.framework.runtime.internal.spots.SpotTerminalProbe;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.*;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
@@ -63,7 +63,7 @@ final class InstanceIntentAuthorityFollowTest {
         String spotId = "follow-" + UUID.randomUUID();
         var backend = new Backend(scenario);
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh")
                 .listen("inproc://" + spotId)
                 .setRoutingId(RoutingId.from("new-owner"))

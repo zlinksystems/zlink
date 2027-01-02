@@ -19,7 +19,7 @@ import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -146,7 +146,7 @@ final class ZLinkSpotClosingWorkersTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void explicitCloseWaitsForWorkerWithoutBlockingOtherSpot(boolean io) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(RoutingId.from("exp-" + io), store, null))) {
@@ -191,7 +191,7 @@ final class ZLinkSpotClosingWorkersTest {
     @Test
     void explicitCloseWaitsForSecondWorkerAndAllowsCallbackWorker() throws Exception {
         RUN_WORKER_IN_CLOSING.set(true);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(RoutingId.from("rearm"), store, null))) {
@@ -252,7 +252,7 @@ final class ZLinkSpotClosingWorkersTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void idleEvictedDefersWhileWorkerRunsAndEvictsAfterCompletion(boolean io) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(
@@ -285,7 +285,7 @@ final class ZLinkSpotClosingWorkersTest {
     @ValueSource(booleans = {false, true})
     void relocateCompletesWithoutWaitingForHeldWorkerAndShutdownWaits(boolean shutdownWhileHeld)
             throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         relocationHostOptions(RoutingId.from("reloc-src"), store, null))) {
@@ -360,7 +360,7 @@ final class ZLinkSpotClosingWorkersTest {
 
     @Test
     void explicitCloseMidWaitHostShutdownWaitsAndCallsOnClosingOnce() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(RoutingId.from("mid-shut"), store, null))) {
@@ -399,7 +399,7 @@ final class ZLinkSpotClosingWorkersTest {
         SUBMIT_WORKER_ON_JOIN.set(true);
         var leftSignal = new CompletableFuture<Void>();
         ACTOR_LEFT_SIGNAL.set(leftSignal);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(RoutingId.from("actor-worker-host"), store, null))) {
@@ -467,7 +467,7 @@ final class ZLinkSpotClosingWorkersTest {
     }
 
     private static DefaultZLinkFrameworkOptions singleHostOptions(
-            RoutingId rid, ZLinkInMemoryLocationStore store, Duration idleTimeout) {
+            RoutingId rid, ZLinkInMemoryLocationRepository store, Duration idleTimeout) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.setDefaultRequestTimeout(Duration.ofSeconds(5));
@@ -487,7 +487,7 @@ final class ZLinkSpotClosingWorkersTest {
     }
 
     private static DefaultZLinkFrameworkOptions relocationHostOptions(
-            RoutingId rid, ZLinkInMemoryLocationStore store, String peer) {
+            RoutingId rid, ZLinkInMemoryLocationRepository store, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);

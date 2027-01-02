@@ -28,7 +28,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -71,7 +71,7 @@ final class ZLinkCommittedActorLocalIngressTest {
     @Test
     void cachedIdRequestReachesRecreatedActorOnTheSameOwner() throws Exception {
         sentIncarnation = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var runtime = start(options("recreated-source", locations, null))) {
             var manager = runtime.actorManager();
             var raw = node(runtime);
@@ -143,7 +143,7 @@ final class ZLinkCommittedActorLocalIngressTest {
         firstHandlerRelease = new CompletableFuture<>();
         secondHandled = new CompletableFuture<>();
         RECEIVED.clear();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var publicationRelease = new CompletableFuture<Void>();
         var committed = new CompletableFuture<Void>();
         try (var source = start(options("committed-source", locations, null));
@@ -267,7 +267,7 @@ final class ZLinkCommittedActorLocalIngressTest {
         PAIR_COMPLETIONS.clear();
         for (String id : List.of(ACTOR, SECOND))
             PAIR_COMPLETIONS.put(id, new CompletableFuture<>());
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var commits = List.of(new CompletableFuture<Void>(), new CompletableFuture<Void>());
         var releases = List.of(new CompletableFuture<Void>(), new CompletableFuture<Void>());
         var order = new java.util.concurrent.ConcurrentHashMap<Object, Integer>();
@@ -369,7 +369,7 @@ final class ZLinkCommittedActorLocalIngressTest {
         PAIR_COMPLETIONS.clear();
         joined = new CompletableFuture<>();
         var observedRaw = new CompletableFuture<ZLinkBackendActorRef>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source = start(options("committed-source", locations, null));
                 var target =
                         start(
@@ -642,7 +642,7 @@ final class ZLinkCommittedActorLocalIngressTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid, ZLinkInMemoryLocationStore locations, String peerEndpoint) {
+            String rid, ZLinkInMemoryLocationRepository locations, String peerEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);

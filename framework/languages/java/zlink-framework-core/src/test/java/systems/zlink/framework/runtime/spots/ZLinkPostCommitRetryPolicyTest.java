@@ -32,7 +32,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import java.lang.reflect.Proxy;
@@ -560,7 +560,7 @@ final class ZLinkPostCommitRetryPolicyTest {
     private void verifyAdmission(Boundary boundary, ZLinkUserSpotExecutionMode mode)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects = options.addRouteMesh("mesh").listen("tcp://127.0.0.1:0").objects().server();
         objects.addEntrySpot(ZLinkLocalSpotMessageFollowTest.Lobby.class);
         objects.addActorFactory(
@@ -855,7 +855,7 @@ final class ZLinkPostCommitRetryPolicyTest {
         assertEquals(1, attempts.get());
 
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects = options.addRouteMesh("mesh").listen("tcp://127.0.0.1:0").objects().server();
         objects.addEntrySpot(ZLinkLocalSpotMessageFollowTest.Lobby.class);
         objects.addActorFactory(

@@ -138,7 +138,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
 
     @Test
     void creationAdmissionUsesExactCapabilityProfileAndNodeTypeLimits() throws Exception {
-        ZLinkInMemoryLocationStore store = store();
+        ZLinkInMemoryLocationRepository store = store();
         ZLinkLocationOwnerToken owner = claim(store, "source-owner");
         ZLinkMeshNodeDescriptor initial =
                 descriptor(
@@ -220,7 +220,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
 
     @Test
     void userSpotCapacityProjectsPopulationAndStableTypeUsage() throws Exception {
-        ZLinkInMemoryLocationStore store = store();
+        ZLinkInMemoryLocationRepository store = store();
         ZLinkLocationOwnerToken owner = claim(store, "spot-owner");
         ZLinkMeshNodeDescriptor descriptor =
                 new ZLinkMeshNodeDescriptor(
@@ -298,12 +298,12 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
                 capacity(store, SOURCE_RID));
     }
 
-    private static ZLinkInMemoryLocationStore store() {
-        return new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+    private static ZLinkInMemoryLocationRepository store() {
+        return new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
-    private static ZLinkLocationOwnerToken claim(ZLinkInMemoryLocationStore store, String ownerId)
-            throws Exception {
+    private static ZLinkLocationOwnerToken claim(
+            ZLinkInMemoryLocationRepository store, String ownerId) throws Exception {
         return assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
                         store.claimOwnerLease(ownerId, Duration.ofMinutes(1))
@@ -313,7 +313,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
     }
 
     private static void publish(
-            ZLinkInMemoryLocationStore store,
+            ZLinkInMemoryLocationRepository store,
             ZLinkMeshNodeDescriptor descriptor,
             ZLinkLocationWriteIntent intent)
             throws Exception {
@@ -323,7 +323,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
     }
 
     private static ZLinkObjectReservation reserve(
-            ZLinkInMemoryLocationStore store, ZLinkObjectReservationRequest request)
+            ZLinkInMemoryLocationRepository store, ZLinkObjectReservationRequest request)
             throws Exception {
         return assertInstanceOf(
                         ZLinkObjectReserved.class,
@@ -332,7 +332,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
     }
 
     private static ZLinkAuthoritySnapshot createActive(
-            ZLinkInMemoryLocationStore store,
+            ZLinkInMemoryLocationRepository store,
             String authorityKey,
             ZLinkMeshNodeDescriptor descriptor,
             ZLinkLocationOwnerToken owner)
@@ -346,7 +346,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
     }
 
     private static ZLinkAuthoritySnapshot snapshot(
-            ZLinkInMemoryLocationStore store, String authorityKey) throws Exception {
+            ZLinkInMemoryLocationRepository store, String authorityKey) throws Exception {
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 store.read(authorityKey, () -> false).toCompletableFuture().get());
@@ -427,8 +427,8 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
         return new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
     }
 
-    private static ZLinkPlacementCapacity capacity(ZLinkInMemoryLocationStore store, RoutingId rid)
-            throws Exception {
+    private static ZLinkPlacementCapacity capacity(
+            ZLinkInMemoryLocationRepository store, RoutingId rid) throws Exception {
         return store
                 .listMeshNodes("mesh", ZLinkPageRequest.firstPage())
                 .toCompletableFuture()

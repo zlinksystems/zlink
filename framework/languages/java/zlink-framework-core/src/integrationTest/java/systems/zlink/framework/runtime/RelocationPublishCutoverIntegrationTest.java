@@ -28,7 +28,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -291,7 +291,7 @@ final class RelocationPublishCutoverIntegrationTest {
         signals.clear();
         entrySpots.clear();
         rooms.clear();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = start(SOURCE, mode, store);
                 var client = start(CLIENT, mode, store)) {
             awaitPeer(client, SOURCE);
@@ -327,7 +327,7 @@ final class RelocationPublishCutoverIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime start(
-            RoutingId rid, ZLinkUserSpotExecutionMode mode, ZLinkInMemoryLocationStore store) {
+            RoutingId rid, ZLinkUserSpotExecutionMode mode, ZLinkInMemoryLocationRepository store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));

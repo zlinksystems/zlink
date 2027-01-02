@@ -24,7 +24,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -61,7 +61,7 @@ final class SpotActorTransferContractTest {
     @ValueSource(booleans = {false, true})
     void crossNodeDeferredJoinPreservesEmptyApplicationState(boolean withReply) throws Exception {
         includeJoinReply = withReply;
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceOptions = relocationOptions("join-source", locations, null);
         try (var source =
                 RuntimeTestSupport.startFixedRidFramework(
@@ -124,7 +124,7 @@ final class SpotActorTransferContractTest {
     }
 
     private static DefaultZLinkFrameworkOptions relocationOptions(
-            String rid, ZLinkInMemoryLocationStore locations, String sourceEndpoint) {
+            String rid, ZLinkInMemoryLocationRepository locations, String sourceEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(locations);
@@ -169,7 +169,7 @@ final class SpotActorTransferContractTest {
     @Test
     void deferredJoinUsesCurrentSpotIdContractAndCompletesOnActorTurn() throws Exception {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("game");
         node.listen("inproc://deferred-join-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("deferred-join-node"));

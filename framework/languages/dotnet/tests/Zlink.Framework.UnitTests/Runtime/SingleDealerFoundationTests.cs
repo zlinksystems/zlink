@@ -110,7 +110,7 @@ public sealed class SingleDealerFoundationTests
     public async Task LocationRuntime_FiresOwnerAdmissionChangedFalseAtFencingDeadline_WhileStoreRenewHangs()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var store = new HangingRenewLocationStore(backing);
         var options = new ZLinkLocationOptions
         {
@@ -174,7 +174,7 @@ public sealed class SingleDealerFoundationTests
         }
     }
 
-    private sealed class HangingRenewLocationStore(ZLinkInMemoryLocationStore inner)
+    private sealed class HangingRenewLocationStore(ZLinkInMemoryLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
         private int _hangNext;

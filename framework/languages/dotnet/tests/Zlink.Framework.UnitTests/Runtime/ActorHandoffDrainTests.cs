@@ -330,7 +330,7 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
             Console.SetError(TextWriter.Synchronized(debug));
         try
         {
-            var store = new ZLinkInMemoryProviderLocationStore();
+            var store = new ZLinkInMemoryLocationStore();
             await using var source = await Host.Start(store, !remote);
             var actorId = $"handoff-drain-{run}-{Guid.NewGuid():N}";
             _ = await source
