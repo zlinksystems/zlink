@@ -428,7 +428,19 @@ test('rejection before dispatch ends with command 20 and removes the 56 waiter',
   assert.equal(f.node.pendingOperationCount, 0);
 });
 
-test('reconnect replays 33(A) ahead of 33(B) already waiting for storage', async (t) => {
+test('reconnect replays 33(A) before a stored successor', (t) => checkReplay(t, false));
+test('an old retry cannot admit a successor after route loss', (t) => checkReplay(t, true));
+test('a second disconnect restarts both outstanding replies in order', (t) =>
+  checkReplay(t, false, true));
+
+test('a retry reading the second row cannot bypass the first replay', (t) =>
+  checkReplay(t, true, true));
+
+async function checkReplay(t, retryInFlight, disconnectAgain = false) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retryStarted = barrier();
+  const readingSecond = barrier();
+  const finishRetry = barrier();
   const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
   const {
     decodeMaintenanceReplyRelay
@@ -449,6 +461,8 @@ test('reconnect replays 33(A) ahead of 33(B) already waiting for storage', async
     expectedAuthorityStoreVersion: 'committed'
   };
   const sent = [];
+  const beforeReplay = disconnectAgain ? [1n, 2n] : retryInFlight ? [1n, 1n] : [1n];
+  const successor = disconnectAgain ? 3n : 2n;
   const reconnect = barrier();
   const replaying = barrier();
   const storing = barrier();
@@ -464,7 +478,10 @@ test('reconnect replays 33(A) ahead of 33(B) already waiting for storage', async
       },
       async sendInfrastructureControlFrames(_rid, parts) {
         const row = decodeMaintenanceReplyRelay(parts);
-        if (sent.length === 1 && row.sequence === 1n) {
+        if (row.sequence === 1n && sent.length === 1 && retryInFlight && !disconnectAgain) {
+          retryStarted.open();
+          await finishRetry.promise;
+        } else if (row.sequence === 1n && sent.length === beforeReplay.length) {
           replaying.open();
           await reconnect.promise;
         }
@@ -484,7 +501,7 @@ test('reconnect replays 33(A) ahead of 33(B) already waiting for storage', async
   t.after(() => relay.dispose());
   const publish = (sequence) =>
     node.sessionOrder.publish(binding, async (admitted) => {
-      if (sequence === 2n) {
+      if (sequence === successor) {
         storing.open();
         await stored.promise;
       }
@@ -504,42 +521,57 @@ test('reconnect replays 33(A) ahead of 33(B) already waiting for storage', async
         },
         origin,
         undefined,
-        undefined,
+        async () => {
+          if (retryInFlight && disconnectAgain && sent.length === 2) {
+            if (sequence === 2n) readingSecond.open();
+            await finishRetry.promise;
+          }
+          return true;
+        },
         admitted,
         binding
       );
     });
   const a = publish(1n);
   const b = publish(2n);
+  const c = disconnectAgain ? publish(3n) : undefined;
   await storing.promise;
   assert.deepEqual(
     sent.map((row) => row.sequence),
-    [1n]
+    disconnectAgain ? [1n, 2n] : [1n]
   );
+  if (retryInFlight) {
+    t.mock.timers.tick(250);
+    await (disconnectAgain ? readingSecond : retryStarted).promise;
+  }
   node.sessionOrder.disconnected('session');
+  await new Promise((resolve) => setImmediate(resolve));
+  finishRetry.open();
   stored.open();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(
     sent.map((row) => row.sequence),
-    [1n]
+    beforeReplay
   );
   await replaying.promise;
+  if (disconnectAgain) node.sessionOrder.disconnected('session');
   reconnect.open();
   const pushed = await node.sessionOrder.submit(binding, async () => sent.length);
-  assert.equal(pushed, 3);
+  const expected = disconnectAgain ? [1n, 2n, 1n, 1n, 2n, 3n] : [...beforeReplay, 1n, 2n];
+  assert.equal(pushed, expected.length);
   assert.deepEqual(
     sent.map((row) => row.sequence),
-    [1n, 1n, 2n]
+    expected
   );
-  for (const row of sent.slice(1)) {
+  for (const row of sent.slice(-Number(successor))) {
     relay.acceptReplyRelayAck(
       { ...row, requestSource: origin, status: 'terminalReceived' },
       { sourceNodeRid: 'session', sourceNodeGeneration: 9n }
     );
   }
-  await Promise.all([a, b]);
+  await Promise.all([a, b, c]);
   assert.equal(node.sessionOrder.retained.size, 0);
-});
+}
 
 test('a reconnect replays unacknowledged 33 before an admitted successor turn', async (t) => {
   const runtime = owner(t, 'target', {});
