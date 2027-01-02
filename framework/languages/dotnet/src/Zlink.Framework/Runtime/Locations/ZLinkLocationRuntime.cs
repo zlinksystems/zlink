@@ -1293,14 +1293,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         long openEpoch;
         var opened = false;
         var notifyAdmission = false;
-        var discard = false;
+        List<(Action<IDisposable> Notify, IDisposable Slot)>? pending = null;
         lock (_notificationGate)
         {
             (judgment, confirmation, openEpoch) = _executionRight.Snapshot();
             if (judgment.Term != _lastObservedTerm)
             {
                 _lastObservedTerm = judgment.Term;
-                discard = true;
+                pending = TakeLeaseLossListeners();
             }
             if (judgment.IsOpen && openEpoch != _lastResumedOpenEpoch)
             {
@@ -1313,10 +1313,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                 notifyAdmission = true;
             }
         }
-        if (discard)
+        if (pending is not null)
         {
-            OwnerTermChanged?.Invoke();
-            ScheduleDiscardOnTermChange(judgment.Term);
+            try
+            {
+                OwnerTermChanged?.Invoke();
+            }
+            finally
+            {
+                NotifyOwnerLeaseLost(pending);
+                ScheduleDiscardOnTermChange(judgment.Term);
+            }
         }
         if (confirmation is { RenewalNeeded: true })
             WakeHeartbeat();
@@ -1372,7 +1379,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
 
     private void ScheduleDiscardOnTermChange(long term)
     {
-        NotifyOwnerLeaseLost();
         Interlocked.Increment(ref _pendingDiscardTurns);
         _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             _lane

@@ -1401,7 +1401,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             _admission = admission;
             _label = label;
             _cancellationToken = cancellationToken;
-            _leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
+            _leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(authorityKey, DetachPending);
             _cancelRegistration = cancellationToken.Register(DetachPending);
         }
 
@@ -1517,12 +1517,17 @@ internal sealed class ZLinkSpotNodeCatalog(
             Interlocked.Exchange(ref _leaseLostRegistration, null)?.Dispose();
         }
 
-        private void DetachPending()
+        private void DetachPending() => DetachPending(null);
+
+        private void DetachPending(IDisposable? publishedSlot)
         {
             if (Interlocked.CompareExchange(ref _state, 2, 0) != 0)
+            {
+                publishedSlot?.Dispose();
                 return;
+            }
+            var discardSlot = publishedSlot ?? _lifecycle?.BeginLocalDiscard(_authorityKey);
             Interlocked.Exchange(ref _leaseLostRegistration, null)?.Dispose();
-            var discardSlot = _lifecycle?.BeginLocalDiscard(_authorityKey);
             _ = Task.Run(async () =>
             {
                 try

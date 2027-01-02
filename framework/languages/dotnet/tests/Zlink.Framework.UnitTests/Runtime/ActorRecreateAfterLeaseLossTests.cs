@@ -195,6 +195,52 @@ public sealed class ActorRecreateAfterLeaseLossTests
     }
 
     [Fact]
+    public async Task Consecutive_terms_discard_only_their_own_registrations_even_on_failure()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var key = new ZLinkAuthorityKey("same-spot");
+        var failure = new InvalidOperationException("discard listener failed");
+        var reported = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Locations.DiscardExecutionFailed = error => reported.TrySetResult(error);
+        var first = 0;
+        var second = 0;
+        IDisposable? next = null;
+        using var original = host.Locations.OnOwnerLeaseLost(
+            key,
+            slot =>
+            {
+                Interlocked.Increment(ref first);
+                next = host.Locations.OnOwnerLeaseLost(
+                    key,
+                    secondSlot =>
+                    {
+                        Interlocked.Increment(ref second);
+                        secondSlot.Dispose();
+                    }
+                );
+                throw failure;
+            }
+        );
+        try
+        {
+            await host.LoseLeaseAndReclaimAsync();
+            Assert.Same(failure, await reported.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+            Assert.Equal(0, Volatile.Read(ref second));
+            await host.LoseLeaseAndReclaimAsync();
+            Assert.Equal(1, Volatile.Read(ref first));
+            Assert.Equal(1, Volatile.Read(ref second));
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            next?.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Blocked_spot_creation_callback_does_not_prevent_recreation_after_lease_loss_and_late_completion_does_not_touch_new_generation()
     {
         await using var host = await RecreateHost.StartAsync(createActor: false);
@@ -229,13 +275,37 @@ public sealed class ActorRecreateAfterLeaseLossTests
             var firstCreate = host.GetOrCreateSpotAsync();
             await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
-                .WaitAsync(TimeSpan.FromSeconds(10));
+            using var resume = new ManualResetEventSlim();
+            var changed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            void PauseBeforeDiscard()
+            {
+                changed.TrySetResult();
+                Assert.True(resume.Wait(TimeSpan.FromSeconds(15)));
+            }
+            host.Locations.OwnerTermChanged += PauseBeforeDiscard;
+            var reclaim = Task.Run(() =>
+                host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+            );
+            Task<ZLinkSpotCreateResult> recreation;
+            try
+            {
+                await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await host.WaitForReclaimedOwnerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                host.Store.HoldAuthorityDelete = false;
+                Assert.Equal(1, host.LocalDiscardSlotCount);
+                recreation = host.GetOrCreateSpotAsync().AsTask();
+            }
+            finally
+            {
+                resume.Set();
+                await reclaim;
+                host.Locations.OwnerTermChanged -= PauseBeforeDiscard;
+            }
 
             // While generation 1's OnCreateAsync is still blocked, generation 2 completes.
-            var secondCreate = await host.GetOrCreateSpotAsync()
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(10));
+            var secondCreate = await recreation.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ZLinkSpotCreateState.Created, secondCreate.State);
             Assert.Equal(2UL, secondCreate.Spot.ObjectGeneration);
             Assert.Equal(0, host.LocalDiscardSlotCount);
@@ -705,6 +775,14 @@ internal sealed class RecreateHost : IAsyncDisposable
     /// The lease expires, the renewal that finds out discards the Actor, and the same process
     /// claims again.
     /// </summary>
+    internal ZLinkLocationRuntime Locations => _locations;
+
+    internal async Task WaitForReclaimedOwnerAsync()
+    {
+        if (!_locations.IsOwnerAdmissionOpen)
+            await _locations.RenewOwnerLeaseOnceAsync(CancellationToken.None);
+    }
+
     internal Task LoseLeaseAndReclaimAsync() =>
         LoseLeaseAndReclaimAsync(drainLocalExecutions: true);
 
