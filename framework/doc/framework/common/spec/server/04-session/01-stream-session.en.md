@@ -325,8 +325,10 @@ event, the framework in all four languages runs the session error callback once 
 `zlink_disconnect_reason_t` value Core reported in the event's `value` in an optional field (named
 `disconnectReason`, `DisconnectReason`, or `disconnect_reason()` in each exact interface). The field
 exists only on errors produced by `DISCONNECTED`, and `UNKNOWN` (0) counts as present
-([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags)). The framework doesn't interpret this value or
-turn it into another close reason.
+([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags)). A value in the public list of close
+reasons is carried unchanged; the framework doesn't interpret it or turn it into another close reason. In all four
+languages, a value that isn't in the list is carried as `UNKNOWN` (0), and the error callback and the connection-close
+handling run exactly as they do for a value in the list.
 
 A server STREAM session follows the heartbeat rule of [Stream Connector §6](../../stream-connector/32-stream-connector.en.md#6-connection-lifecycle). The heartbeat interval and timeout default to that section's defaults and can be changed in the Stream node configuration. On the server, the result of the no-inbound timeout is closing the session with `heartbeat_timeout`, not reconnecting.
 
@@ -508,7 +510,9 @@ and the inter-node wire records. Each item leads to one contract test.
   time limit is checked creates the session once.
 - Even when monitor events of other connections keep arriving, the wait of a connection without CONNECTION_READY ends within the time above and its permit is returned.
 - In the error callback of a session that ended with Core's `DISCONNECTED` event, the event's
-  `zlink_disconnect_reason_t` value can be read, and it equals the value Core reported.
+  `zlink_disconnect_reason_t` value can be read. A value in the public list of close reasons equals the value Core
+  reported, and a value that isn't in the list is `UNKNOWN` (0) in all four languages. In that case too, the error callback
+  and the disconnect callback each run once and the session is cleaned up.
 
 **The path to the Actor**
 

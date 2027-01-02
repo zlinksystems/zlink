@@ -1648,13 +1648,26 @@ public sealed class PeerOwnerStoreOutageTests
         var lookupB = resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // A starts and finishes on v1.
-        var a = await resolvers
-            .ResolveSpotRowWithStatusAsync(key)
-            .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(ZLinkLocationResolutionKind.Ready, a.Kind);
-        Assert.Equal("node-a", a.Row?.OwnerNodeRid.ToString());
+        Task<(
+            ZLinkResolvedSpotLocation? Row,
+            ZLinkLocationResolutionKind Kind,
+            ZLinkAuthoritySnapshot? Authority
+        )>? lookupA = null;
+        if (cacheEnabled)
+        {
+            // With caching enabled, A coalesces onto B's in-flight read (single-flight).
+            lookupA = resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
+        }
+        else
+        {
+            // With caching disabled, A starts its own Store read and finishes on v1.
+            var aDirect = await resolvers
+                .ResolveSpotRowWithStatusAsync(key)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkLocationResolutionKind.Ready, aDirect.Kind);
+            Assert.Equal("node-a", aDirect.Row?.OwnerNodeRid.ToString());
+        }
 
         // Another host moves the Spot without notifying this host.
         store.AuthorityObservedAsync = null;
@@ -1679,6 +1692,15 @@ public sealed class PeerOwnerStoreOutageTests
             (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
             (b.Kind, b.Row?.OwnerNodeRid.ToString())
         );
+        if (lookupA is not null)
+        {
+            var aJoined = await lookupA.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
+                (aJoined.Kind, aJoined.Row?.OwnerNodeRid.ToString())
+            );
+            Assert.Equal(1, gate.ReadCount);
+        }
 
         var readsBeforeFollowUp = gate.ReadCount;
         var followUp = await resolvers
@@ -1689,7 +1711,7 @@ public sealed class PeerOwnerStoreOutageTests
             (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
             (followUp.Kind, followUp.Row?.OwnerNodeRid.ToString())
         );
-        var expectCached = cacheEnabled && !versionChanges;
+        var expectCached = cacheEnabled;
         Assert.Equal(expectCached ? 0 : 1, gate.ReadCount - readsBeforeFollowUp);
     }
 
@@ -1907,16 +1929,18 @@ public sealed class PeerOwnerStoreOutageTests
     }
 
     [Theory]
-    [InlineData("actor")]
-    [InlineData("spot")]
+    [InlineData("actor", true)]
+    [InlineData("spot", true)]
+    [InlineData("spot", false)]
     public async Task OverlappingSameGenerationDifferentVersionLookupsReturnReadyWithoutStaleCache(
-        string objectKind
+        string objectKind,
+        bool cacheEnabled
     )
     {
         var time = new ManualTimeProvider();
         var backing = new ZLinkInMemoryLocationStore(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
-        var id = $"same-gen-diff-version-{objectKind}";
+        var id = $"same-gen-diff-version-{objectKind}-{cacheEnabled}";
         var authorityKey =
             objectKind == "actor"
                 ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(id)
@@ -1969,7 +1993,7 @@ public sealed class PeerOwnerStoreOutageTests
         var gate = (GatedAuthorityReadStore)(object)store;
         var options = new ZLinkLocationOptions
         {
-            RouteCacheMaxAge = TimeSpan.FromSeconds(5),
+            RouteCacheMaxAge = cacheEnabled ? TimeSpan.FromSeconds(5) : TimeSpan.Zero,
             PollingInterval = TimeSpan.Zero,
             OwnerLeaseTtl = LeaseTtl,
         };
@@ -2142,6 +2166,8 @@ public sealed class PeerOwnerStoreOutageTests
         );
         Assert.NotEqual(updated.Snapshot.StoreVersion, updated2.Snapshot.StoreVersion);
         store.AuthorityObservedAsync = savedObserved;
+        if (objectKind == "spot" && cacheEnabled)
+            await resolvers.ObserveAuthorityAsync(authorityKey, updated2.Snapshot.StoreVersion);
 
         if (objectKind == "actor")
         {
@@ -2675,6 +2701,11 @@ public sealed class PeerOwnerStoreOutageTests
                 );
         Assert.NotEqual(v1Snapshot.StoreVersion, v2Snapshot.StoreVersion);
         store.AuthorityObservedAsync = savedObserved;
+        if (objectKind == "spot" && cacheEnabled)
+            await resolvers.ObserveAuthorityAsync(
+                ZLinkAuthorityKeyCodec.EncodeSpot(id),
+                v2Snapshot.StoreVersion
+            );
 
         if (objectKind == "actor")
         {
@@ -2735,17 +2766,19 @@ public sealed class PeerOwnerStoreOutageTests
     }
 
     [Theory]
-    [InlineData("actor")]
-    [InlineData("spot")]
+    [InlineData("actor", true)]
+    [InlineData("spot", true)]
+    [InlineData("spot", false)]
     public async Task LookupHeldBeforeReadNotificationWithOlderVersionDoesNotCacheOrInvalidateNewerRead(
-        string objectKind
+        string objectKind,
+        bool cacheEnabled
     )
     {
         var time = new ManualTimeProvider();
         var backing = new ZLinkInMemoryLocationStore(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
-        var id = $"held-before-notify-v1-pending-lease-{objectKind}";
+        var id = $"held-before-notify-v1-pending-lease-{objectKind}-{cacheEnabled}";
         var v1Snapshot =
             objectKind == "actor"
                 ? Assert.IsType<ZLinkAuthoritySnapshot>(
@@ -2794,7 +2827,7 @@ public sealed class PeerOwnerStoreOutageTests
         var gate = (GatedAuthorityReadStore)(object)store;
         var options = new ZLinkLocationOptions
         {
-            RouteCacheMaxAge = TimeSpan.FromSeconds(5),
+            RouteCacheMaxAge = cacheEnabled ? TimeSpan.FromSeconds(5) : TimeSpan.Zero,
             PollingInterval = TimeSpan.Zero,
             OwnerLeaseTtl = LeaseTtl,
         };
@@ -2884,6 +2917,11 @@ public sealed class PeerOwnerStoreOutageTests
                     );
             Assert.NotEqual(v1Snapshot.StoreVersion, v2Snapshot.StoreVersion);
             store.AuthorityObservedAsync = savedObserved;
+            if (objectKind == "spot" && cacheEnabled)
+                await resolvers.ObserveAuthorityAsync(
+                    ZLinkAuthorityKeyCodec.EncodeSpot(id),
+                    v2Snapshot.StoreVersion
+                );
 
             // A reads and notifies v2, then waits on ownerB lease check before caching.
             var lookupA =

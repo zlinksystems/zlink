@@ -291,6 +291,7 @@ struct serial_application_record_t
     std::shared_ptr<const detail::handoff_identity_t> actor_handoff_identity;
     std::shared_ptr<serial_application_target_t> target;
     serial_application_admission_t admission;
+    std::optional<std::chrono::steady_clock::time_point> request_deadline;
     std::function<void (result_t<void>)> retire_invocation;
     // Original native terminal follows the accepted payload across local
     // handoffs; the raw dispatcher remains its sole reply owner.

@@ -191,13 +191,13 @@ final class ZLinkChannelHeaderProtobufTest {
         long encodeBytes = Long.parseLong(result.group(1));
         long decodeBytes = Long.parseLong(result.group(2));
 
-        // OpenJDK 25.0.4.1 measured 768 encode / 1,240 decode bytes per call.
-        // Allow one byte per call for measurement noise, below a single object allocation.
+        // OpenJDK 25.0.5.1 measured 216 encode / 416 decode bytes per call with the direct
+        // ChannelHeaderV1 wire codec (down from 768 / 1,128 with generated protobuf objects).
         assertTrue(
-                encodeBytes <= 769L * ZLinkChannelHeaderAllocationProbe.CALLS_PER_WINDOW,
+                encodeBytes <= 224L * ZLinkChannelHeaderAllocationProbe.CALLS_PER_WINDOW,
                 "encode allocated " + encodeBytes + " bytes");
         assertTrue(
-                decodeBytes <= 1_241L * ZLinkChannelHeaderAllocationProbe.CALLS_PER_WINDOW,
+                decodeBytes <= 432L * ZLinkChannelHeaderAllocationProbe.CALLS_PER_WINDOW,
                 "decode allocated " + decodeBytes + " bytes");
     }
 

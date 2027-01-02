@@ -27,7 +27,8 @@ internal interface IZLinkActorInboundEndpoint
         bool relocationReplay,
         CancellationToken cancellationToken,
         bool callerOwnsDispatchTurn = false,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     );
 }
 
@@ -82,6 +83,30 @@ internal sealed class ZLinkActorInboundPipeline(
         {
             frames.Dispose();
             return;
+        }
+
+        // Only the originating host knows the actual Actor timeout. The remote STREAM
+        // header has no deadline, even if a transport supplied a route timeout.
+        for (var index = 0; index < frames.Count; index++)
+        {
+            var frame = frames[index];
+            if (
+                frame.Header.Kind == ZlinkStreamMessageKind.Request
+                && frame.SourceNodeRid == frame.Actor.NodeRid
+                && !frame.RouteContext.IsBoundSessionRoute
+                && frame.RouteContext.DeadlineUnixMs is > 0 and <= 253402300799999
+            )
+            {
+                var clock = runtime.Registration.TimeProvider;
+                var due = DateTimeOffset.FromUnixTimeMilliseconds(
+                    (long)frame.RouteContext.DeadlineUnixMs
+                );
+                // Mesh operation deadlines use system UTC. Only the remaining budget
+                // crosses into the execution clock, which can advance independently.
+                var remaining = due - DateTimeOffset.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                    frame.RequestDeadline = clock.GetElapsedTime(0) + remaining;
+            }
         }
 
         var admission = runtime.TryEnterInboundOperation(countAsRequest: false);
@@ -1072,7 +1097,8 @@ internal sealed class ZLinkActorInboundPipeline(
                             callerOwnsDispatchTurn,
                             registerInTurn
                                 ? result => submission = SendReplyAsync(result, cancellationToken)
-                                : null
+                                : null,
+                            frame.RequestDeadline
                         )
                         .ConfigureAwait(false);
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1327,7 +1353,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(
         bool relocationReplay,
         CancellationToken cancellationToken,
         bool callerOwnsDispatchTurn = false,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     )
     {
         if (refusal is not null)
@@ -1356,7 +1383,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(
                     relocationReplay,
                     cancellationToken,
                     sourceSessionRid,
-                    registerReply
+                    registerReply,
+                    requestDeadline
                 )
                 .ConfigureAwait(false);
 
@@ -1369,7 +1397,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(
                 callerOwnsDispatchTurn: callerOwnsDispatchTurn,
                 relocationReplay,
                 cancellationToken,
-                sourceSessionRid
+                sourceSessionRid,
+                requestDeadline
             )
             .ConfigureAwait(false);
         ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1395,7 +1424,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(
                     body,
                     relocationReplay,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    requestDeadline: requestDeadline
                 )
                 .ConfigureAwait(false);
     }
@@ -1456,7 +1486,8 @@ internal sealed class ZLinkUserSpotActorInboundEndpoint(
         bool relocationReplay,
         CancellationToken cancellationToken,
         bool callerOwnsDispatchTurn = false,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     )
     {
         if (callerOwnsDispatchTurn && state.LiveActivation is { } activation)

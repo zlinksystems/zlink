@@ -162,7 +162,7 @@ UTF-8 `0..1024` bytes이고 limit은 `1..1000`이다. 첫 page가 만든 snapsho
 ## 2. 등록과 수명
 
 Application은 `addLocationStore(...)`로 Store를 한 번
-등록한다. 같은 의미의 `use*` method나 특정 provider 전용 등록 helper는 제공하지 않는다. 등록이 성공하면
+등록한다. 같은 의미의 `use*` method나 특정 provider 전용 등록 helper는 제공하지 않고, 등록 option 객체에도 Store 종류를 고르는 값을 두지 않는다. 등록이 성공하면
 Store instance의 수명은 Framework가 인수한다. Framework는 dependent runtime과 진행 중인 operation을
 먼저 종료한 뒤 Store의 `dispose()`가 있으면 정확히 한 번 호출한다. Store가 쓰는
 connection을 언제 닫는지는 provider가 관리한다.
@@ -170,6 +170,21 @@ connection을 언제 닫는지는 provider가 관리한다.
 호출 전에 `AbortSignal`이 중단되면 provider는 I/O와 commit을 시작하지 않는다. 호출을 시작한 뒤
 중단되거나 transport 오류가 발생하면 commit 여부가 불확실할 수 있다. Framework는 Location Store의
 직접 read와 version으로 결과를 재조정한다.
+
+### 2.1 메모리 Location Store
+
+```ts
+export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
+ constructor();
+}
+```
+
+모든 역할을 한 process에서 돌리는 application이 등록한다. `@zlink-systems/framework` package root가 내보낸다. Option은 없고
+동작은 [공식 메모리 provider](../../../05-location-relocation/02-location-store.ko.md#71-공식-메모리-provider)가 정한다.
+
+```ts
+options.addLocationStore(new ZLinkInMemoryLocationStore());
+```
 
 ## 3. etcd extension
 

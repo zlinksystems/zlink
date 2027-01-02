@@ -114,6 +114,7 @@ struct actor_observations_t
     std::atomic_bool first_disconnect_signalled{false};
     std::atomic_bool disconnect_completed_signalled{false};
     std::atomic_bool session_bound_signalled{false};
+    std::atomic_bool late_drop_signalled{false};
     std::atomic<std::int64_t> disconnect_completed_ns{0};
     std::mutex events_mutex;
     std::vector<std::string> events;
@@ -128,6 +129,8 @@ struct actor_observations_t
     std::future<void> disconnect_completed_future = disconnect_completed.get_future ();
     std::promise<void> session_bound;
     std::future<void> session_bound_future = session_bound.get_future ();
+    std::promise<void> late_drop;
+    std::future<void> late_drop_future = late_drop.get_future ();
 
     void record_event (std::string value)
     {
@@ -145,6 +148,13 @@ struct actor_observations_t
     {
         if (!warmup_signalled.exchange (true, std::memory_order_acq_rel))
             warmup_received.set_value ();
+    }
+
+    void signal_late_drop ()
+    {
+        ++late_drops;
+        if (!late_drop_signalled.exchange (true, std::memory_order_acq_rel))
+            late_drop.set_value ();
     }
 
     void signal_first_disconnect ()
@@ -608,7 +618,7 @@ struct host_t
                   if (obs && event.outcome == fw::message_flow_outcome_t::dropped
                       && event.packet_name == live_peer_relay_msg_t::packet_name
                       && event.message_kind == fw::dispatch_message_kind_t::send)
-                      ++obs->late_drops;
+                      obs->signal_late_drop ();
               });
         }
         state->locations = std::move (store);
@@ -1142,6 +1152,7 @@ void expect_accepted_relays_before_disconnect (retirement_case_t scenario)
         catch (const fw::framework_exception_t &error) {
             EXPECT_EQ (fw::framework_error_kind_t::unavailable, error.kind ());
         }
+        ASSERT_TRUE (wait_future (actor_obs->late_drop_future, wait_limit));
         EXPECT_EQ (1, actor_obs->late_drops.load ());
         EXPECT_EQ (1, actor_obs->disconnect_count.load ());
         EXPECT_EQ ((std::vector<std::string>{"relay:warmup", "relay:inflight", "relay:inflight",

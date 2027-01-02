@@ -128,7 +128,7 @@ public final class ZLinkRecordCodec {
     /** Writes a pre-serialized record header using two caller-supplied inputs without capturing. */
     @FunctionalInterface
     public interface HeaderWriter<A, B> {
-        void write(A first, B second, ByteBuffer target);
+        void write(A first, B second, int headBytes, ByteBuffer target);
     }
 
     /** Writes a single-part CHANNEL record directly from header writer and single-part payload. */
@@ -145,7 +145,7 @@ public final class ZLinkRecordCodec {
             int payloadBytes = ZLinkFrameworkMultipartView.partSize(payload, 0);
             result = Message.allocate(recordSize(headBytes, payloadBytes));
             ByteBuffer target = writePrefix(result.mutableDataBuffer(), CHANNEL, headBytes);
-            headWriter.write(first, second, target);
+            headWriter.write(first, second, headBytes, target);
             ZLinkFrameworkMultipartView.writePart(payload, 0, target);
             payloadClosed = true;
             payload.close();

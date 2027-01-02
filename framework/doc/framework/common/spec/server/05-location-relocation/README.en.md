@@ -65,7 +65,7 @@ timeouts are defined by the documents in §4.
 | Document | Covers | Layer |
 |---|---|---|
 | [01. Location Runtime](01-location-runtime.en.md) | Location Store usage order, the generation scheme, record interoperability across languages | Contract |
-| [02. Location Store](02-location-store.en.md) | Location Store provider SPI and generation counters | Contract |
+| [02. Location Store](02-location-store.en.md) | Location Store provider SPI, the official in-memory provider for one process, and generation counters | Contract |
 | [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md) | The single handoff protocol for moving one Actor/Spot — owner switch, message processing order, and failure rules | Contract + Implementation Spec |
 | [05. Complete Host Relocation Flow](05-host-relocation-flow.en.md) | How Host `Relocate`/`Shutdown` applies the flow from 04 to multiple units, coordinated at the host level | Contract |
 | [06. Failure Handling And Failover Scope](06-failure-failover-policy.en.md) | The scope in which the framework automatically continues the same work on failure | Contract |
@@ -79,6 +79,7 @@ timeouts are defined by the documents in §4.
 | How does the framework find an object's current location | [01. Location Runtime](01-location-runtime.en.md)'s overview |
 | What does the Location Store own | [01. Location Runtime](01-location-runtime.en.md)'s roles and responsibilities section |
 | What must a direct implementation of the Location Store guarantee | [02. Location Store](02-location-store.en.md) |
+| Which Location Store does a server with only one process use | [The official in-memory provider in 02. Location Store](02-location-store.en.md#71-the-official-in-memory-provider) |
 | What should be used so that the Location Store doesn't roll back after failover | [07. Location Store (etcd)](07-location-store-etcd.en.md) |
 | Which storage formats were not moved to protobuf, and which document owns each | [09. JSON Storage Formats](09-json-storage-formats.en.md) |
 | How is an object re-created with the same ID distinguished from an object with a changed owner | [01. Location Runtime](01-location-runtime.en.md)'s re-creation vs. owner-change section |
