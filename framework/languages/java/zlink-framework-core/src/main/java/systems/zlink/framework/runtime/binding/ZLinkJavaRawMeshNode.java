@@ -6329,44 +6329,56 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
             }
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
+            var boundCommand =
+                    ZLinkRouteMeshApplicationWire.boundSession(command.getBoundSessionSend());
             var sent = new CompletableFuture<Void>();
+            Runnable dispatch =
+                    () -> {
+                        var current = localDescriptor;
+                        var currentHandler = boundSessionSendHandler;
+                        if (current == null
+                                || current.lifecycleGeneration() != sessionOwnerGeneration
+                                || currentHandler == null) {
+                            sent.completeExceptionally(
+                                    new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+                            return;
+                        }
+                        CompletionStage<Boolean> receiving;
+                        try {
+                            receiving =
+                                    currentHandler.handle(
+                                            sessionOwner,
+                                            sessionOwnerGeneration,
+                                            boundCommand,
+                                            payload,
+                                            false);
+                        } catch (RuntimeException failure) {
+                            sent.completeExceptionally(failure);
+                            return;
+                        }
+                        receiving.whenComplete(
+                                (accepted, failure) -> {
+                                    if (failure != null)
+                                        sent.completeExceptionally(unwrap(failure));
+                                    else if (!accepted)
+                                        sent.completeExceptionally(
+                                                new ZlinkSubmitException(
+                                                        SubmitResult.NOT_CONNECTED));
+                                    else sent.complete(null);
+                                });
+                    };
+            // 04-session/02-session-actor-binding §5: unreliable pushes do not wait in the
+            // reliable bound-session submission queue; local channel order is preserved by
+            // direct handoff to the session owner handler.
+            if (channel >= 0) {
+                dispatch.run();
+                return sent;
+            }
             sessionSubmissions
                     .submit(
                             bindingKey(binding),
                             () -> {
-                                var current = localDescriptor;
-                                var currentHandler = boundSessionSendHandler;
-                                if (current == null
-                                        || current.lifecycleGeneration() != sessionOwnerGeneration
-                                        || currentHandler == null) {
-                                    sent.completeExceptionally(
-                                            new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
-                                    return CompletableFuture.completedFuture(null);
-                                }
-                                CompletionStage<Boolean> receiving;
-                                try {
-                                    receiving =
-                                            currentHandler.handle(
-                                                    sessionOwner,
-                                                    sessionOwnerGeneration,
-                                                    ZLinkRouteMeshApplicationWire.boundSession(
-                                                            command.getBoundSessionSend()),
-                                                    payload,
-                                                    false);
-                                } catch (RuntimeException failure) {
-                                    sent.completeExceptionally(failure);
-                                    return CompletableFuture.completedFuture(null);
-                                }
-                                receiving.whenComplete(
-                                        (accepted, failure) -> {
-                                            if (failure != null)
-                                                sent.completeExceptionally(unwrap(failure));
-                                            else if (!accepted)
-                                                sent.completeExceptionally(
-                                                        new ZlinkSubmitException(
-                                                                SubmitResult.NOT_CONNECTED));
-                                            else sent.complete(null);
-                                        });
+                                dispatch.run();
                                 return CompletableFuture.completedFuture(null);
                             })
                     .whenComplete(

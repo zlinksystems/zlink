@@ -51,6 +51,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
@@ -488,9 +489,18 @@ final class ZLinkTargetCreationSettlementTest {
                     kind.equals("actor")
                             ? ZLinkAuthorityKeyCodec.actor(id)
                             : ZLinkAuthorityKeyCodec.spot(id);
+            var lostReserve = new AtomicBoolean();
             var lostOnce = new AtomicBoolean();
             host.calls =
                     (method, args, call) -> {
+                        if (method.equals("reserve") && lostReserve.compareAndSet(false, true)) {
+                            return call.get()
+                                    .thenCompose(
+                                            ignored ->
+                                                    CompletableFuture.failedFuture(
+                                                            new IllegalStateException(
+                                                                    "lost Reserve reply")));
+                        }
                         if (method.equals("commit") && lostOnce.compareAndSet(false, true)) {
                             return call.get()
                                     .thenCompose(
@@ -519,6 +529,7 @@ final class ZLinkTargetCreationSettlementTest {
                                 .get(WAIT.toNanos(), TimeUnit.NANOSECONDS);
                 assertEquals(ZLinkSpotCreateState.CREATED, res.state());
             }
+            assertTrue(lostReserve.get(), "Reserve response loss must have fired");
             assertTrue(lostOnce.get(), "commit response loss must have fired");
 
             // Renewal must NOT delete the confirmed live object's record.
@@ -839,6 +850,91 @@ final class ZLinkTargetCreationSettlementTest {
                             .get(5, TimeUnit.SECONDS));
             assertEquals(1, reads.get());
             assertEquals(2, liveReads.get());
+        }
+    }
+
+    @Test
+    void onlyEndedContinuedReservationsAreCheckedOnRenewal() throws Exception {
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
+        try (var host = new FixtureHost("continued", null, backing)) {
+            var owner = host.locations.currentOwnerToken();
+            var tracker = host.locations.unconfirmedReservationTracker();
+            var key = ZLinkAuthorityKeyCodec.actor("continued-actor");
+            var desc = descriptor(RoutingId.from("tgt-continued"), owner, 1, 10);
+            host.provider
+                    .updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var op = new ZLinkCreationOperationIdentity(desc.rid(), 1, 101, 102);
+            var request = actorRequest("continued-actor", owner, desc, op);
+            var lost = new AtomicBoolean();
+            var store =
+                    proxyRepo(
+                            host.provider,
+                            (method, args, call) -> {
+                                if (method.equals("reserve") && lost.compareAndSet(false, true)) {
+                                    return call.get()
+                                            .thenCompose(
+                                                    ignored ->
+                                                            CompletableFuture.failedFuture(
+                                                                    new IllegalStateException(
+                                                                            "lost Reserve reply")));
+                                }
+                                return call.get();
+                            });
+            var reserved =
+                    assertInstanceOf(
+                            ZLinkObjectReserved.class,
+                            ZLinkTargetReservation.reserve(
+                                            store,
+                                            tracker,
+                                            request,
+                                            () -> false,
+                                            () -> host.locations.holdsOwnerLease(owner))
+                                    .toCompletableFuture()
+                                    .get(5, TimeUnit.SECONDS));
+            assertTrue(lost.get());
+            var reads = new AtomicInteger();
+            var aborts = new AtomicInteger();
+            host.calls =
+                    (method, args, call) -> {
+                        if (method.equals("read") && key.equals(args[0])) reads.incrementAndGet();
+                        if (method.equals("abort") && aborts.getAndIncrement() == 0)
+                            return CompletableFuture.completedFuture(ZLinkObjectAbortResult.STALE);
+                        return call.get();
+                    };
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(0, reads.get());
+            tracker.releaseUnconfirmedReservation(reserved.reservation().reservationVersion());
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(1, reads.get());
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(2, reads.get());
+            assertEquals(2, aborts.get());
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    host.provider
+                            .read(key, () -> false)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(2, reads.get());
         }
     }
 

@@ -47,6 +47,21 @@ import java.util.function.UnaryOperator;
 
 /** Test-only access to package-owned spot runtime collaborators. */
 public final class ZLinkSpotRuntimeTestAccess {
+    public static java.util.concurrent.CompletionStage<Object> dispatchIncarnation(
+            ZLinkActorRuntime actors, String actorId, Runnable retire) {
+        var sessions = new ZLinkActorSessionCoordinator();
+        sessions.actors = actors;
+        return ZLinkSpotRuntime.dispatchSnapshot(
+                        sessions,
+                        actorId,
+                        id -> {
+                            retire.run();
+                            return null;
+                        },
+                        () -> null)
+                .thenApply(snapshot -> snapshot.incarnation());
+    }
+
     private ZLinkSpotRuntimeTestAccess() {}
 
     public static void discardExecution(ZLinkSpot<?> spot) {
