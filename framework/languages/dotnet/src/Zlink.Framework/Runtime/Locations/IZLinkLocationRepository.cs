@@ -120,6 +120,13 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+        string ownerId,
+        TimeSpan leaseTtl,
+        ZLinkStoreMembership? expectedMembership,
+        CancellationToken cancellationToken = default
+    ) => ClaimOwnerLeaseAsync(ownerId, leaseTtl, cancellationToken);
+
     ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
         string ownerId,
         CancellationToken cancellationToken = default

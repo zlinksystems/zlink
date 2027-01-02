@@ -49,9 +49,16 @@ internal sealed partial class ZLinkProviderLocationRepository(
     private const int MaximumDescriptorWriteRetries = 3;
     internal static readonly ZLinkStoreKey OwnerCounterKey = Key($"{Prefix}owner-counter");
 
+    public ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+        string ownerId,
+        TimeSpan leaseTtl,
+        CancellationToken cancellationToken = default
+    ) => ClaimOwnerLeaseAsync(ownerId, leaseTtl, expectedMembership: null, cancellationToken);
+
     public async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
         string ownerId,
         TimeSpan leaseTtl,
+        ZLinkStoreMembership? expectedMembership,
         CancellationToken cancellationToken = default
     )
     {
@@ -59,7 +66,18 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (leaseTtl <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(leaseTtl));
 
-        var store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        JoinedStore store;
+        if (expectedMembership is not null)
+        {
+            var current = _joinedStore;
+            if (current is null || !ReferenceEquals(current.Membership, expectedMembership))
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged(expectedMembership);
+            store = current;
+        }
+        else
+        {
+            store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        }
         var ownerKey = OwnerKey(ownerId);
         while (true)
         {
@@ -90,6 +108,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             if (generation == MaximumGeneration)
                 return new ZLinkOwnerLeaseClaimResult.GenerationExhausted();
 
+            if (expectedMembership is not null && !ReferenceEquals(_joinedStore, store))
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged(expectedMembership);
             var token = new ZLinkLocationOwnerToken(ownerId, generation);
             ZLinkStoreWriteResult result;
             try

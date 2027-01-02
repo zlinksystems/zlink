@@ -884,10 +884,58 @@ public sealed class ExecutionRightTests
         AssertAllowed(term: activeTerm);
 
         Assert.False(_right.TryStoreReplaced(firstA, () => onReplacedCount++, out _));
-        _right.StoreIdentified(Store, firstA);
+        Assert.False(_right.StoreIdentified(Store, firstA));
+        Assert.True(_right.StoreIdentified(Store, secondA));
         Assert.Equal(1, onReplacedCount);
         Assert.Equal(Store, _right.CurrentStoreId);
         AssertAllowed(term: activeTerm);
+    }
+
+    [Fact]
+    public void StoreIdentifiedIgnoresAnOlderUnreplacedMembership()
+    {
+        var older = new ZLinkStoreMembership(Store);
+        var newer = new ZLinkStoreMembership(Store);
+
+        Assert.True(_right.StoreIdentified(Store, newer));
+        Assert.False(_right.StoreIdentified(Store, older));
+        Assert.True(_right.StoreIdentified(Store, newer));
+
+        var replaced = 0;
+        Assert.False(_right.TryStoreReplaced(older, () => replaced++, out _));
+        Assert.Equal(0, replaced);
+        Assert.True(_right.TryStoreReplaced(newer, () => replaced++, out _));
+        Assert.Equal(1, replaced);
+    }
+
+    [Fact]
+    public void LeaseClaimedReturnsFalseWhenTheStoreWasReplacedDuringTheAttempt()
+    {
+        var first = new ZLinkStoreMembership(Store);
+        Assert.True(_right.StoreIdentified(Store, first));
+        var staleAttempt = _right.StartAttempt();
+
+        Assert.True(_right.TryStoreReplaced(first, onReplaced: null, out _));
+
+        var applied = _right.LeaseClaimed(
+            staleAttempt,
+            new ZLinkLocationOwnerToken("owner-a", 1),
+            StoreStart + TimeSpan.FromSeconds(30),
+            StoreStart
+        );
+        Assert.False(applied);
+
+        var second = new ZLinkStoreMembership(Store);
+        Assert.True(_right.StoreIdentified(Store, second));
+        var currentAttempt = _right.StartAttempt();
+        Assert.True(
+            _right.LeaseClaimed(
+                currentAttempt,
+                new ZLinkLocationOwnerToken("owner-b", 1),
+                StoreStart + TimeSpan.FromSeconds(30),
+                StoreStart
+            )
+        );
     }
 
     [Fact]

@@ -329,32 +329,46 @@ internal sealed class ZLinkExecutionRight
     }
 
     /// <summary>This host read or created the Store ID it now remembers.</summary>
-    internal void StoreIdentified(
+    internal bool StoreIdentified(
         ZLinkStoreId identified,
-        ZLinkStoreMembership? membership = null
-    ) =>
+        ZLinkStoreMembership? membership = null,
+        Attempt? attempt = null
+    )
+    {
+        var accepted = false;
         Apply(_ =>
         {
+            if (attempt is { } activeAttempt && IsFromReplacedStore(activeAttempt))
+                return;
             if (membership is not null)
             {
                 if (membership.Sequence <= _replacedStoreSequence)
                     return;
                 if (ReferenceEquals(_storeMembership, membership))
+                {
+                    accepted = true;
+                    return;
+                }
+                if (_storeMembership is { } current && membership.Sequence < current.Sequence)
                     return;
                 if (_storeMembership is not null || (_storeId is { } known && known != identified))
                     ForgetStore();
                 _storeId = identified;
                 _storeMembership = membership;
+                accepted = true;
             }
             else
             {
                 if (_storeId is { } known && known != identified)
                     ForgetStore();
                 _storeId = identified;
+                accepted = true;
             }
             foreach (var news in _readyPeers.Values)
                 ConfirmStoreTime(news);
         });
+        return accepted;
+    }
 
     /// <summary>The Store was replaced or went back. Every value read from it is dropped.</summary>
     internal void StoreReplaced() => Apply(_ => ForgetStore());
@@ -425,12 +439,14 @@ internal sealed class ZLinkExecutionRight
     }
 
     /// <summary>The Store granted the lease. The host stays closed until it is published.</summary>
-    internal void LeaseClaimed(
+    internal bool LeaseClaimed(
         Attempt attempt,
         ZLinkLocationOwnerToken token,
         DateTimeOffset expiresAt,
         DateTimeOffset storeNow
-    ) =>
+    )
+    {
+        var applied = false;
         Apply(now =>
         {
             EndAttempt(attempt);
@@ -442,7 +458,10 @@ internal sealed class ZLinkExecutionRight
                 _lease = new Lease(token);
             }
             RenewLease(attempt, expiresAt, storeNow);
+            applied = true;
         });
+        return applied;
+    }
 
     /// <summary>The Store renewed this lease.</summary>
     internal void LeaseRenewed(
