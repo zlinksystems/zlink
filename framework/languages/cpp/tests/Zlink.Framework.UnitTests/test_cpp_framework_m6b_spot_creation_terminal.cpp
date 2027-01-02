@@ -474,13 +474,17 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only,
         auto dispatched = dispatch_creation ();
         assert (started.wait_for (5s) == std::future_status::ready);
         if (scenario == "drain") {
-            std::promise<void> closing_entered;
-            auto closing_started = closing_entered.get_future ();
-            auto closing = std::async (std::launch::async, [&] {
-                closing_entered.set_value ();
-                target->close ();
-            });
-            closing_started.get ();
+            // force_close_all releases the session just before the infrastructure drain.
+            auto marker = std::make_shared<int> (0);
+            std::weak_ptr<int> session = marker;
+            target->sessions ().open ("drain-probe", [marker] {});
+            marker.reset ();
+            assert (!session.expired ());
+            auto closing = std::async (std::launch::async, [target] { target->close (); });
+            const auto limit = std::chrono::steady_clock::now () + 5s;
+            while (!session.expired () && std::chrono::steady_clock::now () < limit)
+                std::this_thread::yield ();
+            assert (session.expired ());
             const auto early = closing.wait_for (100ms);
             resume.complete (result_t<void>::success ());
             closing.get ();
