@@ -675,8 +675,8 @@ test(
   async () => {
     const { store, runtime, discovery } = await automaticServerFixture();
     const update = store.updateClientServer.bind(store);
-    const entered = Promise.withResolvers();
-    const release = Promise.withResolvers();
+    const entered = deferred();
+    const release = deferred();
     store.updateClientServer = async (...args) => {
       store.updateClientServer = update;
       const result = await update(...args);
@@ -1575,6 +1575,18 @@ test('ClientServer admission and disconnect publish after their facts change', a
   await sockets.dispose();
 });
 
+// Keep the Node 20 runtime matrix green without depending on
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function clientDiscoveryFixture(t) {
   const store = new internal.ZLinkInMemoryLocationStore();
   const provider = stores(store);
@@ -1589,7 +1601,17 @@ async function clientDiscoveryFixture(t) {
   });
   const calls = [];
   const sockets = automaticClientServerSockets();
-  sockets.replaceAutomaticClientServerDescriptors = () => calls.push('replace');
+  const replace = sockets.replaceAutomaticClientServerDescriptors.bind(sockets);
+  sockets.replaceAutomaticClientServerDescriptors = (channelName, descriptors) => {
+    calls.push(descriptors.map((item) => item.serverRid));
+    replace(channelName, descriptors);
+  };
+  let listCalls = 0;
+  const originalList = store.listClientServers.bind(store);
+  store.listClientServers = async (...args) => {
+    listCalls += 1;
+    return originalList(...args);
+  };
   const runtime = new internal.ZLinkClientServerLocationRuntime(
     registration,
     sockets,
@@ -1598,13 +1620,13 @@ async function clientDiscoveryFixture(t) {
     { pollingIntervalMs: 60_000 }
   );
   t.after(() => runtime.stop());
-  return { runtime, store, calls };
+  return { runtime, store, owner, calls, listCallCount: () => listCalls };
 }
 
 function pauseNextListing(store) {
   const list = store.listClientServers.bind(store);
-  const entered = Promise.withResolvers();
-  const pending = Promise.withResolvers();
+  const entered = deferred();
+  const pending = deferred();
   store.listClientServers = async (...args) => {
     store.listClientServers = list;
     const page = await list(...args);
@@ -1615,7 +1637,8 @@ function pauseNextListing(store) {
 }
 
 test('client-server ignores discovery completing after stop', { timeout: 3000 }, async (t) => {
-  const { runtime, store, calls } = await clientDiscoveryFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { runtime, store, calls, listCallCount } = await clientDiscoveryFixture(t);
   const { entered, pending } = pauseNextListing(store);
   const starting = runtime.start();
   const page = await entered.promise;
@@ -1623,14 +1646,19 @@ test('client-server ignores discovery completing after stop', { timeout: 3000 },
   pending.resolve(page);
   await starting;
   assert.deepEqual(calls, []);
-  assert.equal(runtime.timer, undefined);
+  const callsBeforeTick = listCallCount();
+  t.mock.timers.tick(60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listCallCount(), callsBeforeTick);
+  assert.deepEqual(calls, []);
 });
 
 test(
   'client-server isolates restarted discovery from late success and failure',
   { timeout: 3000 },
   async (t) => {
-    const { runtime, store, calls } = await clientDiscoveryFixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { runtime, store, owner, calls, listCallCount } = await clientDiscoveryFixture(t);
     await runtime.start();
     const success = pauseNextListing(store);
     const oldTick = runtime.tick();
@@ -1640,15 +1668,17 @@ test(
     const page = await failure.entered.promise;
     await runtime.stop();
     await runtime.start();
-    const timer = runtime.timer;
     calls.length = 0;
     success.pending.resolve({ ...page, items: [] });
     await oldTick;
     failure.pending.reject(new Error('old scan failed'));
     await assert.rejects(failedTick, /old scan failed/);
-    assert.equal(runtime.timer, timer);
     assert.deepEqual(calls, []);
-    assert.equal(runtime.storeUnavailable.has('orders'), false);
-    assert.equal(runtime.recoveryDeferUntilMs.has('orders'), false);
+    await store.removeClientServer({ channelName: 'orders', serverRid: 'server-a' }, owner.token);
+    const callsBeforeTick = listCallCount();
+    t.mock.timers.tick(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(listCallCount(), callsBeforeTick + 1);
+    assert.deepEqual(calls, [[]]);
   }
 );

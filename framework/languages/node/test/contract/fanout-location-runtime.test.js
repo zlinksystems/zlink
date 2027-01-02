@@ -753,6 +753,12 @@ async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
       calls.push('close');
     }
   };
+  let listCalls = 0;
+  const originalList = store.listFanoutPublishers.bind(store);
+  store.listFanoutPublishers = async (...args) => {
+    listCalls += 1;
+    return originalList(...args);
+  };
   const runtime = new ZLinkFanoutLocationRuntime(
     registration,
     sockets,
@@ -765,13 +771,25 @@ async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
     }
   );
   t.after(() => runtime.stop());
-  return { runtime, store, calls };
+  return { runtime, store, calls, listCallCount: () => listCalls };
+}
+
+// Keep the Node 20 runtime matrix green without depending on
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 function pauseNextListing(store) {
   const list = store.listFanoutPublishers.bind(store);
-  const entered = Promise.withResolvers();
-  const pending = Promise.withResolvers();
+  const entered = deferred();
+  const pending = deferred();
   store.listFanoutPublishers = async (...args) => {
     store.listFanoutPublishers = list;
     const page = await list(...args);
@@ -782,7 +800,8 @@ function pauseNextListing(store) {
 }
 
 test('fanout ignores discovery completing after stop', { timeout: 3000 }, async (t) => {
-  const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { runtime, store, calls, listCallCount } = await fanoutDiscoveryFixture(t);
   const { entered, pending } = pauseNextListing(store);
   const starting = runtime.start();
   const page = await entered.promise;
@@ -790,14 +809,19 @@ test('fanout ignores discovery completing after stop', { timeout: 3000 }, async 
   pending.resolve(page);
   await starting;
   assert.deepEqual(calls, []);
-  assert.equal(runtime.timer, undefined);
+  const callsBeforeTick = listCallCount();
+  t.mock.timers.tick(60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listCallCount(), callsBeforeTick);
+  assert.deepEqual(calls, []);
 });
 
 test(
   'fanout isolates restarted discovery from late success and failure',
   { timeout: 3000 },
   async (t) => {
-    const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { runtime, store, calls, listCallCount } = await fanoutDiscoveryFixture(t);
     await runtime.start();
     const success = pauseNextListing(store);
     const oldTick = runtime.tick();
@@ -807,13 +831,17 @@ test(
     const page = await failure.entered.promise;
     await runtime.stop();
     await runtime.start();
-    const timer = runtime.timer;
     calls.length = 0;
     success.pending.resolve({ ...page, items: [] });
     await oldTick;
     failure.pending.reject(new Error('old scan failed'));
     await assert.rejects(failedTick, /old scan failed/);
-    assert.equal(runtime.timer, timer);
+    assert.deepEqual(calls, []);
+    assert.equal(runtime.topologyTargets('events').length, 1);
+    const callsBeforeTick = listCallCount();
+    t.mock.timers.tick(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(listCallCount(), callsBeforeTick + 1);
     assert.deepEqual(calls, []);
     assert.equal(runtime.topologyTargets('events').length, 1);
   }
@@ -857,8 +885,8 @@ async function delayedPublisher(t, { renew = false, options } = {}) {
   });
   if (renew) await runtime.start();
   const update = store.updateFanoutPublisher.bind(store);
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  const entered = deferred();
+  const release = deferred();
   store.updateFanoutPublisher = async (...args) => {
     store.updateFanoutPublisher = update;
     const result = await update(...args);
