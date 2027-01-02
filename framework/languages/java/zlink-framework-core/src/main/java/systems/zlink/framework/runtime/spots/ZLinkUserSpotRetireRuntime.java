@@ -35,10 +35,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
@@ -595,10 +595,13 @@ public final class ZLinkUserSpotRetireRuntime {
                                                                     plan,
                                                                     stopBeforeNextUnit,
                                                                     spot ->
-                                                                            discardedSpots.contains(spot.activation())
-                                                                                    ? CompletableFuture.failedFuture(
-                                                                                            discardedSpotFailure(
-                                                                                                    sourceOwner))
+                                                                            discardedSpots.contains(
+                                                                                            spot
+                                                                                                    .activation())
+                                                                                    ? CompletableFuture
+                                                                                            .failedFuture(
+                                                                                                    discardedSpotFailure(
+                                                                                                            sourceOwner))
                                                                                     : relocateOne(
                                                                                             spot,
                                                                                             deadline,
@@ -961,8 +964,13 @@ public final class ZLinkUserSpotRetireRuntime {
             RelocationOperation<S> spotRelocation,
             RelocationOperation<String> actorRelocation,
             Supplier<CompletionStage<Void>> onActorBatchComplete) {
-        return executePlan(plan, stopBeforeNextUnit, spotRelocation, actorRelocation,
-                onActorBatchComplete, null);
+        return executePlan(
+                plan,
+                stopBeforeNextUnit,
+                spotRelocation,
+                actorRelocation,
+                onActorBatchComplete,
+                null);
     }
 
     private static <S> CompletionStage<Void> executePlan(
@@ -1072,7 +1080,8 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     private RuntimeException discardedSpotFailure(
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         String message = "Spot lost its execution right during relocation";
         return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner)
                 ? new RelocationAuthorityErrorException(message)

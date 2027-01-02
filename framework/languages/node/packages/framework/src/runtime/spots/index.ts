@@ -358,7 +358,8 @@ export class DefaultZLinkSpotManager {
   }
 
   discardedAggregateMembers(meshName: string): Set<string> | undefined {
-    if (this.relocationDiscards === undefined || this.relocationDiscards.size === 0) return undefined;
+    if (this.relocationDiscards === undefined || this.relocationDiscards.size === 0)
+      return undefined;
     const members = new Set<string>();
     for (const [activation, ids] of this.relocationDiscards) {
       if (

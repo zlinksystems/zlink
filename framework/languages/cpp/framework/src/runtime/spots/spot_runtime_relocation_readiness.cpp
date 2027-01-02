@@ -984,18 +984,16 @@ task_t<bool> spot_node_runtime_t::discarded_for_relocation (const actor_ref_t &a
           if (state->relocation_discarded_actors.contains ({key, generation}))
               return true;
           const auto cleanup = state->actor_cleanups.find (key);
-          return cleanup != state->actor_cleanups.end ()
-                 && cleanup->second.generation == generation
+          return cleanup != state->actor_cleanups.end () && cleanup->second.generation == generation
                  && cleanup->second.execution_discarded;
       });
 }
 
 task_t<bool> spot_node_runtime_t::has_discarded_for_relocation () const
 {
-    co_return co_await _state->lane.run_task (
-      [state = _state] {
-          return state->relocation_spot_discarded || !state->relocation_discarded_actors.empty ();
-      });
+    co_return co_await _state->lane.run_task ([state = _state] {
+        return state->relocation_spot_discarded || !state->relocation_discarded_actors.empty ();
+    });
 }
 
 bool spot_node_runtime_t::relocation_discard_tracking_active () const

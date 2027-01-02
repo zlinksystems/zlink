@@ -888,7 +888,8 @@ internal sealed class ZLinkSpotRetireScheduler(
                         {
                             if (
                                 seal is not null
-                                && activation.ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost
+                                && activation.ExecutionStatus
+                                    != ZLinkObjectExecutionStatus.OwnershipLost
                             )
                             {
                                 await activation

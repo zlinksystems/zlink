@@ -7865,7 +7865,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
     const manager = options.spotManager?.() as
       | Partial<
-          Pick<DefaultZLinkSpotManager, 'resolveRelocationActivation' | 'wasDiscardedDuringRelocation'>
+          Pick<
+            DefaultZLinkSpotManager,
+            'resolveRelocationActivation' | 'wasDiscardedDuringRelocation'
+          >
         >
       | undefined;
     const checkDiscard = () => {

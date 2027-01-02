@@ -247,8 +247,7 @@ function createRuntimeHarness({
   onRunCoordinator = async () => {},
   actorTransferOverride,
   descriptors = [targetDescriptor()],
-  liveDescriptors = async () =>
-    typeof descriptors === 'function' ? descriptors() : descriptors
+  liveDescriptors = async () => (typeof descriptors === 'function' ? descriptors() : descriptors)
 }) {
   const actorMap = new Map(actorStates.map((state) => [state.actorId, state]));
   const events = [];
@@ -1501,9 +1500,9 @@ async function userSpotMembers(options) {
   );
   const harness = createRuntimeHarness({
     actorStates: [a, b],
-    descriptors:
-      options.descriptors ??
-      [targetDescriptor(options.targetActorTypes, options.targetActorLimit, 1)],
+    descriptors: options.descriptors ?? [
+      targetDescriptor(options.targetActorTypes, options.targetActorLimit, 1)
+    ],
     liveDescriptors: options.liveDescriptors,
     actorTransferOverride: options.actorTransfer,
     spotActivations: [activation],
@@ -1739,9 +1738,8 @@ test('Host relocation §12 User Spot source seal', async (t) => {
     onCapture: async () => {
       calls += 1;
       assert.equal(a.isMoving, true);
-      await assert.rejects(
-        manager.destroyActor({}, SOURCE_RID, a.actor),
-        (error) => error.message.includes('pending membership transition')
+      await assert.rejects(manager.destroyActor({}, SOURCE_RID, a.actor), (error) =>
+        error.message.includes('pending membership transition')
       );
     }
   });
@@ -1790,9 +1788,9 @@ for (const [kind, mode] of [
   for (const phase of ['before inventory', 'during relocation', 'before settlement']) {
     test(`${kind} discarded ${phase} fails relocation with a valid lease`, async () => {
       const spotId = 'discarded-instance';
-      const activation = createRealSpotFixture({ spotId, kind, mode });
       let discardExecution;
       const manager = createRealSpotManager([], {
+        userSpotExecutionMode: () => mode,
         locationLifecycle: {
           trackExecution(_owner, _ready, discard) {
             discardExecution = discard;
@@ -1801,7 +1799,17 @@ for (const [kind, mode] of [
           forgetExecution() {}
         }
       });
-      await manager.activationLifecycle.options.registerActivation(activation);
+      const activation = await manager.prepareRelocationSpot(
+        MESH,
+        kind,
+        'Room',
+        TestSpot,
+        spotId,
+        1n,
+        1n,
+        []
+      );
+      await manager.publishRelocationSpot(activation);
       const { runtime } = createRuntimeHarness({
         spotActivations: [],
         storeRead: async () => spotSnapshot(kind, spotId)
@@ -1811,10 +1819,11 @@ for (const [kind, mode] of [
       const discard = () => discardExecution(new Error('execution right lost'));
       try {
         if (phase === 'before inventory') await discard();
-        runtime.relocateSpotAggregate = async () => {
+        const relocate = runtime.relocateSpotAggregate.bind(runtime);
+        runtime.relocateSpotAggregate = async (...args) => {
           if (phase === 'during relocation') {
             discard();
-            await runtime.ensureSpotActivationRelocatable(MESH, activation);
+            await relocate(...args);
           } else {
             queueMicrotask(discard);
           }

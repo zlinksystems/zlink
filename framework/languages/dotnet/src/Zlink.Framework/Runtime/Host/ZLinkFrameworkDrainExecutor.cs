@@ -265,9 +265,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
         }
         ulong committedUnitCount = 0;
-        using var spotDiscards = intent == ZLinkFrameworkLifecycleIntent.Relocate
-            ? _operations.BeginSpotDiscardTracking?.Invoke()
-            : null;
+        using var spotDiscards =
+            intent == ZLinkFrameworkLifecycleIntent.Relocate
+                ? _operations.BeginSpotDiscardTracking?.Invoke()
+                : null;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
                 ? _operations.CaptureRelocationFence?.Invoke()

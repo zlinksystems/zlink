@@ -6973,44 +6973,40 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         recordSpotDiscard(current);
                     }
                     return ZLinkHandlerStages.completeAll(
-                                List.of(
-                                        () ->
-                                                ZLinkHandlerStages.completeAll(
-                                                                List.of(
-                                                                        () ->
-                                                                                actorAdmissions
-                                                                                        .discardTargetJoins(
-                                                                                                context
-                                                                                                        .spot()),
-                                                                        () ->
-                                                                                spotLifecycle
-                                                                                        .detachExecution(
-                                                                                                context)))
-                                                        .whenComplete(
-                                                                (ignored, failure) ->
-                                                                        markDetached.accept(
-                                                                                failure)),
-                                        () ->
-                                                ZLinkHandlerStages.completeAll(
-                                                        List.of(
-                                                                context.serials
-                                                                        ::discardApplications,
-                                                                () ->
-                                                                        actorAdmissions
-                                                                                .discardLocalMembers(
-                                                                                        context
-                                                                                                .spot()),
-                                                                () ->
-                                                                        context.awaitAllLanes(
-                                                                                ZLinkSerialExecutionQueue
-                                                                                        .Quiescence
-                                                                                        .ALL),
-                                                                () ->
-                                                                        actorAdmissions
-                                                                                .discardLocalMembers(
-                                                                                        context
-                                                                                                .spot()),
-                                                                context::closeSerialsAsync))));
+                            List.of(
+                                    () ->
+                                            ZLinkHandlerStages.completeAll(
+                                                            List.of(
+                                                                    () ->
+                                                                            actorAdmissions
+                                                                                    .discardTargetJoins(
+                                                                                            context
+                                                                                                    .spot()),
+                                                                    () ->
+                                                                            spotLifecycle
+                                                                                    .detachExecution(
+                                                                                            context)))
+                                                    .whenComplete(
+                                                            (ignored, failure) ->
+                                                                    markDetached.accept(failure)),
+                                    () ->
+                                            ZLinkHandlerStages.completeAll(
+                                                    List.of(
+                                                            context.serials::discardApplications,
+                                                            () ->
+                                                                    actorAdmissions
+                                                                            .discardLocalMembers(
+                                                                                    context.spot()),
+                                                            () ->
+                                                                    context.awaitAllLanes(
+                                                                            ZLinkSerialExecutionQueue
+                                                                                    .Quiescence
+                                                                                    .ALL),
+                                                            () ->
+                                                                    actorAdmissions
+                                                                            .discardLocalMembers(
+                                                                                    context.spot()),
+                                                            context::closeSerialsAsync))));
                 });
     }
 

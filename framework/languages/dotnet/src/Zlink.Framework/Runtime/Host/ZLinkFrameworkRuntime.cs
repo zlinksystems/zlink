@@ -483,16 +483,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         using var discardTracking = _actorSessionManager.BeginRelocationDiscardTracking();
         return await new ZLinkRelocationWorkloadCoordinator(
-                (phase, token) =>
-                    TryDrainSpotsAsync(
-                        relocate: true,
-                        hostShutdown: false,
-                        phase,
-                        control.AbsoluteDeadline,
-                        token
-                    ),
-                DrainActorsAsync
-            )
+            (phase, token) =>
+                TryDrainSpotsAsync(
+                    relocate: true,
+                    hostShutdown: false,
+                    phase,
+                    control.AbsoluteDeadline,
+                    token
+                ),
+            DrainActorsAsync
+        )
             .DrainAsync(control)
             .ConfigureAwait(false);
     }
@@ -999,9 +999,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         internal bool LeaseLost =>
             runtime.LocationRuntime is { } locations
-            && (_owner is { } expected
-                ? !locations.IsOwnerLeaseValid(expected)
-                : !locations.HasOwnerLease);
+            && (
+                _owner is { } expected
+                    ? !locations.IsOwnerLeaseValid(expected)
+                    : !locations.HasOwnerLease
+            );
 
         public void Dispose() =>
             Interlocked.CompareExchange(ref runtime._spotDiscardScope, null, this);
@@ -1026,8 +1028,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             else if (execution is ZLinkSpotActivation spot)
             {
-                if (Volatile.Read(ref _spotDiscardScope) is { } tracking
-                    && !spot.HasCommittedClose && !spot._serial.IsRelocated)
+                if (
+                    Volatile.Read(ref _spotDiscardScope) is { } tracking
+                    && !spot.HasCommittedClose
+                    && !spot._serial.IsRelocated
+                )
                     tracking.Record();
                 spot.FenceLocationExecution();
             }

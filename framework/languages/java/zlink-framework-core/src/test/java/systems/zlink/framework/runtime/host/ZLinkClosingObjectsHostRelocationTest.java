@@ -171,7 +171,9 @@ final class ZLinkClosingObjectsHostRelocationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Kind.class, names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
+    @EnumSource(
+            value = Kind.class,
+            names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
     void spotDiscardedWhileReadingAuthorityCannotBeSkipped(Kind kind) throws Exception {
         try (var hosts = new Hosts(true)) {
             String id = hosts.createOnSource(kind, "discard-authority");
@@ -180,9 +182,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
             var relocation = hosts.relocate(WAIT);
             try {
                 await(gate.entered);
-                await(ZLinkLocationRuntimeTestAccess.discardExecution(
-                        ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
-                        authorityKey(kind, id)));
+                await(
+                        ZLinkLocationRuntimeTestAccess.discardExecution(
+                                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
+                                authorityKey(kind, id)));
             } finally {
                 gate.release.complete(null);
             }
@@ -194,7 +197,9 @@ final class ZLinkClosingObjectsHostRelocationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Kind.class, names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
+    @EnumSource(
+            value = Kind.class,
+            names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
     void discardedSpotInLaterBatchFailsAfterShellCommit(Kind kind) throws Exception {
         try (var hosts = new Hosts(true)) {
             String shell = hosts.createPerActorOnSource("shell");
@@ -204,9 +209,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
             var relocation = hosts.relocate(WAIT);
             try {
                 await(gate.entered);
-                await(ZLinkLocationRuntimeTestAccess.discardExecution(
-                        ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
-                        authorityKey(kind, id)));
+                await(
+                        ZLinkLocationRuntimeTestAccess.discardExecution(
+                                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
+                                authorityKey(kind, id)));
             } finally {
                 gate.release.complete(null);
             }

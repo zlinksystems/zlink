@@ -1248,17 +1248,16 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         auto peers = provider.get<runtime::store_location_resolvers_t> ();
         auto location_store = provider.get<location_repository_t> ();
         auto location_runtime = provider.get<runtime::location_runtime_t> ();
-        const auto is_source_owner_lease_lost =
-          [&] (const mesh_node_descriptor_t &descriptor) {
-              if (!location_runtime)
-                  return true;
-              auto &lr = location_runtime->get ();
-              if (!lr.owner_lease_usable ())
-                  return true;
-              const auto current = lr.current_owner_token ();
-              return !current || current->owner_id != descriptor.owner_id
-                     || current->lease_generation != descriptor.lease_generation;
-          };
+        const auto is_source_owner_lease_lost = [&] (const mesh_node_descriptor_t &descriptor) {
+            if (!location_runtime)
+                return true;
+            auto &lr = location_runtime->get ();
+            if (!lr.owner_lease_usable ())
+                return true;
+            const auto current = lr.current_owner_token ();
+            return !current || current->owner_id != descriptor.owner_id
+                   || current->lease_generation != descriptor.lease_generation;
+        };
         const auto topology_poll_interval = relocation_topology_poll_interval (state);
         for (const auto &node : relocation_nodes) {
             const auto [node_mesh, local_rid] = co_await node->identity_async ();

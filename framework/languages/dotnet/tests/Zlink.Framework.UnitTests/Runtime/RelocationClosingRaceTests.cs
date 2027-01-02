@@ -280,7 +280,9 @@ public sealed class RelocationClosingRaceTests
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
         Assert.Equal(
-            duringActorCapture ? ZLinkFrameworkRuntimeState.Error : ZLinkFrameworkRuntimeState.Serving,
+            duringActorCapture
+                ? ZLinkFrameworkRuntimeState.Error
+                : ZLinkFrameworkRuntimeState.Serving,
             source.State
         );
         Assert.DoesNotContain(activation, source.Catalog.Spots);

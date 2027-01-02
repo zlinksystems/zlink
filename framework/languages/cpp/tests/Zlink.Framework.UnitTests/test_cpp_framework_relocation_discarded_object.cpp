@@ -36,8 +36,8 @@ std::string actor_provider_authority_key (std::string_view id)
 class gated_location_store_t final : public fw::location_store_t
 {
   public:
-    explicit gated_location_store_t (std::shared_ptr<rt::in_memory_location_store_t> inner)
-        : _inner (std::move (inner))
+    explicit gated_location_store_t (std::shared_ptr<rt::in_memory_location_store_t> inner) :
+        _inner (std::move (inner))
     {
     }
 
@@ -231,7 +231,8 @@ class RelocationDiscardedObjectTest : public testing::Test
       rt::location_runtime_t &location,
       std::atomic<std::chrono::steady_clock::rep> &mono_ticks,
       const fw::location_owner_token_t &owner_before,
-      std::size_t expected_remaining_local_actors = 0, bool expect_spot_discard = false)
+      std::size_t expected_remaining_local_actors = 0,
+      bool expect_spot_discard = false)
     {
         source_store->unavailable = true;
         target.app.request_stop ();
@@ -244,10 +245,9 @@ class RelocationDiscardedObjectTest : public testing::Test
         }));
 
         for (int step = 0; step < 4; ++step) {
-            const auto next =
-              std::chrono::steady_clock::time_point (
-                std::chrono::steady_clock::duration (mono_ticks.load ()))
-              + 2h;
+            const auto next = std::chrono::steady_clock::time_point (
+                                std::chrono::steady_clock::duration (mono_ticks.load ()))
+                              + 2h;
             mono_ticks.store (next.time_since_epoch ().count ());
             rt::lease_access::heartbeat (location, next);
             rt::lease_access::decide (location);
@@ -262,7 +262,7 @@ class RelocationDiscardedObjectTest : public testing::Test
             const auto spot =
               fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
             return spot && spot->local_actor_count () == expected_remaining_local_actors
-                && (!expect_spot_discard || spot->active_user_spot_count () == 0);
+                   && (!expect_spot_discard || spot->active_user_spot_count () == 0);
         }));
 
         // Store recovers while store_clock is frozen -> renewal succeeds with the same lease token.
@@ -361,13 +361,14 @@ TEST_F (RelocationDiscardedObjectTest,
         return std::chrono::steady_clock::time_point (
           std::chrono::steady_clock::duration (mono_ticks.load ()));
     });
-    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
-                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+    rt::lease_access::heartbeat (location,
+                                 std::chrono::steady_clock::time_point (
+                                   std::chrono::steady_clock::duration (mono_ticks.load ())));
 
     source_store->hold_read (actor_provider_authority_key (actor_id),
                              while_source_relocating (source_services));
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
     ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
@@ -403,13 +404,14 @@ TEST_F (RelocationDiscardedObjectTest,
         return std::chrono::steady_clock::time_point (
           std::chrono::steady_clock::duration (mono_ticks.load ()));
     });
-    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
-                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+    rt::lease_access::heartbeat (location,
+                                 std::chrono::steady_clock::time_point (
+                                   std::chrono::steady_clock::duration (mono_ticks.load ())));
 
     source_store->hold_read (actor_provider_authority_key (second_actor),
                              while_source_relocating (source_services));
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
     ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
@@ -428,8 +430,7 @@ TEST_F (RelocationDiscardedObjectTest,
 
 // ZL-252 Case 4: an actor discarded before another actor removes its authority still follows
 // the discard row (Blocked/RelocationFailed, Serving when lease stays valid).
-TEST_F (RelocationDiscardedObjectTest,
-        Case4DiscardedBeforeAuthorityDeletedByOtherFollowsDiscardRow)
+TEST_F (RelocationDiscardedObjectTest, Case4DiscardedBeforeAuthorityDeletedByOtherFollowsDiscardRow)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -443,13 +444,14 @@ TEST_F (RelocationDiscardedObjectTest,
         return std::chrono::steady_clock::time_point (
           std::chrono::steady_clock::duration (mono_ticks.load ()));
     });
-    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
-                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+    rt::lease_access::heartbeat (location,
+                                 std::chrono::steady_clock::time_point (
+                                   std::chrono::steady_clock::duration (mono_ticks.load ())));
 
     source_store->hold_read (actor_provider_authority_key (actor_id),
                              while_source_relocating (source_services));
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
     ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
@@ -474,8 +476,7 @@ TEST_F (RelocationDiscardedObjectTest,
 
 // ZL-252 Case 5: a discarded actor is not resurrected after rollback to Serving and can be
 // recreated cleanly as a new incarnation.
-TEST_F (RelocationDiscardedObjectTest,
-        Case5DiscardedActorIsNotResurrectedAfterServingRollback)
+TEST_F (RelocationDiscardedObjectTest, Case5DiscardedActorIsNotResurrectedAfterServingRollback)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -489,13 +490,14 @@ TEST_F (RelocationDiscardedObjectTest,
         return std::chrono::steady_clock::time_point (
           std::chrono::steady_clock::duration (mono_ticks.load ()));
     });
-    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
-                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+    rt::lease_access::heartbeat (location,
+                                 std::chrono::steady_clock::time_point (
+                                   std::chrono::steady_clock::duration (mono_ticks.load ())));
 
     source_store->hold_read (actor_provider_authority_key (actor_id),
                              while_source_relocating (source_services));
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
     ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
@@ -514,8 +516,9 @@ TEST_F (RelocationDiscardedObjectTest,
       fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
     ASSERT_TRUE (spot);
     EXPECT_EQ (spot->local_actor_count (), 0u);
-    const auto old_resolved =
-      source_services.get_required<fw::actor_manager_t> ().find (fw::actor_id_t (actor_id)).result ();
+    const auto old_resolved = source_services.get_required<fw::actor_manager_t> ()
+                                .find (fw::actor_id_t (actor_id))
+                                .result ();
     ASSERT_TRUE (old_resolved);
     EXPECT_FALSE (old_resolved.value ().has_value ());
 }
@@ -536,8 +539,8 @@ TEST_F (RelocationDiscardedObjectTest,
     // Pause the post-seal preflight scan after relocation discard tracking has begun.
     source_store->hold_scan ([&] { return spot->relocation_discard_tracking_active (); });
 
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->scan_entered ().result_for (wait_budget));
 
     // Stop target while post-seal scan is held so post-seal preflight sees target_unavailable,
@@ -546,8 +549,8 @@ TEST_F (RelocationDiscardedObjectTest,
     if (target.thread.joinable ())
         target.thread.join ();
     ASSERT_TRUE (rt::eventually ([&] {
-        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (),
-                            second_rid, 1);
+        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid,
+                            1);
     }));
     // Lose owner lease while post-seal scan is paused so the standalone actor is discarded
     // before post-seal completes and before inventory can be re-collected.
@@ -569,8 +572,7 @@ TEST_F (RelocationDiscardedObjectTest,
     EXPECT_EQ (host_state, fw::framework_runtime_state_t::error);
 }
 
-TEST_F (RelocationDiscardedObjectTest,
-        SpotDiscardedBeforeInventoryRecollectionFailsRelocation)
+TEST_F (RelocationDiscardedObjectTest, SpotDiscardedBeforeInventoryRecollectionFailsRelocation)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actors_on_source ({}));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -582,8 +584,8 @@ TEST_F (RelocationDiscardedObjectTest,
     // Pause the post-seal preflight scan after relocation discard tracking has begun.
     source_store->hold_scan ([&] { return spot->relocation_discard_tracking_active (); });
 
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->scan_entered ().result_for (wait_budget));
 
     // Stop target while post-seal scan is held so post-seal preflight sees target_unavailable,
@@ -592,8 +594,8 @@ TEST_F (RelocationDiscardedObjectTest,
     if (target.thread.joinable ())
         target.thread.join ();
     ASSERT_TRUE (rt::eventually ([&] {
-        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (),
-                            second_rid, 1);
+        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid,
+                            1);
     }));
     // Lose owner lease while post-seal scan is paused so the Spot is discarded
     // before post-seal completes and before inventory can be re-collected.
@@ -636,15 +638,17 @@ TEST_F (RelocationDiscardedObjectTest,
         return std::chrono::steady_clock::time_point (
           std::chrono::steady_clock::duration (mono_ticks.load ()));
     });
-    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
-                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+    rt::lease_access::heartbeat (location,
+                                 std::chrono::steady_clock::time_point (
+                                   std::chrono::steady_clock::duration (mono_ticks.load ())));
 
-    auto relocating = source.app.relocate (
-      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    auto relocating =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (rt::eventually (while_source_relocating (source_services)));
     auto client = source.app.advanced ().zlink ().route_client (
       source_services.get_required<fw::serializer_registry_t> ());
-    auto sent = client.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result_for (wait_budget);
+    auto sent =
+      client.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result_for (wait_budget);
     ASSERT_TRUE (sent && *sent);
     ASSERT_TRUE (gate->entered.task ().result_for (wait_budget));
     source_store->hold_read (std::string ("authority\0spot\0", 15) + local_spot,
@@ -670,17 +674,19 @@ TEST_F (RelocationDiscardedObjectTest, SpotDiscardedAfterActorCommitBlocksSettle
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actors_on_source ({std::string (actor_id)}, true));
     auto services = source.app.advanced ().services ().build_provider ();
-    auto node =
-      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    auto node = fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
     ASSERT_TRUE (node);
     const auto state =
       fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
         .front ()
         ->spot_state;
-    const auto queue = state->lane.run ([&] {
-        return fw::detail::spot_context_access_t::state (state->spot_contexts_by_id.at (local_spot))
-          ->serial_queue;
-    }).get ();
+    const auto queue = state->lane
+                         .run ([&] {
+                             return fw::detail::spot_context_access_t::state (
+                                      state->spot_contexts_by_id.at (local_spot))
+                               ->serial_queue;
+                         })
+                         .get ();
     ASSERT_TRUE (queue);
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
