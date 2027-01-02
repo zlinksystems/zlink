@@ -334,6 +334,7 @@
         <Compile Include="Runtime/ClientServerChannelRuntimeTests.BackpressuredState.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
+        <Compile Include="Runtime/InMemoryLocationStoreSpecTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreCounterTests.cs"/>
         <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>

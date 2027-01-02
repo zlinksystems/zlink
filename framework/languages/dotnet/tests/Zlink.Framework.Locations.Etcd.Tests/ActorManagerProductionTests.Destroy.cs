@@ -242,8 +242,7 @@ public sealed partial class ActorManagerProductionTests
         IZLinkLocationStore? store = null
     ) : IZLinkLocationStore
     {
-        private readonly IZLinkLocationStore _inner =
-            store ?? new ZLinkInMemoryProviderLocationStore();
+        private readonly IZLinkLocationStore _inner = store ?? new ZLinkInMemoryLocationStore();
         private readonly ZLinkStoreKey _authorityKey =
             ZLinkProviderLocationRepository.AuthorityMetaKey(key);
         private int _deleteCalls;

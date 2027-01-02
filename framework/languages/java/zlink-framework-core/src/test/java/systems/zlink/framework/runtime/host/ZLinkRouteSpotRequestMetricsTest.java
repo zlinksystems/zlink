@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
@@ -18,7 +18,7 @@ final class ZLinkRouteSpotRequestMetricsTest {
     @Test
     void modernRouteMeshProvidesSourceMeshForPublicSpotRequest() throws Exception {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("modern-mesh")
                 .listen("inproc://modern-mesh-" + UUID.randomUUID())
                 .channelName("requests")

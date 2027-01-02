@@ -714,6 +714,11 @@ void public_host_runtime_t::start ()
             return task_t<void> (result_t<void>::success ());
         }
         {
+            std::lock_guard lock (_relocation_ready_reply_mutex);
+            _relocation_ready_replies_sealed = false;
+            _relocation_ready_reply_deadline.reset ();
+        }
+        {
             const std::lock_guard lock (_owned_infrastructure_mutex);
             _owned_infrastructure_closing = false;
         }
@@ -756,6 +761,10 @@ void public_host_runtime_t::close (
         const std::lock_guard lock (_owned_infrastructure_mutex);
         _owned_infrastructure_closing = true;
     }
+    {
+        std::lock_guard lock (_relocation_ready_reply_mutex);
+        _relocation_ready_reply_deadline = shutdown_deadline;
+    }
     if (maintenance_closing) {
         try {
             maintenance_closing ();
@@ -767,7 +776,7 @@ void public_host_runtime_t::close (
     drain_owned_infrastructure_tasks (shutdown_deadline);
     const auto already_sealed =
       _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
-    auto target_terminal = seal_relocation_targets ();
+    auto target_terminal = seal_relocation_targets (shutdown_deadline);
     // Hosted shutdown already drained this terminal at its original deadline.
     if (!already_sealed)
         detail::task_result_access_t::read (target_terminal).value ();

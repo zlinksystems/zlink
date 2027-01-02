@@ -742,7 +742,7 @@ public sealed class SharedAsyncDisposalTests
     [Fact]
     public async Task AutoConnectHost_Repeated_Dispose_Callers_Share_Finalization()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var host = new ZLinkLocationAutoConnectHost(
             new ZLinkLocationRuntime(new ZLinkLocationOptions(), store),
             null!,

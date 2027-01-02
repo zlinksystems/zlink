@@ -767,9 +767,10 @@ final class ZLinkProviderAuthorityIsolationTest {
         var fields = json.readTree(confirmed);
         var authority = ZLinkAuthorityKeyCodec.actor(fields.required("id").asText());
         var now = java.time.Instant.ofEpochMilli(fields.required("isolatedAtStoreMs").longValue());
-        var store =
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore(
+        var rawStore =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.createEmpty(
                         java.time.Clock.fixed(now, java.time.ZoneOffset.UTC));
+        var store = new BareSequenceVersionStore(rawStore);
         var isolation = new ZLinkAuthorityIsolation(store);
         var row = ZLinkAuthorityKeyCodec.storeKey(authority);
         // Advance the provider version to the vector's raw version before isolating the row.
@@ -828,6 +829,110 @@ final class ZLinkProviderAuthorityIsolationTest {
                                         .join())
                         .value()
                         .bytes());
+    }
+
+    private static final class BareSequenceVersionStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private volatile String versionPrefix;
+
+        private BareSequenceVersionStore(ZLinkLocationStore delegate) {
+            this.delegate = delegate;
+        }
+
+        private systems.zlink.framework.locationprovider.ZLinkStoreVersion strip(
+                systems.zlink.framework.locationprovider.ZLinkStoreVersion version) {
+            String value = version.value();
+            int colon = value.indexOf(':');
+            if (colon <= 0) return version;
+            versionPrefix = value.substring(0, colon + 1);
+            return new systems.zlink.framework.locationprovider.ZLinkStoreVersion(
+                    value.substring(colon + 1));
+        }
+
+        private systems.zlink.framework.locationprovider.ZLinkStoreVersion restore(
+                systems.zlink.framework.locationprovider.ZLinkStoreVersion version) {
+            String prefix = versionPrefix;
+            if (prefix == null || version.value().contains(":")) return version;
+            return new systems.zlink.framework.locationprovider.ZLinkStoreVersion(
+                    prefix + version.value());
+        }
+
+        private systems.zlink.framework.locationprovider.ZLinkStoreValue stripValue(
+                systems.zlink.framework.locationprovider.ZLinkStoreValue value) {
+            return new systems.zlink.framework.locationprovider.ZLinkStoreValue(
+                    value.bytes(), strip(value.version()), value.expiresAt(), value.storeNow());
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.read(key, cancellation)
+                    .thenApply(
+                            result ->
+                                    result instanceof ZLinkStoreReadFound found
+                                            ? new ZLinkStoreReadFound(stripValue(found.value()))
+                                            : result);
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            var mappedConditions =
+                    request.conditions().stream()
+                            .map(
+                                    condition ->
+                                            condition instanceof ZLinkStoreVersionCondition ver
+                                                    ? new ZLinkStoreVersionCondition(
+                                                            ver.key(), restore(ver.expected()))
+                                                    : condition)
+                            .toList();
+            return delegate.write(
+                            new ZLinkStoreWriteRequest(mappedConditions, request.mutations()),
+                            cancellation)
+                    .thenApply(
+                            result -> {
+                                if (!(result instanceof ZLinkStoreWriteApplied applied))
+                                    return result;
+                                var mapped =
+                                        new java.util.LinkedHashMap<
+                                                ZLinkStoreKey,
+                                                systems.zlink.framework.locationprovider
+                                                        .ZLinkStoreVersion>();
+                                applied.putVersions()
+                                        .forEach((key, version) -> mapped.put(key, strip(version)));
+                                return new ZLinkStoreWriteApplied(
+                                        java.util.Map.copyOf(mapped), applied.storeNow());
+                            });
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.scan(request, cancellation)
+                    .thenApply(
+                            result -> {
+                                if (!(result instanceof ZLinkStoreScanPageResult pageResult))
+                                    return result;
+                                var page = pageResult.value();
+                                var items =
+                                        page.items().stream()
+                                                .map(
+                                                        item ->
+                                                                new systems.zlink.framework
+                                                                        .locationprovider
+                                                                        .ZLinkStoreScanItem(
+                                                                        item.key(),
+                                                                        stripValue(item.value())))
+                                                .toList();
+                                return new ZLinkStoreScanPageResult(
+                                        new systems.zlink.framework.locationprovider
+                                                .ZLinkStoreScanPage(
+                                                items, page.nextCursor(), page.storeNow()));
+                            });
+        }
     }
 
     private static ZLinkStoreKey actorCounter(String name) {

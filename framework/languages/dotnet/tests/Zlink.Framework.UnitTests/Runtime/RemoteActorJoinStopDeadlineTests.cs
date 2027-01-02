@@ -47,7 +47,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             trace.Record("sourceJoinCompleted");
             return ValueTask.CompletedTask;
         };
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var targetStore = new ActorAuthorityCallCounter(
             store,
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
@@ -216,7 +216,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var spotId = $"target-stop-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var targetStore = new ActorAuthorityCallCounter(store, key);
         trace.ReleaseJoinHandler.SetResult();
@@ -333,7 +333,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ExpectedDeliveryNode = "source",
         };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace)
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace)
         {
             HoldSourcePreserve = !preserved,
             SourceAbortWriteFailure = new IOException("Store write did not return a result."),
@@ -524,7 +524,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var spotId = $"committed-stop-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var sourceStore = new SourceSettlementReadGate(store, actorId);
         var sourceCompleted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -776,7 +776,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
     )
     {
         var timers = new SourceJoinTimerProvider();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var host = await RelocationBehaviorHost.StartAsync(
             "source",
             new RelocationBehaviorTrace(),

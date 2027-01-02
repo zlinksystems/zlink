@@ -344,7 +344,7 @@ public sealed class ClientServerReplyWaitTests
         var keyA = ZLinkChannelName.FromBoundary(channelA, nameof(channelA));
         var keyB = ZLinkChannelName.FromBoundary(channelB, nameof(channelB));
         var limit = ZLinkApplicationJobQueueLease.MemoryBytesForPayload(ReplyBytes);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var probeA = new AskProbe(ReplyCount);
         var probeB = new AskProbe(ReplyCount);
         var logA = new ClientServerReplyRecordLog();
@@ -1051,7 +1051,7 @@ public sealed class ClientServerReplyWaitTests
     }
 
     private static IHost CreatePeerHost(
-        ZLinkInMemoryProviderLocationStore store,
+        ZLinkInMemoryLocationStore store,
         AskProbe probe,
         ClientServerReplyRecordLog log,
         string serverChannel,

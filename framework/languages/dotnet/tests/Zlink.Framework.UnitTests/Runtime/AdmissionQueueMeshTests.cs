@@ -22,7 +22,7 @@ public sealed class AdmissionQueueMeshTests
             is { } path
             ? new TestHostMessageFlowListener(Path.Combine(path, "admission-mesh.flow"))
             : null;
-        var location = new ZLinkInMemoryProviderLocationStore();
+        var location = new ZLinkInMemoryLocationStore();
         var probe = new HandlerProbe();
         using var server = CreateHost(location, probe, isServer: true);
         using var client = CreateHost(location, probe, isServer: false);
@@ -75,7 +75,7 @@ public sealed class AdmissionQueueMeshTests
     }
 
     internal static IHost CreateHost(
-        ZLinkInMemoryProviderLocationStore location,
+        ZLinkInMemoryLocationStore location,
         HandlerProbe probe,
         bool isServer,
         int? globalLimit = 1,

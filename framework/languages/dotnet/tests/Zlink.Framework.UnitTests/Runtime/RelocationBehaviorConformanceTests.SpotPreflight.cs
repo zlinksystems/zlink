@@ -19,7 +19,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Select(_ => $"preflight-spot-{Guid.NewGuid():N}")
             .ToArray();
         var store = new PreflightAuthorityCountingStore(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             spotIds.Select(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey)
         );
         var trace = new RelocationBehaviorTrace();

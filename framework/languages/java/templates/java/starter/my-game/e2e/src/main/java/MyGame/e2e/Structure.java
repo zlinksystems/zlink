@@ -30,20 +30,6 @@ public final class Structure {
         return result;
     }
 
-    private static Path configPath(Path root, String value) throws Exception {
-        var path = Path.of(value);
-        require(
-                !path.isAbsolute() && !value.contains("\\") && !value.matches("^[A-Za-z]:.*"),
-                "Invalid relative path: " + value);
-        var resolved = root.resolve(path).normalize();
-        require(
-                resolved.startsWith(root)
-                        && Files.isRegularFile(resolved)
-                        && resolved.toRealPath().startsWith(root.toRealPath()),
-                "Configuration escapes root: " + value);
-        return resolved;
-    }
-
     public static void check(Path root) throws Exception {
         var s = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
         require(
@@ -72,28 +58,13 @@ public final class Structure {
                                     .allMatch(v -> v.isTextual() && !v.asText().isBlank()),
                     "Invalid commands");
         var ids = new HashSet<String>();
-        int sessions = 0;
         for (var node : array(s, "nodes")) {
             var id = text(node, "id");
             require(ids.add(id), "Duplicate node ID: " + id);
-            var role = text(node, "role");
+            text(node, "role");
             text(node, "title");
-            require(node.has("config"), "Missing config");
-            if (role.equals(Roles.EXTERNAL)) {
-                require(node.path("config").isNull(), "External config must be null");
-                continue;
-            }
-            var file = configPath(root, text(node, "config"));
-            if (role.equals(Roles.LOCATION)) continue;
-            require(role.equals(Roles.SESSION), "No entry point is registered for role: " + role);
-            var config = Json.MAPPER.readValue(file.toFile(), NodeConfig.class);
-            require(config.id().equals(id), "Configuration Id mismatch: " + file);
-            require(
-                    config.streamEndpoint() != null && config.streamEndpoint().startsWith("ws://"),
-                    "Session requires streamEndpoint");
-            sessions++;
         }
-        require(sessions > 0, "At least one application node must be declared");
+        require(ids.contains("server"), "A server node must be declared");
         require(array(s, "channels").isEmpty(), "No application channels are registered");
         require(array(s, "spots").isEmpty(), "No application Spots are registered");
         for (var edge : array(s, "edges")) {

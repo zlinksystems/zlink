@@ -43,7 +43,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -868,7 +868,7 @@ final class ZLinkClosingObjectsHostRelocationTest {
         private int nextId;
 
         Hosts(boolean withTarget) throws Exception {
-            this(new ZLinkInMemoryLocationStore(), withTarget);
+            this(new ZLinkInMemoryLocationRepository(), withTarget);
         }
 
         Hosts(ZLinkLocationStore locations, boolean withTarget) throws Exception {

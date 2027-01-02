@@ -43,8 +43,8 @@ Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal. The runner attaches u
 
 | Module | Responsibility and extension point |
 | --- | --- |
-| `server/session/src/main/java/MyGame/session/Program.java` | Register STREAM and the mesh listener; add registrations when introducing application objects |
-| `server/session/src/main/java/MyGame/session/PlayerSession.java` | Connection callbacks; add authentication and application packet handling |
+| `server/app/src/main/java/MyGame/session/Program.java` | Register STREAM and the mesh listener; add registrations when introducing application objects |
+| `server/app/src/main/java/MyGame/session/PlayerSession.java` | Connection callbacks; add authentication and application packet handling |
 | `server/shared/` | Settings, hosting, and the single `Control` marker definition |
 | `e2e/src/main/java/MyGame/e2e/Scenarios.java` | Observable scenarios; add new scenario IDs to `Scenario` and the descriptor together |
 | `e2e/src/main/java/MyGame/e2e/Nodes.java` | Start nodes, capture logs, and clean up owned resources; Program reports cleanup failures after scenario failures |
@@ -81,7 +81,7 @@ The feature paths below are relative to the ZLink repository's `framework/langua
 | Spot | `board-tables/my-game/server/table/src/main/java/MyGame/table/Table.java`: table-owned state and admission; register it in `Program.java` |
 | Actor | `board-tables/my-game/server/table/src/main/java/MyGame/table/Player.java`: minimal player Actor and join completion; pair with `PlayerFactory.java` |
 | Entry and first admission | `morpg-channel-town/my-game/server/shared/src/main/java/MyGame/admission/EntryActions.java`: first-packet handler and deferred Town join; pair with `Entry.java` |
-| Session binding | `board-tables/my-game/server/session/src/main/java/MyGame/session/GameSession.java`: find/create, bind, and relay the original typed packet |
+| Session binding | `board-tables/my-game/server/app/src/main/java/MyGame/session/GameSession.java`: find/create, bind, and relay the original typed packet |
 | Host relocation | `board-tables/my-game/server/table/src/main/java/MyGame/table/TableTransfer.java`: capture/restore of application state; pair with `PlayerTransfer.java` and the update scenario in `e2e/src/main/java/MyGame/e2e/Scenarios.java` |
 | Dynamic dungeon | `morpg-lobby-instances/my-game/server/lobby/src/main/java/MyGame/lobby/Party.java`: getOrCreate and preparation; pair with `server/instance/src/main/java/MyGame/instance/Dungeon.java` and `Program.java` |
 | World/channel selection | `mmo-world-channels/my-game/server/channel/src/main/java/MyGame/channel/Actions.java`: `change` uses a deferred Spot join; inspect `server/accounts/src/main/java/MyGame/accounts/Program.java` for world listing |

@@ -938,7 +938,7 @@ final class ZLinkPeerOwnerStoreObservationTest {
     @Test
     void originalVerificationReturnsEmptyWhenStoreReplacedBeforeFinish() throws Exception {
         RoutingId peer = RoutingId.from("peer-replace-mid");
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var writer = new ZLinkProviderLocationRepository(backing);
         var claimed =
                 (ZLinkOwnerLeaseClaimed)
@@ -1038,8 +1038,8 @@ final class ZLinkPeerOwnerStoreObservationTest {
 
     private static final class Fixture {
         final AtomicReference<Instant> confirmedStoreTime = new AtomicReference<>(T0);
-        final ZLinkInMemoryLocationStore backing =
-                new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        final ZLinkInMemoryLocationRepository backing =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         final ZLinkProviderLocationRepository remoteWriter =
                 new ZLinkProviderLocationRepository(backing);
         final ControllableProvider provider = new ControllableProvider(backing);

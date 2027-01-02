@@ -7,12 +7,12 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
@@ -33,7 +33,7 @@ final class ZLinkInstanceSpotCloseJoinTest {
     void closeRequestedDuringClosingJoinsTheRunningResult() throws Exception {
         String spotId = "close-join-running-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -196,8 +196,7 @@ final class ZLinkInstanceSpotCloseJoinTest {
     }
 
     private static final class DeleteResultGate implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final String spotId;
         final CompletableFuture<Void> authorityDeleted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseDeleteResult = new CompletableFuture<>();

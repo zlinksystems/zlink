@@ -38,7 +38,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -79,7 +79,7 @@ final class ProtobufInJsonIntegrationTest {
     private static volatile CompletableFuture<Player> player;
     private static final BlockingQueue<Carrier> RECEIVED = new LinkedBlockingQueue<>();
 
-    private final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+    private final ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
     private final List<String> encodeErrors = new CopyOnWriteArrayList<>();
     private final Handler listener =
             new Handler() {

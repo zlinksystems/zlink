@@ -45,7 +45,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
     void renewalWritesTheLeaseAndLeavesTheAcknowledgmentToTheEndOfTheCleanup() throws Exception {
         var nanos = new AtomicLong();
         var store =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var repository =
                 new ZLinkProviderLocationRepository(store, nanos::get, Duration.ofSeconds(35));
@@ -199,7 +199,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
     void anotherHostKeepsTheRecordWhileTheCleanupOfThisHostRuns() throws Exception {
         var nanos = new AtomicLong();
         var store =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var repository =
                 new ZLinkProviderLocationRepository(store, nanos::get, Duration.ofSeconds(35));
@@ -264,7 +264,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
 
     @Test
     void stopCancelsRecoveryPublicationAndLateStoreCompletionDoesNotContinue() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var descriptorWrite = new CompletableFuture<Void>();
         var descriptorRequested = new CompletableFuture<Void>();
@@ -306,7 +306,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
 
     @Test
     void recoveryPublicationTimeoutReleasesSingleFlightForTheNextRenewal() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var storePublication = new CompletableFuture<Void>();
         var publications = new AtomicInteger();
@@ -354,7 +354,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
     @ValueSource(booleans = {true, false})
     void renewalsJoinTheStartupOrRenewalPublicationAlreadyInFlight(boolean startupPublication)
             throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var publication = new CompletableFuture<Void>();
         var publications = new AtomicInteger();

@@ -18,6 +18,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -26,7 +27,6 @@ import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.monitoring.ZLinkTopologyState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -54,7 +54,7 @@ final class ZLinkRouteMeshPeerStateHostTest {
     @ParameterizedTest(name = "observer connects={0}")
     @ValueSource(booleans = {true, false})
     void lostPeerIsNotConnectedUntilLocationRemovesIt(boolean observerConnects) throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var observerRid = RoutingId.from(observerConnects ? "host-a" : "host-b");
         var lostRid = RoutingId.from(observerConnects ? "host-b" : "host-a");
 
@@ -97,7 +97,7 @@ final class ZLinkRouteMeshPeerStateHostTest {
     @Test
     void relocatedPeerIsDrainingWhileConnectedAndAfterDisconnectWithoutDegrading()
             throws Exception {
-        var delegate = new ZLinkInMemoryProviderLocationStore();
+        var delegate = new ZLinkInMemoryLocationStore();
         var store = new SuppressDeleteStore(delegate);
         var observerRid = RoutingId.from("observer-host");
         var relocatingRid = RoutingId.from("relocating-host");
@@ -217,7 +217,9 @@ final class ZLinkRouteMeshPeerStateHostTest {
     void expiredAdmittedPeerLeavesListImmediatelyOnDisconnectWithoutWaitingForNextStoreRead()
             throws Exception {
         var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        var rawStore = new ZLinkInMemoryProviderLocationStore(clock);
+        var rawStore =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var observerStore = new ControllableStore(rawStore);
         var peerStore = new ControllableStore(rawStore);
         var observerRid = RoutingId.from("obs-admitted-exp");
@@ -277,7 +279,10 @@ final class ZLinkRouteMeshPeerStateHostTest {
     void expiredUnadmittedPeerPreservedDuringStoreFailureAndRemovedImmediatelyOnRecovery()
             throws Exception {
         var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        var store = new ControllableStore(new ZLinkInMemoryProviderLocationStore(clock));
+        var store =
+                new ControllableStore(
+                        systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .create(clock));
         var observerRid = RoutingId.from("obs-recovery-exp");
         var deadRid = RoutingId.from("peer-recovery-exp");
 
@@ -337,7 +342,9 @@ final class ZLinkRouteMeshPeerStateHostTest {
     @Test
     void expiredNotRequiredPeerStaysWhileLiveAndLeavesOnExpiry() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        var rawStore = new ZLinkInMemoryProviderLocationStore(clock);
+        var rawStore =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var observerStore = new ControllableStore(rawStore);
         var peerStore = new ControllableStore(rawStore);
         var observerRid = RoutingId.from("obs-not-req-exp");

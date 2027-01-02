@@ -11,11 +11,11 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -45,7 +45,7 @@ final class ZLinkNewActorEntryCandidateTest {
         FACTORY_ONLY_CREATES.set(0);
         OTHER_ENTRY_CREATES.set(0);
         ENTRY_CREATES.set(0);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
 
         try (var factoryOnly = server(store, "ec-factory-only", FactoryOnly.class, null);
                 var otherEntry =
@@ -76,7 +76,7 @@ final class ZLinkNewActorEntryCandidateTest {
             throws Exception {
         STALE_CREATES.set(0);
         ENTRY_CREATES.set(0);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
 
         try (var stale = server(store, "st-stale", StaleFactory.class, PlayerEntry.class);
                 var entry = server(store, "st-entry", EntryFactory.class, PlayerEntry.class)) {
@@ -98,7 +98,7 @@ final class ZLinkNewActorEntryCandidateTest {
     @Test
     void readyActorIsFoundWithoutAnyNewActorCandidate() throws Exception {
         ENTRY_CREATES.set(0);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
 
         try (var entry = server(store, "ex-entry", EntryFactory.class, PlayerEntry.class);
                 var requester = requester(store, entry.endpoint())) {
@@ -165,7 +165,7 @@ final class ZLinkNewActorEntryCandidateTest {
     }
 
     private static Server server(
-            ZLinkInMemoryProviderLocationStore store,
+            ZLinkInMemoryLocationStore store,
             String rid,
             Class<? extends ZLinkActorFactory> factory,
             Class<? extends ZLinkEntrySpot<?>> entry)
@@ -196,7 +196,7 @@ final class ZLinkNewActorEntryCandidateTest {
     }
 
     private static ZLinkFrameworkRuntime requester(
-            ZLinkInMemoryProviderLocationStore store, String... endpoints) throws Exception {
+            ZLinkInMemoryLocationStore store, String... endpoints) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var mesh =

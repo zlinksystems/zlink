@@ -10,6 +10,7 @@ import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
@@ -21,7 +22,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAd
 import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
 
@@ -62,7 +62,7 @@ final class ZLinkShutdownTerminationReasonTest {
     void normalShutdownReturnsStoppedNone() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addClientServerChannel("normal-cs-" + UUID.randomUUID())
                 .server()
                 .listen(0)
@@ -134,7 +134,7 @@ final class ZLinkShutdownTerminationReasonTest {
     void synchronousDrainStartFailureBeforeDeadlineReportsTeardownFailed() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh("sync-drain-" + UUID.randomUUID())
                 .listen("inproc://sync-drain-" + UUID.randomUUID());
         try (var runtime =
@@ -155,7 +155,7 @@ final class ZLinkShutdownTerminationReasonTest {
     void ownerCleanupFailureBeforeDeadlineReportsTeardownFailed() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         var executor = Executors.newVirtualThreadPerTaskExecutor();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
@@ -209,7 +209,7 @@ final class ZLinkShutdownTerminationReasonTest {
         var deadlineFired = new CompletableFuture<Void>();
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh("owner-after-" + UUID.randomUUID())
                 .listen("inproc://owner-after-" + UUID.randomUUID());
         var executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -335,7 +335,7 @@ final class ZLinkShutdownTerminationReasonTest {
     void preDeadlineTimeoutExceptionReportsTeardownFailed() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
         var executor = Executors.newVirtualThreadPerTaskExecutor();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
@@ -622,8 +622,7 @@ final class ZLinkShutdownTerminationReasonTest {
     }
 
     private static final class ControlledStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         final AtomicBoolean failDrainingWrite = new AtomicBoolean();
         final AtomicBoolean holdDrainingWrite = new AtomicBoolean();
         final AtomicBoolean holdAuthorityScan = new AtomicBoolean();

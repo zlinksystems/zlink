@@ -7,11 +7,9 @@ public sealed class InMemoryLocationStoreCounterTests
 {
     [Fact]
     public Task CounterOperationsAreAtomic() =>
-        LocationStoreCounterContract.VerifyAsync(new ZLinkInMemoryProviderLocationStore());
+        LocationStoreCounterContract.VerifyAsync(new ZLinkInMemoryLocationStore());
 
     [Fact]
     public Task ConcurrentBatchesUpdateTheSameCounterWithoutConflicts() =>
-        LocationStoreCounterContract.VerifyConcurrentBatchesAsync(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        LocationStoreCounterContract.VerifyConcurrentBatchesAsync(new ZLinkInMemoryLocationStore());
 }

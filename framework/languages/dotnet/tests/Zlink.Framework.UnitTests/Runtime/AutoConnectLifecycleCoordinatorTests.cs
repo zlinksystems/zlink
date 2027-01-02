@@ -40,7 +40,7 @@ public sealed class AutoConnectLifecycleCoordinatorTests
         await using var host = await RelocationBehaviorHost.StartAsync(
             "expired-discovery-stop",
             new RelocationBehaviorTrace(),
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             registerTargetSpot: false,
             meshResolverWrapper: inner => resolver = new CancellationObservingResolver(inner)
         );

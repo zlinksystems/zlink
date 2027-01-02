@@ -135,7 +135,7 @@ public sealed class ShutdownHeldHandlerTests
     [InlineData(Work.MeshChannel, Late.UseClient)]
     public async Task Host_relocation_section_14_handler_order(Work work, Late late)
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var probe = new Probe { Late = late };
         using var server = Build(store, probe, work, 0);
         await server.StartAsync();
@@ -294,12 +294,7 @@ public sealed class ShutdownHeldHandlerTests
 
         async Task AssertAddressIsFreeAsync()
         {
-            using var next = Build(
-                new ZLinkInMemoryProviderLocationStore(),
-                new Probe(),
-                work,
-                port
-            );
+            using var next = Build(new ZLinkInMemoryLocationStore(), new Probe(), work, port);
             await next.StartAsync().WaitAsync(Limit);
             await next.StopAsync().WaitAsync(Limit);
         }
@@ -384,12 +379,7 @@ public sealed class ShutdownHeldHandlerTests
         blocker.Server.ExclusiveAddressUse = true;
         blocker.Start();
         var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
-        var server = Build(
-            new ZLinkInMemoryProviderLocationStore(),
-            new Probe(),
-            Work.SpotLocal,
-            port
-        );
+        var server = Build(new ZLinkInMemoryLocationStore(), new Probe(), Work.SpotLocal, port);
 
         var startFailure = await Record.ExceptionAsync(() => server.StartAsync());
         Assert.NotNull(startFailure);
@@ -418,7 +408,7 @@ public sealed class ShutdownHeldHandlerTests
     [Fact]
     public async Task Shutdown_ends_the_request_that_a_handler_waits_on()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var probe = new Probe();
         var peerProbe = new Probe();
         using var server = Build(store, probe, Work.MeshNode, 0);
@@ -663,12 +653,7 @@ public sealed class ShutdownHeldHandlerTests
             .GetMeshNodeRuntime(Mesh)
             .Node.RoutingId;
 
-    private static IHost Build(
-        ZLinkInMemoryProviderLocationStore store,
-        Probe probe,
-        Work work,
-        int port
-    )
+    private static IHost Build(ZLinkInMemoryLocationStore store, Probe probe, Work work, int port)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -724,7 +709,7 @@ public sealed class ShutdownHeldHandlerTests
     }
 
     private static IHost BuildCaller(
-        ZLinkInMemoryProviderLocationStore store,
+        ZLinkInMemoryLocationStore store,
         Work work,
         string? serverEndpoint
     )

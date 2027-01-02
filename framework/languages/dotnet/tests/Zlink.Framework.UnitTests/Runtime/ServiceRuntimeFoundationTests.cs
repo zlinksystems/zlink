@@ -1569,7 +1569,7 @@ public sealed class ServiceRuntimeFoundationTests
     {
         var suffix = Guid.NewGuid().ToString("N");
         var meshName = $"auto-connect-fence-{suffix}";
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         var peerOwner = await store.ClaimLiveOwnerAsync(
             $"peer-owner-{suffix}",
@@ -1723,7 +1723,7 @@ public sealed class ServiceRuntimeFoundationTests
     {
         const string meshName = "forgotten-unaccepted-target";
         var time = TimeProvider.System;
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var localRid = RoutingId.From("local");
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
@@ -4551,7 +4551,7 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public async Task InstanceAuthority_UsesExactStoreVersionAcrossReadyAndRelease()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var ownerRid = RoutingId.From("owner");
         var owner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(

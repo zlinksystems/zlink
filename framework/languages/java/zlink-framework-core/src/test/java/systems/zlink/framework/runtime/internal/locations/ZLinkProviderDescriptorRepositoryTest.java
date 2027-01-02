@@ -13,11 +13,11 @@ import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
 class ZLinkProviderDescriptorRepositoryTest {
     @Test
     void leaseRenewalDuringDescriptorCommitDoesNotRejectPublication() throws Exception {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(backing);
         var owner =
                 assertInstanceOf(
@@ -99,7 +99,9 @@ class ZLinkProviderDescriptorRepositoryTest {
     @Test
     void newClaimTakesOverDescriptorWhoseOwnerLeaseExpired() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-09-20T00:00:00Z"));
-        var provider = new ZLinkInMemoryProviderLocationStore(clock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         // Time does not pass for the wait of a fixed RID claim, so an ordinary claim must not wait.
         var descriptors =
@@ -159,7 +161,9 @@ class ZLinkProviderDescriptorRepositoryTest {
     void fixedRidClaimWaitsAfterTheFirstInvalidLeaseReadOnBothClocks() throws Exception {
         var wallClock = new MutableClock(Instant.parse("2026-09-20T00:00:00Z"));
         var monotonicNanos = new AtomicLong();
-        var provider = new ZLinkInMemoryProviderLocationStore(wallClock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        wallClock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var wait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofSeconds(35));
         var descriptors = new ZLinkProviderDescriptorRepository(provider, wait);
@@ -241,7 +245,9 @@ class ZLinkProviderDescriptorRepositoryTest {
     @Test
     void takeoverReplacesDescriptorWhoseOwnerLeaseExpired() throws Exception {
         var wallClock = new MutableClock(Instant.parse("2026-09-20T00:00:00Z"));
-        var provider = new ZLinkInMemoryProviderLocationStore(wallClock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        wallClock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var expiredOwner =
@@ -288,7 +294,7 @@ class ZLinkProviderDescriptorRepositoryTest {
 
     @Test
     void newClaimRejectsDescriptorWhoseOwnerLeaseIsLive() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var liveOwner =
@@ -424,7 +430,7 @@ class ZLinkProviderDescriptorRepositoryTest {
 
     @Test
     void meshDescriptorUsesOwnerValueFenceAndOpaqueSnapshot() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var owner =
@@ -480,7 +486,7 @@ class ZLinkProviderDescriptorRepositoryTest {
 
     @Test
     void sameLifecycleRenewRejectsImmutableTopologyChanges() throws Exception {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var owner =
@@ -547,7 +553,7 @@ class ZLinkProviderDescriptorRepositoryTest {
         // signed-long parse on read (live failure:
         // "For input string: \"18282048283864059584\"").
         long lifecycleGeneration = Long.parseUnsignedLong("18282048283864059584");
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var owner =
@@ -695,7 +701,9 @@ class ZLinkProviderDescriptorRepositoryTest {
         private int writes;
 
         private CountingStore(Clock clock) {
-            backing = new ZLinkInMemoryProviderLocationStore(clock);
+            backing =
+                    systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                            clock);
         }
 
         @Override
