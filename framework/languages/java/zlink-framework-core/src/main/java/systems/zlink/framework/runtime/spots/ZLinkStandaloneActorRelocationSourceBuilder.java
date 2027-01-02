@@ -323,7 +323,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                     }
                                     if (local.destroyed().getAsBoolean()) return true;
                                 }
-                                throw new ZLinkUserSpotRetireRuntime.RelocationAuthorityErrorException(
+                                throw new ZLinkUserSpotRetireRuntime
+                                        .RelocationAuthorityErrorException(
                                         "Missing source authority for Actor " + actorId);
                             }
                             if (actors.wasDiscardedByExecutionRightLoss(
