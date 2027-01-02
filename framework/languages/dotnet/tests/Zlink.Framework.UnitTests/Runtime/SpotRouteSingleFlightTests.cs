@@ -447,12 +447,14 @@ public sealed class SpotRouteSingleFlightTests
             .ToArray();
 
         await gate1.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.ResolverTime.WaitForTimestampCallsAsync(8).WaitAsync(TimeSpan.FromSeconds(5));
         await WaitForLaneDrainAsync(fixture.Resolvers);
         gate1.Release.TrySetResult();
 
         await gate2.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        // Allow all joiner continuations released from gate1 to enter the lane and join read #2.
-        await Task.Delay(25);
+        // Wait until all 7 remaining joiners have entered BeginOrJoinSpotReadAsync for read #2
+        // (8 timestamp calls from read #1 + 7 timestamp calls from read #2 = 15).
+        await fixture.ResolverTime.WaitForTimestampCallsAsync(15).WaitAsync(TimeSpan.FromSeconds(5));
         await WaitForLaneDrainAsync(fixture.Resolvers);
         gate2.Release.TrySetResult();
 
@@ -504,6 +506,7 @@ public sealed class SpotRouteSingleFlightTests
     private static async Task<Fixture> CreateFixtureAsync(ZLinkLocationOptions? options = null)
     {
         var time = new ManualTimeProvider();
+        var resolverTime = new ObservingTimeProvider(time);
         var inner = new ZLinkInMemoryLocationRepository(time);
         await inner.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         await inner.ClaimLiveOwnerAsync(OwnerB, LeaseTtl);
@@ -515,17 +518,68 @@ public sealed class SpotRouteSingleFlightTests
             store,
             tracker,
             options: effectiveOptions,
-            timeProvider: time
+            timeProvider: resolverTime
         );
-        return new Fixture(inner, store, resolvers, time);
+        return new Fixture(inner, store, resolvers, time, resolverTime);
     }
 
     private sealed record Fixture(
         ZLinkInMemoryLocationRepository Inner,
         GatedAuthorityStore Store,
         ZLinkStoreLocationResolvers Resolvers,
-        ManualTimeProvider Time
+        ManualTimeProvider Time,
+        ObservingTimeProvider ResolverTime
     );
+
+    private sealed class ObservingTimeProvider(TimeProvider inner) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private int _timestampCalls;
+        private readonly List<(int Target, TaskCompletionSource Signal)> _waiters = [];
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override long GetTimestamp()
+        {
+            var value = inner.GetTimestamp();
+            List<TaskCompletionSource>? toSignal = null;
+            lock (_gate)
+            {
+                _timestampCalls++;
+                for (var i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (_timestampCalls >= _waiters[i].Target)
+                    {
+                        toSignal ??= [];
+                        toSignal.Add(_waiters[i].Signal);
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+            if (toSignal is not null)
+            {
+                foreach (var signal in toSignal)
+                    signal.TrySetResult();
+            }
+            return value;
+        }
+
+        internal Task WaitForTimestampCallsAsync(int target)
+        {
+            lock (_gate)
+            {
+                if (_timestampCalls >= target)
+                    return Task.CompletedTask;
+                var tcs = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _waiters.Add((target, tcs));
+                return tcs.Task;
+            }
+        }
+    }
 
     private sealed class ReadGate(bool pauseAfterRead, Exception? failWith)
     {
