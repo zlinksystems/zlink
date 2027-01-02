@@ -564,7 +564,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var terminal = targetAttempt(fixture.target(), request.fence()).terminal();
         assertEquals(1, endpoint.staged.get());
 
-        scheduled.clear();
+        Runnable cutoverWarning = scheduled.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertNotNull(cutoverWarning, "cutover warning must be scheduled after preparation");
         fixture.target().sealAcceptedTargetRelocations();
         if (!loseLease) {
             for (int retry = 0; retry < 2; retry++) {
