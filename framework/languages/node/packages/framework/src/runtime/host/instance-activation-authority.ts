@@ -150,19 +150,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   ): Promise<ServiceInstanceAuthorityRead> {
     this.requireOwnerAdmission();
     const key = authorityKey(target.targetSpotId);
-    let current;
-    try {
-      current = await this.options.store.readAuthority(key);
-    } catch (error) {
-      if (
-        firstRequest &&
-        error instanceof ZLinkFrameworkException &&
-        error.kind === ZLinkFrameworkErrorKind.Unavailable
-      ) {
-        throw new InstanceMaterializationFailure(error);
-      }
-      throw error;
-    }
+    const current = await this.activationStoreCall(firstRequest, () =>
+      this.options.store.readAuthority(key)
+    );
     if (instanceIntent)
       this.requireActivationOpen(
         target,
@@ -198,17 +188,16 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
           'Instance activation type does not match the current authority.'
         );
       }
-      const released = await this.options.store.releaseEndedReservation?.(
-        key,
-        current.storeVersion.value,
-        undefined,
-        {
+      const released = await this.activationStoreCall(firstRequest, () =>
+        this.options.store.releaseEndedReservation?.(key, current.storeVersion.value, undefined, {
           key: { kind: 'instance_spot', globalId: target.targetSpotId },
           intent: { stableType: target.stableType }
-        }
+        })
       );
       if (released === true) return { kind: 'missing' };
-      const refreshed = await this.options.store.readAuthority(key);
+      const refreshed = await this.activationStoreCall(firstRequest, () =>
+        this.options.store.readAuthority(key)
+      );
       this.requireActivationOpen(
         target,
         refreshed.kind === 'snapshot' ? refreshed : undefined,
@@ -219,6 +208,24 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         : { kind: 'missing' };
     }
     return resolved;
+  }
+
+  private async activationStoreCall<T>(
+    firstRequest: boolean | undefined,
+    operation: () => Promise<T> | T
+  ): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        firstRequest &&
+        error instanceof ZLinkFrameworkException &&
+        error.kind === ZLinkFrameworkErrorKind.Unavailable
+      ) {
+        throw new InstanceMaterializationFailure(error);
+      }
+      throw error;
+    }
   }
 
   async reserve(

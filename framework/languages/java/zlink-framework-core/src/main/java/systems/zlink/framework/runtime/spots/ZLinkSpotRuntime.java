@@ -3790,6 +3790,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Instance Spot activation is closed");
     }
 
+    private static <T> T activationStoreFailure(
+            ZLinkInstanceActivationRequest envelope, Throwable failure) {
+        var cause = unwrapCompletion(failure);
+        if (envelope.request()
+                && cause instanceof ZLinkFrameworkException framework
+                && framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE) {
+            throw new ZLinkObjectCreationDeadline.ApplicationFailure(cause);
+        }
+        throw new CompletionException(cause);
+    }
+
     CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotActivationTarget(
             ZLinkInstanceActivationRequest envelope) {
         ensureOwnerAdmissionOpen();
@@ -3807,16 +3818,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         store.read(
                                                 key,
                                                 envelope.request() ? cancellation : () -> false))
-                        .exceptionally(
-                                failure -> {
-                                    var cause = unwrapCompletion(failure);
-                                    if (envelope.request()
-                                            && cause instanceof ZLinkFrameworkException framework
-                                            && framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE) {
-                                        throw new ZLinkObjectCreationDeadline.ApplicationFailure(cause);
-                                    }
-                                    throw new CompletionException(cause);
-                                })
+                        .exceptionally(failure -> activationStoreFailure(envelope, failure))
                         .thenApply(
                                 authority -> {
                                     if (authority instanceof ZLinkAuthorityMissing)
@@ -3900,8 +3902,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                     "Instance Spot creation is in progress"));
                                 }
-                                return store.releaseEndedReservation(
-                                                key, current.storeVersion(), cancellation)
+                                CompletionStage<Boolean> release;
+                                try {
+                                    release = store.releaseEndedReservation(
+                                            key, current.storeVersion(), cancellation);
+                                } catch (RuntimeException failure) {
+                                    return activationStoreFailure(envelope, failure);
+                                }
+                                return release.exceptionally(
+                                                failure -> activationStoreFailure(envelope, failure))
                                         .thenCompose(
                                                 released -> {
                                                     if (released) {
