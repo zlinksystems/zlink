@@ -48,10 +48,14 @@ export async function runTargetCreationAdmission<T>(
   }
   const phase = { entered: false };
   try {
-    return await admission.runMembershipOperation(operation, () => {
-      phase.entered = true;
-      return work();
-    });
+    return await admission.runMembershipOperation(
+      operation,
+      () => {
+        phase.entered = true;
+        return work();
+      },
+      'independent'
+    );
   } catch (error) {
     if (
       !phase.entered &&
@@ -869,40 +873,24 @@ export function createTargetLeaseLostSignal(
   };
 }
 
-/**
- * Combines owner lease/lifecycle loss with caller-ended host shutdown:
- * - While the caller is still waiting (`callerSignal` not aborted), host `Draining`
- *   does NOT stop creation settlement.
- * - Once the caller already ended (`callerSignal` aborted), host `Shutdown` stops
- *   detached retries immediately so admission drains without waiting for the stop deadline.
- */
+/** Accepted writes outlive their caller. Lease loss or the host stop deadline ends settlement. */
 export function createTargetSettlementStopSignal(
   ownsLive: () => boolean,
   subscribe?: (onLost: () => void) => () => void,
-  callerSignal?: AbortSignal,
-  shutdownSignal?: AbortSignal
+  stopSignal?: AbortSignal
 ): { readonly signal: AbortSignal; dispose(): void } {
   const controller = new AbortController();
   const check = () => {
-    if (controller.signal.aborted) return;
-    if (!ownsLive()) {
-      controller.abort();
-      return;
-    }
-    if (callerSignal?.aborted === true && shutdownSignal?.aborted === true) {
-      controller.abort();
-    }
+    if (!ownsLive() || stopSignal?.aborted) controller.abort();
   };
   const unsubscribe = subscribe?.(check);
-  callerSignal?.addEventListener('abort', check, { once: true });
-  shutdownSignal?.addEventListener('abort', check, { once: true });
+  stopSignal?.addEventListener('abort', check, { once: true });
   check();
   return {
     signal: controller.signal,
     dispose: () => {
       unsubscribe?.();
-      callerSignal?.removeEventListener('abort', check);
-      shutdownSignal?.removeEventListener('abort', check);
+      stopSignal?.removeEventListener('abort', check);
     }
   };
 }

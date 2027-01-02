@@ -102,6 +102,10 @@ export class ZLinkRuntimeAdmissionGate {
     const active = membershipTrackingContext.getStore();
     if (active?.get(this)?.active === true) return () => {};
     this.requireMembershipAdmission(operation);
+    return this.countMembershipOperation();
+  }
+
+  private countMembershipOperation(): () => void {
     this.inFlightMembership += 1;
     let released = false;
     return () => {
@@ -120,10 +124,18 @@ export class ZLinkRuntimeAdmissionGate {
     return membershipTrackingContext.getStore()?.get(this)?.active === true;
   }
 
-  async runMembershipOperation<T>(operation: string, work: () => Promise<T> | T): Promise<T> {
-    if (this.hasCurrentMembershipClaim) return await work();
+  async runMembershipOperation<T>(
+    operation: string,
+    work: () => Promise<T> | T,
+    lifetime: 'shared' | 'independent' = 'shared'
+  ): Promise<T> {
+    // A local creation target can outlive the accepted caller that submitted it.
+    const inherited = this.hasCurrentMembershipClaim;
+    if (inherited && lifetime === 'shared') return await work();
     const active = membershipTrackingContext.getStore();
-    const release = this.claimMembershipOperation(operation);
+    const release = inherited
+      ? this.countMembershipOperation()
+      : this.claimMembershipOperation(operation);
     const token = { active: true };
     const next = new Map<ZLinkRuntimeAdmissionGate, { active: boolean }>(active);
     next.set(this, token);

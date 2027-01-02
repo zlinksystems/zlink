@@ -562,6 +562,7 @@ export class ZLinkUserSpotCreationCoordinator {
     const ownsLive = () => {
       const currentOwner = host.owner();
       return (
+        !host.shutdownSignal?.aborted &&
         currentOwner !== undefined &&
         currentOwner.ownerId === owner.ownerId &&
         currentOwner.leaseGeneration === owner.leaseGeneration &&
@@ -664,7 +665,6 @@ export class ZLinkUserSpotCreationCoordinator {
       const leaseSignal = createTargetSettlementStopSignal(
         ownsLive,
         host.subscribeLeaseEnded,
-        signal,
         host.shutdownSignal
       );
       let local: ZLinkLocalSpotCreateResult | undefined;

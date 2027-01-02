@@ -348,7 +348,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const stop = createTargetSettlementStopSignal(
       ownsLive,
       this.options.subscribeLeaseEnded,
-      undefined,
       stopSignal
     );
     const settled = await settleTargetCreationWithKey({

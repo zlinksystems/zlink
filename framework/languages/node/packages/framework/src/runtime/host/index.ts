@@ -3287,7 +3287,7 @@ export class ZLinkFrameworkRuntimeHost
           state: () => runtimeStateFor(meshName),
           canHostActor: (stableType) => registrationAcceptsNewActor(registration, stableType),
           subscribeLeaseEnded,
-          shutdownSignal: this.shutdownRequested.signal
+          shutdownSignal: this.instanceReadyDrains.get(meshName)?.signal
         };
       },
       remoteCreate: (meshName, targetNodeRid, request, payload, timeoutMs) => {
@@ -3386,7 +3386,7 @@ export class ZLinkFrameworkRuntimeHost
           state: () => runtimeStateFor(meshName),
           canHostSpot: (stableType) => factories.get(meshName)?.has(stableType) === true,
           subscribeLeaseEnded,
-          shutdownSignal: this.shutdownRequested.signal
+          shutdownSignal: this.instanceReadyDrains.get(meshName)?.signal
         };
       },
       joinPendingClose: (record, signal) =>
