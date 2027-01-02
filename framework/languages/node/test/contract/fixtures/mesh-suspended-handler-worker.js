@@ -1,4 +1,5 @@
 'use strict';
+const { ZLinkInMemoryLocationStore } = require('../../../packages/framework/dist');
 
 require('reflect-metadata');
 const assert = require('node:assert/strict');
@@ -35,7 +36,7 @@ nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Outer' })(OuterHa
 nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Inner' })(InnerHandler);
 
 async function main() {
-  const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  const builder = nestjs.zlinkFramework().options({ locations: { storeInstance: new ZLinkInMemoryLocationStore() } });
   builder.configureDispatch().messageFlow('normal');
   builder.addRouteMesh('suspended-workers').listen('tcp://127.0.0.1:0').objects().server()
     .addSpotFactory('room', Room, factory => factory.disableRelocation());

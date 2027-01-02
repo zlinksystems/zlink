@@ -3368,7 +3368,8 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
     (void) apply_route_snapshot (readiness);
     // A wait without supply did not ask for POLLIN. While a peer still waits for
     // its first read, the ROUTER itself answers whether it holds a record.
-    if (_liveness.begin_receive_turn (accept_application_receive, now)
+    if ((_liveness.begin_receive_turn (accept_application_receive, now)
+         || _topology.has_retired_ended_admissions ())
         && accept_application_receive)
         readiness = readiness | zlink::poll_event_flag_t::pollin;
     return {std::move (port), readiness};
@@ -3625,6 +3626,7 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
                                                bool accept_application_receive) noexcept
 {
     if (_mailbox.pending_messages (service_mailbox_domain_t::infrastructure) != 0
+        || (accept_application_receive && _topology.has_retired_ended_admissions ())
         || (accept_application_receive && !Hosted && !_mailbox.has_application_dispatch ()
             && _mailbox.pending_messages (service_mailbox_domain_t::application) != 0))
         return zlink::poll_event_flag_t::none;

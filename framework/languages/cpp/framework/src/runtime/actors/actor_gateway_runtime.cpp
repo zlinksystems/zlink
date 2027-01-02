@@ -1386,7 +1386,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
                            },
-                           {}, !channel);
+                           {}, !channel, !channel);
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);

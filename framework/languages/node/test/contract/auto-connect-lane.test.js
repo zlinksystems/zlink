@@ -16,7 +16,7 @@ function deferred() {
 }
 
 test('Loop start and periodic ticks use the real Reconciler and LeaseTracker outside state turns', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const lease = await store.claimOwnerLease('owner', 30000);
   const tracker = new internal.ZLinkOwnerLeaseTracker({ store, options: { pollingIntervalMs: 0 } });
   assert.equal(await tracker.isOwnerLive('owner'), true);

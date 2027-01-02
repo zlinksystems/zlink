@@ -1,12 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   aggregateDescriptor,
   aggregateRequest,
@@ -15,7 +10,7 @@ const {
 
 for (const targetLimit of [2, 1]) {
   test(`aggregate prepare re-evaluates capacity after another reservation (limit ${targetLimit})`, async () => {
-    const inner = new ZLinkInMemoryProviderLocationStore();
+    const inner = createEmptyInMemoryLocationStoreForTesting();
     let competingPrepare;
     let competingResult;
     let firstWriteResult;
@@ -106,7 +101,7 @@ for (const targetLimit of [2, 1]) {
 
 for (const scenario of ['lost publish reply', 'lost marker reply', 'failed reconciliation read']) {
   test(`aggregate prepare handles a ${scenario}`, async (t) => {
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const repository = new ZLinkLocationStoreRepository(store);
     async function target(nodeRid) {
       const lease = await repository.claimOwnerLease(nodeRid, 60_000);
@@ -208,7 +203,7 @@ for (const scenario of ['lost publish reply', 'lost marker reply', 'failed recon
 }
 
 test('source Preserve observes NewOwner if target commits before the pending capacity release', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(provider);
   const [sourceOwner, targetOwner] = await Promise.all([
     repository.claimOwnerLease('source-owner', 60_000),

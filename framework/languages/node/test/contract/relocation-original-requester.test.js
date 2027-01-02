@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const {
   decodeServiceWireFields
@@ -417,7 +418,7 @@ async function openStream(requester, header, client, streamSubmission) {
   const framework = require('../../packages/framework/dist/internal');
   const { host, relay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
+      locations: { storeInstance: new ZLinkInMemoryLocationStore() },
       routeChannels: ['mesh']
     })
   });

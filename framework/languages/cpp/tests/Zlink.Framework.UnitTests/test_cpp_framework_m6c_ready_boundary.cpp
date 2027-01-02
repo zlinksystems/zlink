@@ -294,9 +294,23 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
     } else {
         test.require (response.ready.has_value (),
                       "ready must complete after Session peer admission");
-        if (duplicate)
-            test.require (await_task (std::move (*duplicate)).ready.has_value (),
-                          "the identical duplicate must use the same ready gate");
+        if (duplicate) {
+            const auto second = await_task (std::move (*duplicate));
+            if (!second.ready) {
+                std::string message = "the identical duplicate must use the same ready gate: ";
+                if (second.failed)
+                    message += "relocationFailed code=" + std::to_string (second.failed->failure_code);
+                else if (second.failure_kind == f::framework_error_kind_t::deadline_exceeded)
+                    message += "deadline exceeded";
+                else if (second.failure_kind == f::framework_error_kind_t::unavailable)
+                    message += "route unavailable";
+                else if (second.shutting_down)
+                    message += "shutting down";
+                else
+                    message += "no matched reply (identity mismatch, invalid reply or transport failure)";
+                test.require (second.ready.has_value (), message.c_str ());
+            }
+        }
         test.require (await_task (target->relocation_wire ().process (relay_record))
                         == raw_relocation_replay_result_t::applied,
                       "the same valid Data must be accepted after wire-ready publication");

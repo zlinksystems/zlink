@@ -39,12 +39,10 @@ import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDisp
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
-import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -157,8 +155,8 @@ final class ZLinkClientServerReplyWaitTest {
 
     @Test
     void everyRequestOfTwoLoadedHostsWithSmallJobMemoryCompletes() throws Exception {
-        int firstPort = freePort();
-        int secondPort = freePort();
+        int firstPort = ZLinkTestPorts.unused();
+        int secondPort = ZLinkTestPorts.unused();
         // Two waiting replies reach the limit. The requests alone do not.
         long limit = 3L * REPLY_BYTES;
         try (var first = new Server(limit, firstPort, secondPort, true);
@@ -212,7 +210,7 @@ final class ZLinkClientServerReplyWaitTest {
 
     @Test
     void oneProcessCompletesManyLargeRepliesOfItsOwnServer() throws Exception {
-        int port = freePort();
+        int port = ZLinkTestPorts.unused();
         try (var host = new Server(0, port, port, false)) {
             List<CompletableFuture<Pong>> pending =
                     IntStream.range(0, BURST)
@@ -752,12 +750,6 @@ final class ZLinkClientServerReplyWaitTest {
         while (!condition.getAsBoolean()) {
             assertTrue(System.nanoTime() - end < 0L, message);
             java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-        }
-    }
-
-    private static int freePort() throws IOException {
-        try (var socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            return socket.getLocalPort();
         }
     }
 

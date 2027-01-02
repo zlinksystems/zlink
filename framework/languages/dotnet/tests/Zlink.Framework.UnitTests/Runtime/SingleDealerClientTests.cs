@@ -333,8 +333,8 @@ public sealed class SingleDealerClientTests
 
         // Live end-to-end: bind 0.0.0.0 with unroutable advertise host + manual 127.0.0.1:<port>.
         // Merged connection must use the manual endpoint (not AdvertiseHost) and count as 1.
-        // Probe IPAddress.Any to match the server bind host and retry only on EADDRINUSE.
-        var (_, provider, runtime) = await StartOnAvailablePortAsync(
+        // Reserve a non-ephemeral port on IPAddress.Any to match the server bind host.
+        var (reservation, provider, runtime) = await StartOnReservedPortAsync(
             IPAddress.Any,
             (port, services) =>
             {
@@ -352,6 +352,7 @@ public sealed class SingleDealerClientTests
                 });
             }
         );
+        using var _port = reservation;
         await using var _ = provider;
         try
         {
@@ -377,7 +378,7 @@ public sealed class SingleDealerClientTests
     [InlineData(0)]
     public async Task SameProcessLocalManualAlias_ReplacesAutomaticEndpoint(int weight)
     {
-        var (port, provider, runtime) = await StartOnAvailablePortAsync(
+        var (reservation, provider, runtime) = await StartOnReservedPortAsync(
             IPAddress.Loopback,
             (candidatePort, services) =>
             {
@@ -396,7 +397,8 @@ public sealed class SingleDealerClientTests
                 });
             }
         );
-        var manualAlias = $"tcp://localhost:{port}";
+        using var _port = reservation;
+        var manualAlias = $"tcp://localhost:{reservation.Port}";
         await using var _ = provider;
         try
         {
@@ -1072,7 +1074,8 @@ public sealed class SingleDealerClientTests
     {
         // This test needs a known, closed endpoint before the client starts, then reuses that
         // exact endpoint for both server starts to verify recovery after a localhost restart.
-        var port = NextFreePort();
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
         var localhostEndpoint = $"tcp://localhost:{port}";
 
         var clientServices = new ServiceCollection();
@@ -1329,8 +1332,9 @@ public sealed class SingleDealerClientTests
     public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
     {
         // The client must start against a known, initially closed endpoint before the server.
-        var port = NextFreePort();
-        var serverEndpoint = $"tcp://127.0.0.1:{port}";
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
+        var serverEndpoint = reservedPort.TcpLoopbackEndpoint;
         var serverServices = new ServiceCollection();
         serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
@@ -1402,7 +1406,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task TwoManualEndpointsForSameProcessServer_DeduplicateToFirstRegistered_AndMigrateOnRemoval()
     {
-        var (port, provider, runtime) = await StartOnAvailablePortAsync(
+        var (reservation, provider, runtime) = await StartOnReservedPortAsync(
             IPAddress.Loopback,
             (candidatePort, services) =>
             {
@@ -1422,8 +1426,9 @@ public sealed class SingleDealerClientTests
                 });
             }
         );
-        var firstManual = $"tcp://127.0.0.1:{port}";
-        var secondManual = $"tcp://localhost:{port}";
+        using var _port = reservation;
+        var firstManual = reservation.TcpLoopbackEndpoint;
+        var secondManual = $"tcp://localhost:{reservation.Port}";
         await using var _ = provider;
         try
         {
@@ -1475,7 +1480,8 @@ public sealed class SingleDealerClientTests
 
         await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
-        var unusedEndpoint = NextLoopbackEndpoint();
+        using var reservedPort = TestPortReservation.Acquire();
+        var unusedEndpoint = reservedPort.TcpLoopbackEndpoint;
         var loopBlocked = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -2570,7 +2576,8 @@ public sealed class SingleDealerClientTests
         var errors = new ZLinkRuntimeErrorSink();
         using var stop = new CancellationTokenSource();
         var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
-        var endpoint = NextLoopbackEndpoint();
+        using var reservedPort = TestPortReservation.Acquire();
+        var endpoint = reservedPort.TcpLoopbackEndpoint;
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
             context,
@@ -2637,7 +2644,8 @@ public sealed class SingleDealerClientTests
         var errors = new ZLinkRuntimeErrorSink();
         using var stop = new CancellationTokenSource();
         var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
-        var endpoint = NextLoopbackEndpoint();
+        using var reservedPort = TestPortReservation.Acquire();
+        var endpoint = reservedPort.TcpLoopbackEndpoint;
         var serverRid = RoutingId.From("srv-auto-w0");
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
@@ -2683,53 +2691,29 @@ public sealed class SingleDealerClientTests
         }
     }
 
-    private const int MaxBindPortAttempts = 8;
-
     private static async Task<(
-        int Port,
+        TestPortReservation Reservation,
         ServiceProvider Provider,
         ZLinkFrameworkRuntime Runtime
-    )> StartOnAvailablePortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
+    )> StartOnReservedPortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
     {
-        // Server and manual client endpoints must share a known port in one host configuration;
-        // StartAsync also retries if another process claims this intentionally closed candidate.
-        for (var attempt = 1; ; attempt++)
+        var reservation = TestPortReservation.Acquire(bindAddress);
+        var services = new ServiceCollection();
+        configure(reservation.Port, services);
+        var provider = services.BuildServiceProvider();
+        try
         {
-            var port = NextFreePort(bindAddress);
-            var services = new ServiceCollection();
-            configure(port, services);
-            var provider = services.BuildServiceProvider();
-            try
-            {
-                var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-                await runtime.StartAsync(CancellationToken.None);
-                return (port, provider, runtime);
-            }
-            catch (ZlinkBindException ex)
-                when (ex.Result == ZlinkBindException.ErrorCode.AddrInUse
-                    && attempt < MaxBindPortAttempts
-                )
-            {
-                await provider.DisposeAsync();
-            }
-            catch
-            {
-                await provider.DisposeAsync();
-                throw;
-            }
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            await runtime.StartAsync(CancellationToken.None);
+            return (reservation, provider, runtime);
+        }
+        catch
+        {
+            await provider.DisposeAsync();
+            reservation.Dispose();
+            throw;
         }
     }
-
-    // This helper is for client-first/restart scenarios with a configured endpoint, or for
-    // same-host manual endpoints that must share a port before either listener starts.
-    private static int NextFreePort(IPAddress? bindAddress = null)
-    {
-        using var listener = new TcpListener(bindAddress ?? IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
-    private static string NextLoopbackEndpoint() => $"tcp://127.0.0.1:{NextFreePort()}";
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {

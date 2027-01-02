@@ -5,6 +5,7 @@
 // monitoring §5 and MeshNode §5.1, and the placement reason comes from the single topology
 // reason decision.
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -105,7 +106,7 @@ class PlacementActorFactory {
 // In-memory provider store whose transport a scenario can take away.
 class ToggleLocationStore {
   constructor() {
-    this.inner = new framework.ZLinkInMemoryProviderLocationStore();
+    this.inner = createEmptyInMemoryLocationStoreForTesting();
     this.available = true;
   }
 
