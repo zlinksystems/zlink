@@ -87,8 +87,4 @@ export const Control = {
   safe: 'SAFE_TO_SHUTDOWN',
   stopped: 'STOPPED '
 } as const;
-export const NodeEntrypoints = {
-  session: 'server/session/main.ts',
-  match: 'server/match/main.ts'
-} as const;
-export type NodeRole = keyof typeof NodeEntrypoints;
+export type NodeRole = import('./config').Layout;

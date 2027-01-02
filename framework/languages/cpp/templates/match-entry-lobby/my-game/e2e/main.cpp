@@ -11,6 +11,7 @@ int main (int argc, char **argv)
     std::filesystem::path bin = std::filesystem::absolute (argv[0]).parent_path ();
     std::string selection;
     bool check_only = false;
+    bool multi = false;
     bool serve = false, probe = false, attach = false;
     std::unique_ptr<MyGame::E2E::World> world;
     int exit = 0, passed = 0;
@@ -19,7 +20,9 @@ int main (int argc, char **argv)
     try {
         for (int i = 1; i < argc; ++i) {
             const std::string option (argv[i]);
-            if (option == "--serve")
+            if (option == "--multi")
+                multi = true;
+            else if (option == "--serve")
                 serve = true;
             else if (option == "--server-running")
                 probe = true;
@@ -32,8 +35,9 @@ int main (int argc, char **argv)
             else if (i + 1 < argc && option == "--scenario")
                 selection = argv[++i];
             else
-                throw std::invalid_argument ("Usage: my-game-e2e [--root path] [--scenario "
-                                             "hit,wall,input,reconnect,update] [--check-structure]");
+                throw std::invalid_argument (
+                  "Usage: my-game-e2e [--multi] [--root path] [--scenario "
+                  "hit,wall,input,reconnect,update] [--check-structure]");
         }
         if (probe)
             return MyGame::E2E::server_running (root) ? 0 : 1;
@@ -69,11 +73,13 @@ int main (int argc, char **argv)
                     selected.push_back (scenario);
         }
         const auto server = attach ? MyGame::E2E::running_server (root) : nlohmann::json{};
-        if (attach)
+        if (!multi && selection == "update")
+            throw std::invalid_argument ("update requires --multi");
+        if (attach || !multi)
             std::erase_if (selected, [] (const auto &scenario) {
                 const std::string_view name = scenario.name;
                 if (name == "update") {
-                    std::cout << "Skipping update: requires isolated node replacement."
+                    std::cout << "Skipping update: use --multi for isolated node replacement."
                               << std::endl;
                     return true;
                 }
@@ -87,7 +93,7 @@ int main (int argc, char **argv)
             current = scenario.name;
             std::cout << "━━ " << current << " (" << passed + 1 << '/' << selected.size () << ") ━━"
                       << std::endl;
-            world = std::make_unique<MyGame::E2E::World> (root, bin, 1);
+            world = std::make_unique<MyGame::E2E::World> (root, bin, multi, 1);
             const auto endpoint = world->start (attach ? &server : nullptr);
             MyGame::E2E::scenario (scenario.id, endpoint, *world);
             world->close ();

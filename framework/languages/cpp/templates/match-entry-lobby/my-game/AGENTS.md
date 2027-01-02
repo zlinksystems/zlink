@@ -50,7 +50,7 @@ Default builds and e2e run the nodes and the runner in Docker without a host too
 ```powershell
 pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly
 pwsh -NoProfile -File ./run-e2e.ps1
-pwsh -NoProfile -File ./run-e2e.ps1 -Scenario hit,wall,input,reconnect,update
+pwsh -NoProfile -File ./run-e2e.ps1 -Multi -Scenario hit,wall,input,reconnect,update
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
@@ -59,7 +59,7 @@ Bash provides the same workflow:
 ```bash
 ./run-e2e.sh --build-only
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --multi --scenario hit,wall,input,reconnect,update
 ./run-e2e.sh --check-structure
 ```
 
@@ -73,21 +73,21 @@ For host process debugging, install a C++20 compiler (GCC 13 or later, or Visual
 
 ### Session node
 
-`server/session/main.cpp` registers the STREAM listener and `Session`, and `server/session/session.hpp` handles connection callbacks and forwards incoming packets in `Session::on_packet`. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. Add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player. `Session` answers `SessionInfoRequest` with a `SessionInfo` push built from the bound Actor, because a C++ Session cannot yet send a typed reply that it creates (see Known issues in the README).
+`server/main.cpp` registers the STREAM listener and `Session`, and `server/session/session.hpp` handles connection callbacks and forwards incoming packets in `Session::on_packet`. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. Add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player. `Session` answers `SessionInfoRequest` with a `SessionInfo` push built from the bound Actor, because a C++ Session cannot yet send a typed reply that it creates (see Known issues in the README).
 
 ### Match, queue and rooms
 
 An Actor is a game state object addressed by ID; `Player` in `server/match/player.hpp` is a stateless Actor that reports a rejected join to its Session. A Spot is a state object that accepts Actors and executes shared game rules. `Matchmaking` in `server/match/spots.hpp` owns the waiting queues in `MatchmakingState` and numbers the Rooms, and `Room` in the same file owns the combat state in `RoomState`; both state structs and the combat rules are in `server/match/domain.hpp`. Per-player HP and position live in the Room, so apply player state changes to `RoomState`.
 
-`server/match/main.cpp` registers `Entry` (defined in `server/match/player.hpp`), the `Player` factory, the `Matchmaking` factory, and the `Room` factory with the `RoomCapacity` stable type limit. Add handlers that apply queue or combat rules in `Matchmaking::configure()` and `Room::configure()` with `add_actor_send`. When changing node composition, update registrations, `server/config/`, and the descriptor together so the structure check validates the same composition.
+`server/main.cpp` registers `Entry` (defined in `server/match/player.hpp`), the `Player` factory, the `Matchmaking` factory, and the `Room` factory with the `RoomCapacity` stable type limit. Add handlers that apply queue or combat rules in `Matchmaking::configure()` and `Room::configure()` with `add_actor_send`. When changing node composition, update registrations, `server/shared/config.hpp`, and the descriptor together so the structure check validates the same composition.
 
 ### Shared contracts and hosting
 
-`server/shared/contracts.hpp` defines the `Names`, `Game`, `Rejection`, `Limits`, and `Control` constants and the messages shared by processes, while `server/shared/config.hpp` defines `NodeConfig`, the process settings loaded from `server/config/`. `server/shared/hosting.hpp` configures hosting and diagnostics in `configure_host`, and `NodeControl` in the same file handles runtime control commands. Add contracts used by several processes to `contracts.hpp`, and keep combat state in `RoomState` so separate processes do not independently modify the same fact.
+`server/shared/contracts.hpp` defines the `Names`, `Game`, `Rejection`, `Limits`, and `Control` constants and the messages shared by processes, while `server/shared/config.hpp` defines `NodeConfig`, the process settings loaded from `server/shared/config.hpp`. `server/shared/hosting.hpp` configures hosting and diagnostics in `configure_host`, and `NodeControl` in the same file handles runtime control commands. Add contracts used by several processes to `contracts.hpp`, and keep combat state in `RoomState` so separate processes do not independently modify the same fact.
 
 ### Build and e2e runner
 
-`CMakeLists.txt` builds one executable per role (`my-game-session`, `my-game-match`) from `server/<role>/main.cpp` and the `my-game-e2e` runner; add a node role to its `foreach(role ...)` list. `e2e/client.hpp` connects through the public stream connector, and `e2e/scenarios.hpp` checks results observable by the client. `e2e/world.hpp` starts the nodes and infrastructure through `e2e/process.hpp`, `e2e/main.cpp` selects and runs scenarios, and `e2e/structure.hpp` validates `zlink.structure.json` against `server/config/` and the names in `contracts.hpp`. Verify new gameplay through received client results; the matchmaking and Room rules are covered by the separate unit test target `my-game-domain-test`. The project has no formatter configuration.
+`CMakeLists.txt` builds one executable (`my-game-server`) for every layout from `server/main.cpp` and the `my-game-e2e` runner; add a node role to its `foreach(role ...)` list. `e2e/client.hpp` connects through the public stream connector, and `e2e/scenarios.hpp` checks results observable by the client. `e2e/world.hpp` starts the nodes and infrastructure through `e2e/process.hpp`, `e2e/main.cpp` selects and runs scenarios, and `e2e/structure.hpp` validates `zlink.structure.json` against `server/shared/config.hpp` and the names in `contracts.hpp`. Verify new gameplay through received client results; the matchmaking and Room rules are covered by the separate unit test target `my-game-domain-test`. The project has no formatter configuration.
 
 ## ZLink concepts in this project
 

@@ -1,4 +1,5 @@
 param(
+    [switch]$Multi,
     [switch]$Local,
     [switch]$NoBuild,
     [switch]$BuildOnly,
@@ -16,8 +17,9 @@ Initialize-Console
 New-Item -ItemType Directory -Force (Join-Path $root '.logs') | Out-Null
 if ($CheckStructure) { $RunnerArguments = @('--check-structure') + $RunnerArguments }
 elseif ($Scenario) { $RunnerArguments = @('--scenario', $Scenario) + $RunnerArguments }
+if ($Multi) { $RunnerArguments += @('--multi') }
 $checkOnly = $CheckStructure -or ($RunnerArguments -contains '--check-structure') -or ($RunnerArguments -contains '--check-domain')
-if (-not ($Attach -or $Local -or $BuildOnly -or $checkOnly) -and (Test-RunningServer)) {
+if (-not ($Multi -or $Attach -or $Local -or $BuildOnly -or $checkOnly) -and (Test-RunningServer)) {
     $Attach = $true
 }
 if ($Attach) {

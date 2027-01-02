@@ -14,9 +14,22 @@ flowchart LR
   matchA -->|Location / lease| location[(Location server)]
 ```
 
+With no argument, `single` hosts sessions, matchmaking and rooms in one process. Locations live in memory until shutdown. The default suite runs hit, wall, input and reconnect. Stop the server and run `./run-e2e.sh --multi` or `.\run-e2e.cmd -Multi` to run those four scenarios plus the update scenario that replaces a node.
+
+For a distributed deployment, start etcd with `docker compose up -d --wait location`. Export the same ETCD_ENDPOINT in each terminal. Wait for READY from each server before starting the next one.
+
+```bash
+export ETCD_ENDPOINT="http://$(docker compose port location 2379)"
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 node dist/server/main.js match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false node dist/server/main.js match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 node dist/server/main.js session
+```
+
+Set HOST_IP to an address reachable by peers. NODE_ID defaults to the layout name. ROOM_CAPACITY limits rooms per host. Only the first match host should bootstrap matchmaking (BOOTSTRAP_MATCHMAKING defaults to true). `STREAM_BIND` = `ws://0.0.0.0:7000`, `ETCD_ENDPOINT` = `http://127.0.0.1:2379`.
+
 ## Prerequisites
 
-Docker Compose with a running Docker daemon, and PowerShell 7 for the PowerShell runner. Dependencies are pinned in `package.json` to public Framework 0.34.0 packages. Copy this directory independently of the ZLink repository.
+Docker Compose with a running Docker daemon for distributed tests, and PowerShell 7 for the PowerShell runner. Dependencies are pinned in `package.json` to public Framework 0.34.0 packages. Copy this directory independently of the ZLink repository.
 
 ## Build
 
@@ -36,7 +49,7 @@ The build compiles the role entrypoints and generates DTO schemas for the defaul
 
 ## Run the server and e2e
 
-Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From this directory, leave the first command running and execute the second in another terminal.
+Install Node.js 22 or later, npm and Docker Compose v2 for distributed tests. From this directory, leave the first command running and execute the second in another terminal.
 
 ```bash
 ./run-server.sh
@@ -50,9 +63,9 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts the Location server and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and the Location server. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts one in-memory host, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the host. A second server start is rejected while the first server is starting or running.
 
-`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with the Location server in Docker.
+`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with etcd in Docker only for --multi.
 
 `.logs/run-<id>/` contains generated node settings, separate `*.out.log`, `*.err.log` and `*.flow.log` files, and failure details. Attached runs keep their client results in a new run directory and print the path. The running server continues writing node logs to its own run directory. Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
@@ -60,7 +73,7 @@ The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped e
 
 ### Endpoint and first packet
 
-The Session `players` STREAM listener uses `streamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`. This is a loopback WebSocket URL with root path `/`; port `0` requests an OS-assigned port. Use `endpoint` from the Session's `READY` JSON, as `e2e/runner.ts` does. Match mesh and Location server listeners are internal endpoints.
+Connect to the WebSocket endpoint reported in READY. Use a reachable host and port for external clients.
 
 Send `QueueRequest(playerId, mode)` first; `duel` is the default mode. The Session creates/binds the player Actor, and matchmaking pairs two players in the same mode. Each receives `MatchFound(roomId)` and `RoomView` pushes. One queued player alone does not receive a completed match. Gameplay follows admission; `SessionInfoRequest` uses request/reply after the Actor is bound. The first operation is send/push, not a correlated request. There is no product authentication; validate identity before binding when adding it.
 
@@ -135,17 +148,17 @@ These commands use Docker isolation when no local server is ready.
 
 Docker runs the e2e runner and each node in containers. All roles use one image; the runner image adds Docker CLI 28.5.1. `NODE_IMAGE` pins `node:22.20.0-trixie` with a slim runtime and the native binding's OpenSSL dependency. Nodes share the runner network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied with `docker cp`; stdin/stdout controls use `docker start -a -i`. Each invocation owns a unique Compose project, network and image tags. Cleanup failures return exit code 1, and shared Docker build cache remains available.
 
-Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. The Location server remains in Docker.
+Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout, stderr and message-flow records remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. Only distributed runs start etcd in Docker.
 
 ```sh
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --scenario hit,wall,input,reconnect
 ./run-e2e.sh --check-structure
 ```
 
 ```powershell
 .\run-e2e.cmd
-.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update
+.\run-e2e.cmd -Scenario hit,wall,input,reconnect
 .\run-e2e.cmd -CheckStructure
 ```
 
@@ -189,6 +202,5 @@ The typed push delivery table restores declared DTO classes for the public typed
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start the Location server and configure `locationEndpoint` and `locationNamespace` (default `zlink`) in `server/config/`. Start `dist/server/match/main.js` with `server/config/match-a.json`, then the same entrypoint with `server/config/match-b.json`. Play node A (match) bootstraps the fixed `matchmaking` Spot before peers start. Start `dist/server/session/main.js` with `server/config/session.json`. All roles use the common hosting module and report `READY` with actual listener endpoints.
 
 Write `drain` to the selected play node (match)'s standard input. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Write `shutdown`, verify `STOPPED` with outcome `Stopped` and reason `None`, and wait for exit. Start a replacement with the same node configuration and `bootstrapMatchmaking` disabled: the relocated Matchmaking Spot already exists. Wait for `READY` before assigning new work. The Location server must remain available during this sequence.
