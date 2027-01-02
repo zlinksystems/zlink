@@ -83,7 +83,9 @@ internal sealed class ZLinkExecutionRight
     private long _term;
     private long _openEpoch;
     private long _storeEpoch;
+    private long _replacedStoreSequence;
     private ZLinkStoreId? _storeId;
+    private ZLinkStoreMembership? _storeMembership;
     private Lease? _lease;
     private long _attempts;
 
@@ -327,18 +329,79 @@ internal sealed class ZLinkExecutionRight
     }
 
     /// <summary>This host read or created the Store ID it now remembers.</summary>
-    internal void StoreIdentified(ZLinkStoreId identified) =>
+    internal void StoreIdentified(
+        ZLinkStoreId identified,
+        ZLinkStoreMembership? membership = null
+    ) =>
         Apply(_ =>
         {
-            if (_storeId is { } known && known != identified)
-                ForgetStore();
-            _storeId = identified;
+            if (membership is not null)
+            {
+                if (membership.Sequence <= _replacedStoreSequence)
+                    return;
+                if (ReferenceEquals(_storeMembership, membership))
+                    return;
+                if (_storeMembership is not null || (_storeId is { } known && known != identified))
+                    ForgetStore();
+                _storeId = identified;
+                _storeMembership = membership;
+            }
+            else
+            {
+                if (_storeId is { } known && known != identified)
+                    ForgetStore();
+                _storeId = identified;
+            }
             foreach (var news in _readyPeers.Values)
                 ConfirmStoreTime(news);
         });
 
     /// <summary>The Store was replaced or went back. Every value read from it is dropped.</summary>
     internal void StoreReplaced() => Apply(_ => ForgetStore());
+
+    /// <summary>
+    /// Drops the remembered Store at most once for a joined membership. Runs
+    /// <paramref name="onReplaced"/> inside the judgment lock so the repository forgets the same
+    /// membership before a concurrent attempt can observe the replacement.
+    /// </summary>
+    internal bool TryStoreReplaced(
+        ZLinkStoreMembership? membership,
+        Action? onReplaced,
+        out long replacedStoreEpoch
+    )
+    {
+        var replaced = false;
+        long epoch = 0;
+        Apply(_ =>
+        {
+            if (membership is not null)
+            {
+                if (membership.Sequence <= _replacedStoreSequence)
+                    return;
+                if (_storeMembership is not null && !ReferenceEquals(_storeMembership, membership))
+                    return;
+                _replacedStoreSequence = membership.Sequence;
+                ForgetStore(force: true);
+            }
+            else
+            {
+                if (
+                    _storeMembership is null
+                    && _storeId is null
+                    && _lease is null
+                    && _directNews is null
+                    && Volatile.Read(ref _confirmedStoreTicks) == NoStoreTime
+                )
+                    return;
+                ForgetStore(force: true);
+            }
+            onReplaced?.Invoke();
+            replaced = true;
+            epoch = _storeEpoch;
+        });
+        replacedStoreEpoch = epoch;
+        return replaced;
+    }
 
     /// <summary>A response of the Store itself, other than the results below.</summary>
     internal void StoreAnswered(StoreNews answer) => Apply(_ => ReceiveDirect(answer));
@@ -671,21 +734,26 @@ internal sealed class ZLinkExecutionRight
         _endedLeaseTimes.TryAdd(token, now);
     }
 
-    private void ForgetStore()
+    private void ForgetStore(bool force = false)
     {
         if (
-            _storeId is null
+            !force
+            && _storeMembership is null
+            && _storeId is null
             && _lease is null
             && _directNews is null
             && Volatile.Read(ref _confirmedStoreTicks) == NoStoreTime
         )
             return;
+        if (_storeMembership is { } active)
+            _replacedStoreSequence = Math.Max(_replacedStoreSequence, active.Sequence);
         if (_lease is { } ended)
             RecordLeaseEnded(ended.Token, _clock.Now);
         _term++;
         _storeEpoch++;
         _lease = null;
         _storeId = null;
+        _storeMembership = null;
         _directNews = null;
         Volatile.Write(ref _confirmedStoreTicks, NoStoreTime);
         _attemptsBeforeStoreReplaced = _attempts;

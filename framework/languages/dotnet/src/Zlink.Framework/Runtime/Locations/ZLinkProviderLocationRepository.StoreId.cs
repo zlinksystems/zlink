@@ -61,9 +61,25 @@ internal sealed partial class ZLinkProviderLocationRepository
         );
     }
 
-    public void ForgetStore()
+    public void ForgetStore(ZLinkStoreMembership? expectedMembership = null)
     {
-        _joinedStore = null;
+        if (expectedMembership is not null)
+        {
+            var current = _joinedStore;
+            if (current is null || !ReferenceEquals(current.Membership, expectedMembership))
+                return;
+            if (
+                !ReferenceEquals(
+                    Interlocked.CompareExchange(ref _joinedStore, null, current),
+                    current
+                )
+            )
+                return;
+        }
+        else
+        {
+            _joinedStore = null;
+        }
         _ownerLeaseReleaseWait.ForgetStore();
         _leaseScans.Clear();
     }
@@ -104,7 +120,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         private ulong _generationFloor;
         private long _maxOwnerCounter;
 
-        internal ZLinkStoreId Id { get; } = id;
+        internal ZLinkStoreMembership Membership { get; } = new(id);
+
+        internal ZLinkStoreId Id => Membership.StoreId;
 
         // A Store built again can issue the same version, so the condition compares the value.
         internal ZLinkStoreCondition Condition { get; } =
@@ -132,6 +150,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
-    private sealed class StoreChangedException()
-        : Exception("The Location Store no longer holds the Store ID this process joined.");
+    private sealed class StoreChangedException(JoinedStore store)
+        : Exception("The Location Store no longer holds the Store ID this process joined.")
+    {
+        internal JoinedStore Store { get; } = store;
+    }
 }

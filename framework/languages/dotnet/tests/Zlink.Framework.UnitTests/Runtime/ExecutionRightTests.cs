@@ -858,6 +858,39 @@ public sealed class ExecutionRightTests
     }
 
     [Fact]
+    public void StoreReplacementMatchesJoinedMembershipOnce()
+    {
+        var firstA = new ZLinkStoreMembership(Store);
+        _right.StoreIdentified(Store, firstA);
+        Open();
+        AssertAllowed(term: 0);
+
+        var onReplacedCount = 0;
+        Assert.True(_right.TryStoreReplaced(firstA, () => onReplacedCount++, out var firstEpoch));
+        Assert.Equal(1, onReplacedCount);
+        Assert.Equal(1, firstEpoch);
+        AssertDiscarded(term: 0);
+
+        // A second notice for the same membership is ignored.
+        Assert.False(_right.TryStoreReplaced(firstA, () => onReplacedCount++, out _));
+        Assert.Equal(1, onReplacedCount);
+
+        // Rejoining a Store with the same Store ID creates a new membership; the earlier
+        // membership cannot replace or re-identify it.
+        var secondA = new ZLinkStoreMembership(Store);
+        _right.StoreIdentified(Store, secondA);
+        Open();
+        var activeTerm = _right.Current.Term;
+        AssertAllowed(term: activeTerm);
+
+        Assert.False(_right.TryStoreReplaced(firstA, () => onReplacedCount++, out _));
+        _right.StoreIdentified(Store, firstA);
+        Assert.Equal(1, onReplacedCount);
+        Assert.Equal(Store, _right.CurrentStoreId);
+        AssertAllowed(term: activeTerm);
+    }
+
+    [Fact]
     public void NewsHeardBeforeTheStoreWasIdentifiedCountsAfterwards()
     {
         _right.PeerReady(Peer);

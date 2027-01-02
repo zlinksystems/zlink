@@ -39,13 +39,14 @@ internal interface IZLinkLocationRepository
     // Joins the Store this process will claim in and prepares its storage format.
     ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(CancellationToken cancellationToken);
 
-    // Drops every value read from the joined Store. The next preparation joins again.
-    void ForgetStore() { }
+    // Drops every value read from the joined Store. When expectedMembership is provided, only
+    // clears that joined membership so a late replacement notice cannot drop a newer Store.
+    void ForgetStore(ZLinkStoreMembership? expectedMembership = null) { }
 
     // Connects Store time responses and Store replacement notices on one boundary.
     void BindStoreObserver(
         Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
-        Action storeChanged
+        Action<ZLinkStoreMembership> storeChanged
     ) { }
 
     // Result of the most recent completed Store call (Location runtime §5).

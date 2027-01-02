@@ -269,6 +269,406 @@ public sealed class LocationStoreIdTests
         Assert.Contains(StoreIdKey.Value, keys);
     }
 
+    [Fact]
+    public async Task AHostThatRejoinedAnotherStoreKeepsItsOwnership()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock))
+        {
+            IgnoreCancellation = true,
+        };
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        var storeIdReadPaused = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoreIdRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var replacedBeforeFirstClaim = 0;
+        var pausedFirstStoreIdCheck = 0;
+
+        store.BeforeWrite = request =>
+        {
+            if (
+                request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put => put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+                && Interlocked.CompareExchange(ref replacedBeforeFirstClaim, 1, 0) == 0
+            )
+            {
+                store.Replace(clock);
+            }
+            return Task.CompletedTask;
+        };
+        store.BeforeRead = async key =>
+        {
+            if (
+                Volatile.Read(ref replacedBeforeFirstClaim) == 1
+                && key == StoreIdKey
+                && Interlocked.CompareExchange(ref pausedFirstStoreIdCheck, 1, 0) == 0
+            )
+            {
+                storeIdReadPaused.TrySetResult();
+                await releaseStoreIdRead.Task;
+            }
+        };
+
+        var firstAttempt = runtime.RenewOwnerLeaseOnceAsync().AsTask();
+        try
+        {
+            await storeIdReadPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(options.OwnerLeaseRenewTimeout);
+            Assert.False(await firstAttempt.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+            var storeBId = runtime.ExecutionRight.CurrentStoreId;
+            var ownerBId = runtime.OwnerId;
+            var ownerBToken = runtime.OwnerToken;
+            var termB = runtime.CurrentTerm;
+            Assert.NotNull(storeBId);
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+
+            var replacedEvents = 0;
+            runtime.StoreReplaced += () => Interlocked.Increment(ref replacedEvents);
+
+            releaseStoreIdRead.TrySetResult();
+            await Task.Delay(100);
+            var ownerAfter = runtime.OwnerId;
+
+            Assert.Equal(0, Volatile.Read(ref replacedEvents));
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.ExecutionRight.Check(termB));
+            Assert.Equal(storeBId, runtime.ExecutionRight.CurrentStoreId);
+            Assert.Equal(termB, runtime.CurrentTerm);
+            Assert.Equal(ownerBId, ownerAfter);
+            Assert.Equal(ownerBToken, runtime.OwnerToken);
+        }
+        finally
+        {
+            releaseStoreIdRead.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task AHostThatRejoinedAnotherStoreIgnoresStoreChangeFromAnEarlierPreparation()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock));
+        await PutAsync(store, StoreIdKey, ZLinkStoreId.Create().ToBytes());
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        var storeIdReadPaused = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoreIdRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var replacedBeforeFormatWrite = 0;
+        var pausedStoreIdCheck = 0;
+
+        store.BeforeWrite = request =>
+        {
+            if (
+                request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put => put.Key.Value == "zlink:v12:format")
+                && Interlocked.CompareExchange(ref replacedBeforeFormatWrite, 1, 0) == 0
+            )
+            {
+                store.Replace(clock);
+            }
+            return Task.CompletedTask;
+        };
+        store.BeforeRead = async key =>
+        {
+            if (
+                Volatile.Read(ref replacedBeforeFormatWrite) == 1
+                && key == StoreIdKey
+                && Interlocked.CompareExchange(ref pausedStoreIdCheck, 1, 0) == 0
+            )
+            {
+                storeIdReadPaused.TrySetResult();
+                await releaseStoreIdRead.Task;
+            }
+        };
+
+        var preparation = repository.EnsureStoreFormatAsync(CancellationToken.None).AsTask();
+        try
+        {
+            await storeIdReadPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            repository.ForgetStore();
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+            var storeBId = runtime.ExecutionRight.CurrentStoreId;
+            var ownerBId = runtime.OwnerId;
+            var ownerBToken = runtime.OwnerToken;
+            var termB = runtime.CurrentTerm;
+            Assert.NotNull(storeBId);
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+
+            var replacedEvents = 0;
+            runtime.StoreReplaced += () => Interlocked.Increment(ref replacedEvents);
+
+            releaseStoreIdRead.TrySetResult();
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await preparation.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+            var ownerAfter = runtime.OwnerId;
+
+            Assert.Equal(0, Volatile.Read(ref replacedEvents));
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.ExecutionRight.Check(termB));
+            Assert.Equal(storeBId, runtime.ExecutionRight.CurrentStoreId);
+            Assert.Equal(termB, runtime.CurrentTerm);
+            Assert.Equal(ownerBId, ownerAfter);
+            Assert.Equal(ownerBToken, runtime.OwnerToken);
+        }
+        finally
+        {
+            releaseStoreIdRead.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ALateClaimStoreChangeReplacesAnUnreplacedStoreOnce()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock))
+        {
+            IgnoreCancellation = true,
+        };
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        var storeIdReadPaused = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoreIdRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var replacedBeforeFirstClaim = 0;
+        var pausedFirstStoreIdCheck = 0;
+
+        store.BeforeWrite = request =>
+        {
+            if (
+                request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put => put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+                && Interlocked.CompareExchange(ref replacedBeforeFirstClaim, 1, 0) == 0
+            )
+            {
+                store.Replace(clock);
+            }
+            return Task.CompletedTask;
+        };
+        store.BeforeRead = async key =>
+        {
+            if (
+                Volatile.Read(ref replacedBeforeFirstClaim) == 1
+                && key == StoreIdKey
+                && Interlocked.CompareExchange(ref pausedFirstStoreIdCheck, 1, 0) == 0
+            )
+            {
+                storeIdReadPaused.TrySetResult();
+                await releaseStoreIdRead.Task;
+            }
+        };
+
+        var firstAttempt = runtime.RenewOwnerLeaseOnceAsync().AsTask();
+        try
+        {
+            await storeIdReadPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(options.OwnerLeaseRenewTimeout);
+            Assert.False(await firstAttempt.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            var storeAId = runtime.ExecutionRight.CurrentStoreId;
+            var ownerAId = runtime.OwnerId;
+            var termBefore = runtime.CurrentTerm;
+            Assert.NotNull(storeAId);
+
+            var replacedEvents = 0;
+            var replacedSignal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            runtime.StoreReplaced += () =>
+            {
+                Interlocked.Increment(ref replacedEvents);
+                replacedSignal.TrySetResult();
+            };
+
+            releaseStoreIdRead.TrySetResult();
+            await replacedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(100);
+            var ownerAfter = runtime.OwnerId;
+
+            Assert.Equal(1, Volatile.Read(ref replacedEvents));
+            Assert.Null(runtime.ExecutionRight.CurrentStoreId);
+            Assert.True(runtime.CurrentTerm > termBefore);
+            Assert.NotEqual(ownerAId, ownerAfter);
+
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+            Assert.NotNull(runtime.ExecutionRight.CurrentStoreId);
+            Assert.NotEqual(storeAId, runtime.ExecutionRight.CurrentStoreId);
+        }
+        finally
+        {
+            releaseStoreIdRead.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ASingleStoreReplacementIsProcessedOnceAcrossObserverAndResult()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock));
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var storeAId = runtime.ExecutionRight.CurrentStoreId;
+        var ownerAId = runtime.OwnerId;
+        Assert.NotNull(storeAId);
+
+        var replacedEvents = 0;
+        runtime.StoreReplaced += () => Interlocked.Increment(ref replacedEvents);
+
+        store.Replace(clock);
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        var ownerAfter = runtime.OwnerId;
+
+        Assert.Equal(1, Volatile.Read(ref replacedEvents));
+        Assert.Null(runtime.ExecutionRight.CurrentStoreId);
+        Assert.NotEqual(ownerAId, ownerAfter);
+    }
+
+    [Fact]
+    public async Task ARejoinedStoreWithTheSameStoreIdKeepsItsOwnership()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock))
+        {
+            IgnoreCancellation = true,
+        };
+        var storeAId = ZLinkStoreId.Create();
+        await PutAsync(store, StoreIdKey, storeAId.ToBytes());
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        var storeIdReadPaused = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoreIdRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var replacedBeforeFirstClaim = 0;
+        var pausedFirstStoreIdCheck = 0;
+
+        store.BeforeWrite = request =>
+        {
+            if (
+                request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put => put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+                && Interlocked.CompareExchange(ref replacedBeforeFirstClaim, 1, 0) == 0
+            )
+            {
+                store.Replace(clock);
+            }
+            return Task.CompletedTask;
+        };
+        store.AfterRead = async key =>
+        {
+            if (
+                Volatile.Read(ref replacedBeforeFirstClaim) == 1
+                && key == StoreIdKey
+                && Interlocked.CompareExchange(ref pausedFirstStoreIdCheck, 1, 0) == 0
+            )
+            {
+                storeIdReadPaused.TrySetResult();
+                await releaseStoreIdRead.Task;
+            }
+        };
+
+        var firstAttempt = runtime.RenewOwnerLeaseOnceAsync().AsTask();
+        try
+        {
+            await storeIdReadPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(options.OwnerLeaseRenewTimeout);
+            Assert.False(await firstAttempt.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // Move from first Store A to Store B.
+            Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+            var storeBId = runtime.ExecutionRight.CurrentStoreId;
+            Assert.NotNull(storeBId);
+            Assert.NotEqual(storeAId, storeBId);
+
+            // Restore a backup that carries Store A's original Store ID (A -> B -> A).
+            store.Replace(clock);
+            await PutAsync(store, StoreIdKey, storeAId.ToBytes());
+            Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+            Assert.Equal(storeAId, runtime.ExecutionRight.CurrentStoreId);
+            var ownerA2Id = runtime.OwnerId;
+            var ownerA2Token = runtime.OwnerToken;
+            var termA2 = runtime.CurrentTerm;
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+
+            var replacedEvents = 0;
+            runtime.StoreReplaced += () => Interlocked.Increment(ref replacedEvents);
+
+            releaseStoreIdRead.TrySetResult();
+            await Task.Delay(100);
+            var ownerAfter = runtime.OwnerId;
+
+            Assert.Equal(0, Volatile.Read(ref replacedEvents));
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.ExecutionRight.Check(termA2));
+            Assert.Equal(storeAId, runtime.ExecutionRight.CurrentStoreId);
+            Assert.Equal(termA2, runtime.CurrentTerm);
+            Assert.Equal(ownerA2Id, ownerAfter);
+            Assert.Equal(ownerA2Token, runtime.OwnerToken);
+        }
+        finally
+        {
+            releaseStoreIdRead.TrySetResult();
+        }
+    }
+
     private ReplaceableStore NewStore() =>
         new(ZLinkInMemoryLocationStore.CreateEmptyForTesting(_clock));
 
@@ -313,13 +713,30 @@ public sealed class LocationStoreIdTests
 
         internal Func<ZLinkStoreWriteRequest, Task>? AfterWrite { get; set; }
 
+        internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+
+        internal Func<ZLinkStoreKey, Task>? AfterRead { get; set; }
+
+        internal bool IgnoreCancellation { get; set; }
+
         internal void Replace(TimeProvider clock) =>
             Inner = ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock);
 
-        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken cancellationToken = default
-        ) => Inner.ReadAsync(key, cancellationToken);
+        )
+        {
+            if (BeforeRead is { } before)
+                await before(key);
+            var result = await Inner.ReadAsync(
+                key,
+                IgnoreCancellation ? CancellationToken.None : cancellationToken
+            );
+            if (AfterRead is { } after)
+                await after(key);
+            return result;
+        }
 
         public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,
