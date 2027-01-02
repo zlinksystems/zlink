@@ -30,7 +30,7 @@ import systems.zlink.framework.monitoring.ZLinkTopologyState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -142,7 +142,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
     }
 
     private static final class PlacementStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         volatile boolean unavailable;
 
         @Override
@@ -186,7 +186,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
     private static void runScenario(JsonNode lease, JsonNode scenario) throws Exception {
         String name = scenario.path("name").asText();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var locations = options.configureLocations();

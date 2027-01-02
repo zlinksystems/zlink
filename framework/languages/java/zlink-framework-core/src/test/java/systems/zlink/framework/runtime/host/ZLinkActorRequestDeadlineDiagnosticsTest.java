@@ -22,7 +22,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
@@ -166,7 +166,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
             return;
         }
         boolean join = args[0].equals("join");
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source = start(SOURCE, null, "player", false, locations)) {
             if (join) {
                 createActor(source, "warmup-player", "player", SOURCE);
@@ -361,7 +361,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
             String peer,
             String actorType,
             boolean room,
-            ZLinkInMemoryLocationStore locations)
+            ZLinkInMemoryLocationRepository locations)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);

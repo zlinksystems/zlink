@@ -50,7 +50,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
@@ -120,7 +120,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-ready-race";
         String authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationOwnerToken sourceOwner = owner(locations, "source-owner");
         ZLinkLocationOwnerToken targetOwner = owner(locations, "target-owner");
         locations
@@ -685,7 +685,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
     }
 
     private static ZLinkLocationOwnerToken owner(
-            ZLinkInMemoryLocationStore locations, String ownerId) {
+            ZLinkInMemoryLocationRepository locations, String ownerId) {
         return assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
                         locations

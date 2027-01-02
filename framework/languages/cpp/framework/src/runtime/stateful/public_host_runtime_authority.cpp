@@ -271,6 +271,19 @@ public_host_runtime_t::accepted_record_authority (
             query.source_node_routing_id = std::move (query.target_node_routing_id);
             query.source_node_generation = query.target_node_generation;
         }
+        if (query.direct_bound_session_send && query.source_session_routing_id && owner
+            && !owner->owner_id.empty () && owner->lease_generation > 0 && _bound_session_operations
+            && _bound_session_operations->bound_session_send_source) {
+            if (auto bound_source = _bound_session_operations->bound_session_send_source (
+                  query.target.key, query.target.object_generation, query.source_node_routing_id,
+                  query.source_node_generation, *query.source_session_routing_id,
+                  query.source_binding_generation)) {
+                return task_t<authority_t> (
+                  result_t<authority_t>::success (stateful::accepted_record_authority_t{
+                    std::move (*bound_source),
+                    static_cast<std::uint64_t> (owner->lease_generation)}));
+            }
+        }
         const auto finish =
           [owner = std::move (owner)] (stateful::accepted_record_authority_query_t query) {
               authority_t accepted;

@@ -857,7 +857,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.ROOM;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             f.create(id);
             var handling = f.holdNext(f.state.handling);
             var running = f.start(id, CompletableFuture.completedFuture(null));
@@ -902,7 +903,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.LOBBY_ACTOR;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             f.create(id);
             var old = f.authorityOf(id);
             var handling = f.holdNext(f.state.handling);
@@ -1520,7 +1522,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     void aRunningHandlerOfAnIsolatedObjectPutsOnlyItsAcknowledgmentOff(String id) throws Exception {
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        var backing = new ZLinkInMemoryLocationStore(storeTime);
+        var backing = new ZLinkInMemoryLocationRepository(storeTime);
         try (var f = new RetainedHost("source", null, backing)) {
             f.create(id);
             var handling = f.holdNext(f.state.handling);
@@ -1625,7 +1627,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    private static int isolationAcknowledgments(ZLinkInMemoryLocationStore store) throws Exception {
+    private static int isolationAcknowledgments(ZLinkInMemoryLocationRepository store)
+            throws Exception {
         return assertInstanceOf(
                         systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult.class,
                         get(
@@ -1782,7 +1785,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.INSTANCE;
         var storeTime = new MutableClock();
         storeTime.now = Instant.now();
-        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+        try (var f =
+                new RetainedHost("source", null, new ZLinkInMemoryLocationRepository(storeTime))) {
             assertEquals(1, get(f.start(id)).handled());
             var ready = f.authorityOf(id);
             var token = f.locations.currentOwnerToken();
@@ -2098,8 +2102,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         static final StoreCalls PASS = (host, method, arguments, call) -> call.get();
 
         /** Store time stands still, so a slow run cannot expire a lease. */
-        static ZLinkInMemoryLocationStore store() {
-            return new ZLinkInMemoryLocationStore(Clock.fixed(Instant.now(), ZoneOffset.UTC));
+        static ZLinkInMemoryLocationRepository store() {
+            return new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.now(), ZoneOffset.UTC));
         }
 
         final AtomicLong now = new AtomicLong(1);
@@ -2117,7 +2121,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final ZLinkFrameworkRuntime host;
         volatile StoreCalls calls = PASS;
 
-        RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
+        RetainedHost(String name, String peer, ZLinkInMemoryLocationRepository backing)
                 throws Exception {
             this(name, peer, backing, null, null);
         }
@@ -2125,7 +2129,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         RetainedHost(
                 String name,
                 String peer,
-                ZLinkInMemoryLocationStore backing,
+                ZLinkInMemoryLocationRepository backing,
                 Duration instanceSpotIdleTimeout,
                 java.util.concurrent.ScheduledExecutorService spotTimerExecutor)
                 throws Exception {
@@ -3226,7 +3230,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         return stage.toCompletableFuture().get(20, TimeUnit.SECONDS);
     }
 
-    private static DefaultZLinkFrameworkOptions outageOptions(ZLinkInMemoryLocationStore backing) {
+    private static DefaultZLinkFrameworkOptions outageOptions(
+            ZLinkInMemoryLocationRepository backing) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(backing);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -3234,7 +3239,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     private static final class OutageHost implements AutoCloseable {
-        final ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository backing = new ZLinkInMemoryLocationRepository();
         final AtomicLong now = new AtomicLong(1);
         final ZLinkLocationRepository provider =
                 new ZLinkProviderLocationRepository(backing, now::get, RELEASE_WAIT);
@@ -3499,8 +3504,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     new LeaseStore(
                             provider
                                     ? new ZLinkProviderLocationRepository(
-                                            new ZLinkInMemoryProviderLocationStore(clock))
-                                    : new ZLinkInMemoryLocationStore(clock));
+                                            systems.zlink.framework.locations
+                                                    .ZLinkInMemoryLocationStoreTestAccess.create(
+                                                    clock))
+                                    : new ZLinkInMemoryLocationRepository(clock));
             runtime =
                     new ZLinkLocationRuntime(
                             ZLinkRegisteredLocationStores.fromUnified(store),

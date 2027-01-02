@@ -8,7 +8,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -55,7 +55,7 @@ final class ZLinkRelocationPreflightFailureTest {
 
     private static void verify(Throwable cause, ZLinkFrameworkRelocationReason expected)
             throws Exception {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var inject = new ThreadLocal<Boolean>();
         var calls = new AtomicInteger();
         var barrier = new CompletableFuture<Object>();

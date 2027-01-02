@@ -41,7 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -215,7 +215,7 @@ final class ZLinkBoundSessionReplyCapabilityRuntimePortTest {
     @ValueSource(strings = {"Missing", "Fail"})
     void boundErrorPrecedesPushAndCloseFromNextTurn(String packet) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        var locationStore = new ZLinkInMemoryLocationStore();
+        var locationStore = new ZLinkInMemoryLocationRepository();
         var ownerRepository = new ZLinkProviderLocationRepository(locationStore);
         var sessionOwnerLease =
                 (ZLinkOwnerLeaseClaimed)

@@ -29,7 +29,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationR
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -77,7 +77,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         echoCount = new AtomicInteger();
         pingArrived = new CompletableFuture<>();
         var clock = new MutableClock(INITIAL_MS);
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var options = options(provider);
         var repository = cancellingRepository(new ZLinkProviderLocationRepository(provider));
         var construction =
@@ -143,7 +143,7 @@ final class InstanceSpotColdActivationDeadlineTest {
     @CsvSource({"false,room,UNAVAILABLE", "false,another,TYPE_MISMATCH", "true,room,SHUTTING_DOWN"})
     void locationRuntimeSection71Case2(boolean local, String type, ZLinkFrameworkErrorKind expected)
             throws Exception {
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(provider);
         var clock = new MutableClock(INITIAL_MS);
         try (var owner =
@@ -229,7 +229,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         echoCount = new AtomicInteger();
         pingArrived = new CompletableFuture<>();
         var clock = new MutableClock(INITIAL_MS);
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var options = options(provider);
         String spotId = "section-71-" + UUID.randomUUID();
         var key = ZLinkAuthorityKeyCodec.spot(spotId);
@@ -346,7 +346,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         echoCount = new AtomicInteger();
         pingArrived = new CompletableFuture<>();
         var clock = new MutableClock(AFTER_DEADLINE_MS);
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var options = options(provider);
         var repository = cancellingRepository(new ZLinkProviderLocationRepository(provider));
         var construction =
@@ -396,7 +396,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         echoCount = new AtomicInteger();
         pingArrived = new CompletableFuture<>();
         var clock = new MutableClock(INITIAL_MS);
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var options = options(provider);
         var repository = cancellingRepository(new ZLinkProviderLocationRepository(provider));
         var construction =
@@ -460,7 +460,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         echoCount = new AtomicInteger();
         pingArrived = new CompletableFuture<>();
         var clock = new MutableClock(INITIAL_MS);
-        var provider = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryLocationRepository();
         var options = options(provider);
         var repository = cancellingRepository(new ZLinkProviderLocationRepository(provider));
         var construction =
@@ -593,7 +593,7 @@ final class InstanceSpotColdActivationDeadlineTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore provider) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationRepository provider) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(provider);
         options.addRouteMesh(MESH)

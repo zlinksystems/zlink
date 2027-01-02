@@ -13,7 +13,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -111,7 +111,7 @@ final class ZLinkEntrySpotTimerContractTest {
             ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler,
             ZLinkRelocatedTimerLifecycleTest.DirectExecutor serial) {
         var options = ZLinkFrameworkRegistrationTestAccess.optionsWithSerialExecutor(serial);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var mesh = options.addRouteMesh(MESH).listen("inproc://" + MESH + "-" + UUID.randomUUID());
         mesh.channelName(CHANNEL).server();
         mesh.objects().server().addEntrySpot(Entry.class);

@@ -25,6 +25,11 @@ public final class ZLinkSentRequests {
         if (unanswered.decrementAndGet() == 0) wakeIfAnswered();
     }
 
+    /** Current unanswered request count. */
+    public int unansweredCount() {
+        return unanswered.get();
+    }
+
     /** The wait may have begun after the last result, for a request sent since then. */
     void wakeIfAnswered() {
         var waiter = answered.get();

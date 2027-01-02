@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.Consumer;
 
 /** Shared one-way admission and error mapping for all runtime families. */
@@ -65,6 +66,21 @@ public final class ZLinkOneWayCalls {
             return CompletableFuture.failedFuture(failure);
         }
         return beginOneWay(submitted);
+    }
+
+    public static <O, T> CompletionStage<T> beginOneWay(
+            AtomicIntegerFieldUpdater<O> submitted, O owner, Runnable admission) {
+        if (submitted.get(owner) != 0) {
+            return duplicateSubmission();
+        }
+        try {
+            admission.run();
+        } catch (systems.zlink.framework.errors.ZLinkConfigurationException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        return submitted.compareAndSet(owner, 0, 1) ? null : duplicateSubmission();
     }
 
     private static <T> CompletionStage<T> duplicateSubmission() {

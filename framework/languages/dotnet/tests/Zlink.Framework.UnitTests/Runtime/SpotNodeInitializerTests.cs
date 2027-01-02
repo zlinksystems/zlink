@@ -14,7 +14,7 @@ public sealed class SpotNodeInitializerTests
     public async Task Initialization_Ignores_Expired_Owner_Descriptor_And_Adopts_Live_Peer()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store);
         var expiredOwner = await repository.ClaimLiveOwnerAsync(
             "expired-owner",
@@ -34,7 +34,7 @@ public sealed class SpotNodeInitializerTests
     public async Task Initialization_Rejects_Owner_Lease_Without_Expiry()
     {
         var time = new ManualTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(inner);
         var owner = await repository.ClaimLiveOwnerAsync("corrupt-owner", TimeSpan.FromMinutes(1));
         await PublishDescriptorAsync(repository, owner, RoutingId.From("corrupt-peer"));

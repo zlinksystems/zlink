@@ -27,7 +27,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace { ActorId = actorId };
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace)
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace)
         {
             HoldFirstTargetCleaning = captureRequest,
         };

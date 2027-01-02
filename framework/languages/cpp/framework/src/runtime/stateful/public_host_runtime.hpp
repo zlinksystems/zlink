@@ -421,6 +421,14 @@ struct bound_session_operations_t
                         std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)>,
                         std::function<void (result_t<void>)>)>
       enqueue_bound_session_reply = {};
+    std::function<std::optional<protocol::request_source_fence_t> (
+      const std::string &,
+      std::uint64_t,
+      const std::vector<std::uint8_t> &,
+      std::uint64_t,
+      const std::vector<std::uint8_t> &,
+      std::uint64_t)>
+      bound_session_send_source = {};
 };
 
 using user_spot_create_completion_t =

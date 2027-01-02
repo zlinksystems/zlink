@@ -13,12 +13,12 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
@@ -44,7 +44,7 @@ final class ZLinkInstanceSpotLocalAdmissionTest {
     void readyInstanceSpotWithConfirmedFenceSkipsStoreReadButClosingAndUnconfirmedReadStore()
             throws Exception {
         String spotId = "local-adm-" + UUID.randomUUID();
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(backing);
         options.addRouteMesh(MESH)

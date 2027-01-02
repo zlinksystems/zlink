@@ -30,7 +30,7 @@ public sealed class EntrySpotIdentityStoreTests
     [Fact]
     public async Task DuplicateEntrySpotId_DoesNotBlockDescriptorOrSpotReserve()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var ownerA = await ClaimOwnerAsync(store, "owner-a");
         var ownerB = await ClaimOwnerAsync(store, "owner-b");
 
@@ -66,7 +66,7 @@ public sealed class EntrySpotIdentityStoreTests
     [Fact]
     public async Task DescriptorRemove_RequiresExactOwnerAndLeavesOtherDescriptor()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var ownerA = await ClaimOwnerAsync(store, "owner-a");
         var ownerB = await ClaimOwnerAsync(store, "owner-b");
         var descriptor = Descriptor(ownerA, "node-a", EntrySpotId);
@@ -103,7 +103,7 @@ public sealed class EntrySpotIdentityStoreTests
     }
 
     private static async ValueTask<ZLinkLocationOwnerToken> ClaimOwnerAsync(
-        ZLinkInMemoryLocationStore store,
+        ZLinkInMemoryLocationRepository store,
         string ownerId
     )
     {

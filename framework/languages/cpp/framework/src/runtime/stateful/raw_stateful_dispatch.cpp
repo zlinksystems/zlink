@@ -1432,6 +1432,8 @@ raw_stateful_dispatch_t::accepted_actor_authority (
     query.requested_authority_owner_generation = actor.target.authority_owner_generation;
     query.requested_object_generation = actor.target.object_generation;
     query.direct_actor_message = !actor.bound_session_source && actor.message_follow_hop_count == 0;
+    query.direct_bound_session_send =
+      !request && actor.bound_session_source && actor.message_follow_hop_count == 0;
     // Session binding §7 checks the body in the Actor turn, even after Message Follow.
     // Keep an already accepted sender for relocation replies, but never wait for a
     // departed Session owner's descriptor to admit a disconnect.

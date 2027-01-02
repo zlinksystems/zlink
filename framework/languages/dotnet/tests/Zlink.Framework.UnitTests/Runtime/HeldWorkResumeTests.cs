@@ -1610,7 +1610,7 @@ public sealed partial class HeldWorkResumeTests
         private RecoveryHost(ZLinkUserSpotExecutionMode mode, DateTimeOffset? initialUtcNow = null)
         {
             _time = new(initialUtcNow);
-            _store = new(new ZLinkInMemoryLocationStore(_time));
+            _store = new(new ZLinkInMemoryLocationRepository(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
             services.AddZLinkFramework(builder =>

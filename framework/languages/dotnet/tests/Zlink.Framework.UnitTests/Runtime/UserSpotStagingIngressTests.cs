@@ -3311,7 +3311,7 @@ public sealed class UserSpotStagingIngressTests
     )
     {
         var store =
-            sharedStore is null ? new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore())
+            sharedStore is null ? new SpotCloseFaultStore(new ZLinkInMemoryLocationStore())
             : separateStore ? new SpotCloseFaultStore(sharedStore.Inner)
             : sharedStore;
         var tracker = new RelocatableUserSpotTracker();

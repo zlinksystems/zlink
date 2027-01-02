@@ -11,7 +11,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
@@ -86,7 +86,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     void omittedInMeshWithoutObjectRoleMeshFailsUserSpotAndActorCreationWithNotConfiguredStage()
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("route-only")
                 .listen("tcp://127.0.0.1:0")
                 .channelName("outbound")
@@ -125,7 +125,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
             omittedInMeshWithMultipleObjectRoleMeshesFailsUserSpotAndActorCreationWithInvalidOperation()
                     throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         options.addRouteMesh("mesh-b").listen("tcp://127.0.0.1:0").objects().client();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -160,7 +160,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     @Test
     void unknownInMeshFailsUserSpotAndActorCreationWithNotFoundStage() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             assertFailedStage(
@@ -218,7 +218,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     @Test
     void inMeshWithoutObjectRoleFailsUserSpotAndActorCreationWithNotFoundStage() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         options.addRouteMesh("route-only")
                 .listen("tcp://127.0.0.1:0")
@@ -270,7 +270,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     @Test
     void drainingHostRejectsUserSpotCreationBeforeMeshConfigurationErrors() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         options.addRouteMesh("mesh-b").listen("tcp://127.0.0.1:0").objects().client();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -318,7 +318,7 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     @Test
     void invalidActorIdFailsBeforeShutdownAndDoesNotMarkCallSubmitted() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var createCall = runtime.actorManager().create("", "player");

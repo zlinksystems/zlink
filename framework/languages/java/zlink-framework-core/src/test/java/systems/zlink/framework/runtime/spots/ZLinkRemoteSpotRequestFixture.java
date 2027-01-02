@@ -12,7 +12,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
 
@@ -36,7 +36,7 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
             UnaryOperator<ZLinkLocationRepository> ownerStore,
             UnaryOperator<ZLinkLocationRepository> requesterStore)
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         owner = start(locations, ownerStore.apply(repository), RoutingId.from("owner"), true);
         try {
@@ -76,7 +76,7 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
     }
 
     private static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore store,
+            ZLinkInMemoryLocationRepository store,
             ZLinkLocationRepository repository,
             RoutingId rid,
             boolean server) {
