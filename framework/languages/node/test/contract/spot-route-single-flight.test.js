@@ -54,6 +54,35 @@ function makeReadySnapshot(spotId, ownerId, storeVersion, spotGen = 1n) {
   };
 }
 
+function makeCreatingSnapshot(spotId, ownerId, storeVersion, spotGen = 1n) {
+  const payload = encodeServiceUserSpotAuthorityPayload({
+    state: 'creating',
+    spotId,
+    stableType: 'TestSpot',
+    ownerMeshName: 'mesh',
+    ownerNodeRid: `node-${ownerId}`,
+    ownerNodeGeneration: 1n,
+    ownerId,
+    ownerLeaseGeneration: 1n
+  });
+  return {
+    kind: 'snapshot',
+    storeVersion: { value: storeVersion },
+    ownerId,
+    ownerLeaseGeneration: 1n,
+    objectGeneration: spotGen,
+    authorityOwnerGeneration: spotGen,
+    payload,
+    allocation: {
+      state: 'active',
+      objectKind: 'user_spot',
+      stableType: 'TestSpot',
+      descriptor: { meshName: 'mesh', rid: `node-${ownerId}` },
+      descriptorLifecycleGeneration: 1n
+    }
+  };
+}
+
 function makeClosingSnapshot(spotId, ownerId, storeVersion, spotGen = 1n) {
   const payload = encodeServiceUserSpotAuthorityPayload({
     state: 'closing',
@@ -83,8 +112,29 @@ function makeClosingSnapshot(spotId, ownerId, storeVersion, spotGen = 1n) {
   };
 }
 
+function createClockWaiter() {
+  let calls = 0;
+  const waiters = [];
+  return {
+    tick() {
+      calls++;
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (calls >= waiters[i].target) {
+          waiters[i].resolve();
+          waiters.splice(i, 1);
+        }
+      }
+    },
+    waitForCalls(target) {
+      if (calls >= target) return Promise.resolve();
+      return new Promise((resolve) => waiters.push({ target, resolve }));
+    }
+  };
+}
+
 function createHarness(options = {}) {
   let nowMs = 1_000;
+  const clock = createClockWaiter();
   let current = options.initial ?? makeReadySnapshot('spot-1', 'owner-a', 'v1', 1n);
   const gates = [];
   let reads = 0;
@@ -138,11 +188,15 @@ function createHarness(options = {}) {
     undefined,
     leaseTracker,
     options.routeCacheMaxAgeMs ?? 15_000,
-    () => nowMs
+    () => {
+      clock.tick();
+      return nowMs;
+    }
   );
 
   return {
     resolver,
+    waitForClockCalls: (target) => clock.waitForCalls(target),
     get reads() {
       return reads;
     },
@@ -855,4 +909,324 @@ test('actor row cache age is measured from read start not read end', async () =>
   const r4 = await resolvers.resolveActorRow({ meshName: 'mesh', actorId: 'actor-row-1' });
   assert.equal(String(r4.actorRef.nodeRid), 'node-b');
   assert.equal(reads, 3);
+});
+
+test('concurrent non-Ready Spot resolutions (Missing, Creating, Closing) bound Store reads to at most 2 and do not cache', async () => {
+  for (const state of ['missing', 'creating', 'closing']) {
+    const initial =
+      state === 'missing'
+        ? { kind: 'missing' }
+        : state === 'creating'
+          ? makeCreatingSnapshot('spot-1', 'owner-a', 'v1', 1n)
+          : makeClosingSnapshot('spot-1', 'owner-a', 'v1', 1n);
+    const h = createHarness({ initial });
+    const gate1 = h.enqueueGate();
+    const gate2 = h.enqueueGate();
+
+    const callers = Array.from({ length: 8 }, () => h.resolver.resolve('spot-1'));
+    const allSettled = Promise.allSettled(callers);
+    await gate1.entered.promise;
+    await h.waitForClockCalls(8);
+    await flushMicrotasks();
+    gate1.release.resolve();
+
+    await gate2.entered.promise;
+    // Read #1 takes 8 clock calls (plus 1 lease check for closing), then 7 retrying callers enter read #2.
+    await h.waitForClockCalls(state === 'closing' ? 16 : 15);
+    await flushMicrotasks();
+    gate2.release.resolve();
+
+    const settled = await allSettled;
+    if (state === 'closing') {
+      for (const s of settled) {
+        assert.equal(s.status, 'fulfilled', `${state}: expected fulfillment`);
+        assert.equal(s.value.authorityState, 'closing');
+        assert.equal(s.value.targetOwnerId, 'owner-a');
+      }
+    } else {
+      for (const s of settled) {
+        assert.equal(s.status, 'rejected', `${state}: expected rejection`);
+        assert.equal(s.reason.kind, ZLinkFrameworkErrorKind.NotFound);
+      }
+    }
+    assert.equal(h.reads, 2, `${state}: Store reads must not scale with caller count`);
+
+    // Non-Ready results must not be cached: a follow-up read hits Store again.
+    if (state === 'closing') {
+      const followUp = await h.resolver.resolve('spot-1');
+      assert.equal(followUp.authorityState, 'closing');
+    } else {
+      await assert.rejects(
+        h.resolver.resolve('spot-1'),
+        (err) => err.kind === ZLinkFrameworkErrorKind.NotFound
+      );
+    }
+    assert.equal(h.reads, 3, `${state}: non-Ready outcome must not populate cache`);
+  }
+});
+
+test('concurrent Entry Spot fallback resolutions bound Store and fallback reads to at most 2 and do not cache', async () => {
+  let nowMs = 1_000;
+  const clock = createClockWaiter();
+  let authReads = 0;
+  let fallbackCalls = 0;
+  const gates = [];
+  const enqueueGate = () => {
+    const g = { entered: deferred(), release: deferred() };
+    gates.push(g);
+    return g;
+  };
+  const entryTarget = {
+    authorityState: 'ready',
+    routerChannelId: 'router-mesh',
+    targetNodeRid: 'node-entry',
+    spotId: 'entry-spot-1',
+    spotKind: ZLinkSpotKind.Entry,
+    stableType: 'EntrySpot',
+    targetSpotGeneration: 1n,
+    targetNodeGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    targetOwnerId: 'entry-owner',
+    ownerLeaseGeneration: 1n
+  };
+
+  const resolver = new ZLinkAuthoritySpotRouteResolver(
+    {
+      async readAuthority() {
+        authReads++;
+        const g = gates.shift();
+        if (g) {
+          g.entered.resolve();
+          await g.release.promise;
+        }
+        return { kind: 'missing' };
+      }
+    },
+    (mesh) => `router-${mesh}`,
+    {
+      async resolve() {
+        fallbackCalls++;
+        return entryTarget;
+      }
+    },
+    {
+      async ownerTokenLeaseDeadlineMs() {
+        return nowMs + 300_000;
+      }
+    },
+    15_000,
+    () => {
+      clock.tick();
+      return nowMs;
+    }
+  );
+
+  const gate1 = enqueueGate();
+  const gate2 = enqueueGate();
+  const callers = Array.from({ length: 8 }, () => resolver.resolve('entry-spot-1'));
+
+  await gate1.entered.promise;
+  await clock.waitForCalls(8);
+  await flushMicrotasks();
+  gate1.release.resolve();
+
+  await gate2.entered.promise;
+  await clock.waitForCalls(15);
+  await flushMicrotasks();
+  gate2.release.resolve();
+
+  const results = await Promise.all(callers);
+  for (const r of results) {
+    assert.equal(r.spotKind, ZLinkSpotKind.Entry);
+    assert.equal(r.targetOwnerId, 'entry-owner');
+  }
+  assert.equal(authReads, 2);
+  assert.equal(fallbackCalls, 2);
+
+  // Entry Spot fallback result must not be cached in authority resolver.
+  const followUp = await resolver.resolve('entry-spot-1');
+  assert.equal(followUp.targetOwnerId, 'entry-owner');
+  assert.equal(authReads, 3);
+  assert.equal(fallbackCalls, 3);
+});
+
+test('ZLinkStoreLocationResolvers.resolveSpotRow concurrent Missing lookups bound Store reads to at most 2 and do not cache', async () => {
+  let nowMs = 1_000;
+  const clock = createClockWaiter();
+  let reads = 0;
+  const gates = [];
+  const enqueueGate = () => {
+    const g = { entered: deferred(), release: deferred() };
+    gates.push(g);
+    return g;
+  };
+  const resolvers = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: {},
+      locationStore: {},
+      peerStore: {},
+      actorStore: {},
+      routeStore: {},
+      spotStore: {
+        async resolveSpot() {
+          reads++;
+          const g = gates.shift();
+          if (g) {
+            g.entered.resolve();
+            await g.release.promise;
+          }
+          return undefined;
+        }
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      },
+      async ownerTokenLeaseDeadlineMs() {
+        return nowMs + 300_000;
+      }
+    },
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => {
+      clock.tick();
+      return nowMs;
+    }
+  });
+
+  const gate1 = enqueueGate();
+  const gate2 = enqueueGate();
+  const callers = Array.from({ length: 8 }, () =>
+    resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-missing-sf' })
+  );
+
+  await gate1.entered.promise;
+  await clock.waitForCalls(8);
+  await flushMicrotasks();
+  gate1.release.resolve();
+
+  await gate2.entered.promise;
+  await clock.waitForCalls(15);
+  await flushMicrotasks();
+  gate2.release.resolve();
+
+  const results = await Promise.all(callers);
+  for (const r of results) assert.equal(r, undefined);
+  assert.equal(reads, 2);
+
+  // Missing row must not be cached.
+  const followUp = await resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-missing-sf' });
+  assert.equal(followUp, undefined);
+  assert.equal(reads, 3);
+});
+
+test('joiner abort cancels only its own wait and does not affect initiator or other joiners', async () => {
+  const h = createHarness();
+  const gate = h.enqueueGate();
+  const callA = h.resolver.resolve('spot-1');
+  await gate.entered.promise;
+
+  const acB = new AbortController();
+  const callB = h.resolver.resolve('spot-1', acB.signal);
+  const callC = h.resolver.resolve('spot-1');
+  await flushMicrotasks();
+
+  acB.abort(new Error('caller-b-aborted'));
+  await assert.rejects(callB, /AbortError|aborted/i);
+
+  gate.release.resolve();
+  const [resA, resC] = await Promise.all([callA, callC]);
+  assert.equal(resA.targetOwnerId, 'owner-a');
+  assert.equal(resC.targetOwnerId, 'owner-a');
+  assert.equal(h.reads, 1);
+});
+
+test('second read fallback failure propagates to all retrying joiners without further retries', async () => {
+  let nowMs = 1_000;
+  const clock = createClockWaiter();
+  let authReads = 0;
+  let fallbackCalls = 0;
+  const gates = [];
+  const enqueueGate = () => {
+    const g = { entered: deferred(), release: deferred() };
+    gates.push(g);
+    return g;
+  };
+  const entryTarget = {
+    authorityState: 'ready',
+    routerChannelId: 'router-mesh',
+    targetNodeRid: 'node-entry',
+    spotId: 'entry-spot-fail-second',
+    spotKind: ZLinkSpotKind.Entry,
+    stableType: 'EntrySpot',
+    targetSpotGeneration: 1n,
+    targetNodeGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    targetOwnerId: 'entry-owner',
+    ownerLeaseGeneration: 1n
+  };
+
+  const resolver = new ZLinkAuthoritySpotRouteResolver(
+    {
+      async readAuthority() {
+        authReads++;
+        const g = gates.shift();
+        if (g) {
+          g.entered.resolve();
+          await g.release.promise;
+        }
+        return { kind: 'missing' };
+      }
+    },
+    (mesh) => `router-${mesh}`,
+    {
+      async resolve() {
+        fallbackCalls++;
+        if (fallbackCalls === 1) return entryTarget;
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'second fallback unavailable'
+        );
+      }
+    },
+    {
+      async ownerTokenLeaseDeadlineMs() {
+        return nowMs + 300_000;
+      }
+    },
+    15_000,
+    () => {
+      clock.tick();
+      return nowMs;
+    }
+  );
+
+  const gate1 = enqueueGate();
+  const gate2 = enqueueGate();
+  const callers = Array.from({ length: 8 }, () => resolver.resolve('entry-spot-fail-second'));
+  const allSettled = Promise.allSettled(callers);
+
+  await gate1.entered.promise;
+  await clock.waitForCalls(8);
+  await flushMicrotasks();
+  gate1.release.resolve();
+
+  await gate2.entered.promise;
+  await clock.waitForCalls(15);
+  await flushMicrotasks();
+  gate2.release.resolve();
+
+  const settled = await allSettled;
+  const fulfilled = settled.filter((s) => s.status === 'fulfilled');
+  const rejected = settled.filter((s) => s.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(fulfilled[0].value.targetOwnerId, 'entry-owner');
+  assert.equal(fulfilled[0].value.spotKind, ZLinkSpotKind.Entry);
+  assert.equal(rejected.length, 7);
+  for (const r of rejected) {
+    assert.equal(r.reason.kind, ZLinkFrameworkErrorKind.Unavailable);
+    assert.match(r.reason.message, /second fallback unavailable/);
+  }
+  assert.equal(authReads, 2);
+  assert.equal(fallbackCalls, 2);
 });
