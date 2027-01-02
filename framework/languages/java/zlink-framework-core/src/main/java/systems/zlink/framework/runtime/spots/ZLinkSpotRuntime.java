@@ -6328,21 +6328,34 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot> actorDispatchTargetFor(
             String actorId) {
-        return actorSessions
-                .localActorAsync(actorId)
+        return dispatchSnapshot(
+                actorSessions, actorId, this::spotSurfaceFor, spotLifecycle::firstEntrySpot);
+    }
+
+    static CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot> dispatchSnapshot(
+            ZLinkActorSessionCoordinator sessions,
+            String actorId,
+            Function<String, Object> resolver,
+            Supplier<Object> fallback) {
+        return sessions.dispatchLocationAsync(actorId)
                 .thenApply(
-                        found -> {
-                            if (found.isEmpty()) {
+                        location -> {
+                            if (location == null) {
                                 return new ZLinkActorDispatchTarget.ActivationSnapshot(null, null);
                             }
-                            ZLinkActor actor = found.orElseThrow();
+                            Object surface = resolver.apply(location.spotId());
                             return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                    currentActorDispatchTarget(actor), actor.context());
+                                    dispatchTargetForSurface(
+                                            surface == null ? fallback.get() : surface),
+                                    location.incarnation());
                         });
     }
 
     private ZLinkActorDispatchTarget currentActorDispatchTarget(ZLinkActor actor) {
-        Object surface = localActorSpotSurface(actor);
+        return dispatchTargetForSurface(localActorSpotSurface(actor));
+    }
+
+    private static ZLinkActorDispatchTarget dispatchTargetForSurface(Object surface) {
         if (surface instanceof ZLinkSpot<?> spot
                 && spot.context() instanceof DefaultSpotContext context) {
             return context.actorDispatchTarget();
@@ -6441,14 +6454,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private Optional<Object> actorTimerContext(String actorId, boolean required) {
-        Optional<ZLinkActor> actor = actorSessions.localActor(actorId);
-        if (actor.isEmpty()) {
+        var location = actorSessions.dispatchLocation(actorId);
+        if (location == null) {
             if (required) {
                 throw new IllegalStateException("Actor timer owner is unavailable: " + actorId);
             }
             return Optional.empty();
         }
-        Object surface = localActorSpotSurface(actor.orElseThrow());
+        Object surface = spotSurfaceFor(location.spotId());
+        if (surface == null) surface = spotLifecycle.firstEntrySpot();
         if (surface instanceof ZLinkSpot<?> spot
                 && spot.context() instanceof DefaultSpotContext context) {
             return Optional.of(context);

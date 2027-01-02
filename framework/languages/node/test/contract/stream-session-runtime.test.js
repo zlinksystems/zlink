@@ -3242,6 +3242,70 @@ for (const reason of [0, 3, 4, 5]) {
   }
 }
 
+for (const rawReason of [6, 999, (1n << 32n) + 3n]) {
+  for (const addressing of ['routingId', 'endpoint', 'deferred', 'readyQueue']) {
+    test(`DISCONNECTED maps unknown reason ${rawReason} to Unknown (addressing=${addressing}) once before close`, async (t) => {
+      const { ZLinkDisconnectReason } = require('../../packages/framework/dist');
+      const callbacks = [];
+      const counts = [];
+      let monitorHandler;
+      const socket = new FakeStreamSocket();
+      const runtime = createStreamRuntime({
+        socket,
+        monitor: { onEvent(handler) { monitorHandler = handler; } },
+        metrics: {
+          change() {},
+          count(name, value, labels) { counts.push({ name, value, labels }); }
+        },
+        sessionFactory(context) {
+          return {
+            context,
+            async onError(ctx, error) { callbacks.push(error); },
+            async onDisconnected() { callbacks.push('disconnected'); }
+          };
+        }
+      });
+      t.after(() => runtime.dispose());
+      runtime.start();
+      const event = {
+        nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+        value: BigInt(rawReason),
+        routingId: addressing === 'routingId' ? 'reason-session' : undefined,
+        localAddr: addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
+        remoteAddr: addressing === 'endpoint' ? 'tcp://remote-reason' : undefined
+      };
+      if (addressing === 'readyQueue') {
+        monitorHandler({
+          nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+          readyEdge: true, value: 1n, routingId: 'reason-session',
+          localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
+        });
+        socket.emitPacket('reason-session', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
+        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'ready metadata');
+      } else {
+        runtime.markConnected('reason-session',
+          'tcp://local-reason',
+          addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      monitorHandler(event);
+      monitorHandler(event);
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(callbacks.length, 2);
+      assert.equal(callbacks[0].error, 'transportError');
+      assert.equal(Object.hasOwn(callbacks[0], 'disconnectReason'), true);
+      assert.equal(callbacks[0].disconnectReason, ZLinkDisconnectReason.Unknown);
+      assert.equal(callbacks[1], 'disconnected');
+      assert.equal(runtime.findSession('reason-session'), undefined);
+      assert.deepEqual(counts.filter(x => x.name === 'zlink.stream.connections.closed'), [{
+        name: 'zlink.stream.connections.closed', value: 1,
+        labels: { transport: 'tcp', close_reason: 'transport_error' }
+      }]);
+    });
+  }
+}
+
 test('ConnectionReady without a local endpoint closes the unresolved session without dispatch', async (t) => {
   const socket = new FakeStreamSocket();
   const errors = [];
