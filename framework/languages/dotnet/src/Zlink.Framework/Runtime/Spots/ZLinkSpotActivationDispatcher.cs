@@ -20,6 +20,7 @@ internal sealed class ZLinkSpotActivationDispatcher
     private readonly Func<ZLinkSpotHandlerInvoker> handlerInvoker;
     private readonly IZLinkBackendSpot nativeSpot;
     private readonly ZLinkFrameworkRuntime runtime;
+    private readonly string spotId;
     private readonly ZLinkSpotSubscriptionRegistry subscriptions;
 
     public ZLinkSpotActivationDispatcher(
@@ -40,6 +41,7 @@ internal sealed class ZLinkSpotActivationDispatcher
         this.runtime = runtime;
         this.nativeSpot = nativeSpot;
         this.channelName = channelName;
+        this.spotId = spotId;
         this.actors = actors;
         this.subscriptions = subscriptions;
         this.handlerInvoker = handlerInvoker;
@@ -623,7 +625,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                             : ZLinkDispatchErrorAction.Drop,
                         header.MessageName,
                         channelName,
-                        SpotId: received.SpotId,
+                        SpotId: spotId,
                         CorrelationId: header.CorrelationId,
                         Exception: error
                     )
