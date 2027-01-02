@@ -635,7 +635,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             string mesh,
             AdvancingTimeProvider storeClock,
             AdvancingTimeProvider sourceClock,
-            ZLinkInMemoryProviderLocationStore rawStore,
+            ZLinkInMemoryLocationStore rawStore,
             ControlledStore sourceControl,
             NodeHost source,
             NodeHost target
@@ -653,7 +653,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
         internal string Mesh { get; }
         internal AdvancingTimeProvider StoreClock { get; }
         internal AdvancingTimeProvider SourceClock { get; }
-        internal ZLinkInMemoryProviderLocationStore RawStore { get; }
+        internal ZLinkInMemoryLocationStore RawStore { get; }
         internal ControlledStore SourceControl { get; }
         internal NodeHost Source { get; }
         internal NodeHost Target { get; }
@@ -663,7 +663,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             var mesh = $"zl252-repro-{Guid.NewGuid():N}"[..24];
             var storeClock = new AdvancingTimeProvider();
             var sourceClock = new AdvancingTimeProvider();
-            var rawStore = new ZLinkInMemoryProviderLocationStore(storeClock);
+            var rawStore = new ZLinkInMemoryLocationStore(storeClock);
             var sourceControl = new ControlledStore(rawStore);
 
             // Start source first and create actors so placement on source is deterministic.

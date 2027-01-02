@@ -1092,7 +1092,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (spotManager === undefined || actorManager === undefined) {
       return { targetCommittedCount: 0 };
     }
-    const sourceOwner = this.options.currentOwner?.();
+    const sourceOwner = this.options.currentOwner();
     const groupedActorIds = new Set<string>();
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
@@ -2641,7 +2641,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       this.options.diagnosticLease?.()
     );
     const retainSourceForActorJoin = profile !== undefined;
-    const effectiveSourceOwner = sourceOwner ?? this.options.currentOwner?.();
+    const effectiveSourceOwner = sourceOwner ?? this.options.currentOwner();
     if (!retainSourceForActorJoin && state.isExecutionDiscarded) {
       throw this.createDiscardedActorRelocationError(state, effectiveSourceOwner);
     }
@@ -7878,7 +7878,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private isSourceOwnerLeaseLost(sourceOwner?: ZLinkLocationOwnerToken): boolean {
     if (this.options.cleanupLeaseUsable?.() === false) return true;
     if (sourceOwner === undefined) return false;
-    const current = this.options.currentOwner?.();
+    const current = this.options.currentOwner();
     return (
       current === undefined ||
       current.ownerId !== sourceOwner.ownerId ||

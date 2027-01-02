@@ -32,6 +32,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -717,7 +719,7 @@ final class ZLinkRelocationDiscardedObjectTest {
     private static final class Cluster implements AutoCloseable {
         final String mesh;
         final AtomicLong sourceMonoNanos;
-        final ZLinkInMemoryProviderLocationStore rawStore;
+        final ZLinkInMemoryLocationStore rawStore;
         final ControlledStore sourceControl;
         final NodeHost source;
         final NodeHost target;
@@ -725,7 +727,7 @@ final class ZLinkRelocationDiscardedObjectTest {
         Cluster(
                 String mesh,
                 AtomicLong sourceMonoNanos,
-                ZLinkInMemoryProviderLocationStore rawStore,
+                ZLinkInMemoryLocationStore rawStore,
                 ControlledStore sourceControl,
                 NodeHost source,
                 NodeHost target) {
@@ -742,7 +744,7 @@ final class ZLinkRelocationDiscardedObjectTest {
             var sourceMonoNanos = new AtomicLong(System.nanoTime() - Duration.ofMinutes(5).toNanos());
             var targetMonoNanos = new AtomicLong(System.nanoTime());
             var rawStore =
-                    new ZLinkInMemoryProviderLocationStore(
+                    ZLinkInMemoryLocationStoreTestAccess.create(
                             Clock.fixed(Instant.now(), ZoneOffset.UTC));
             var sourceControl = new ControlledStore(rawStore);
 
