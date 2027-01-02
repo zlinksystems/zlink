@@ -818,11 +818,16 @@ registered once on the root or connector instance, not per message.
 
 A host using a classic fanout publisher participating in automatic discovery, an endpoint-
 less fanout subscriber, or the Object Client/Server role explicitly registers a location
-store. The only official production store is the
-[etcd provider](../05-location-relocation/07-location-store-etcd.en.md), provided as a separate package.
-The application builds a store instance and passes it to the root's general location-store registration API. The addresses and
-the namespace are configured when the store instance is built. A
-process-local in-memory store can only be used in contract tests within one process.
+store. The application builds a store instance and passes it to the root's general location-store
+registration API. There are two official stores, chosen by the server layout.
+
+| Server layout | Official store | Provided by |
+|---|---|---|
+| Several processes find each other | The [etcd provider](../05-location-relocation/07-location-store-etcd.en.md). The addresses and the namespace are configured when the instance is built. | A separate package |
+| Every role runs in one process | The [in-memory provider](../05-location-relocation/02-location-store.en.md#71-the-official-in-memory-provider). It has nothing to configure and needs no external program. | The base Framework package |
+
+When no store is registered, the framework doesn't fall back to the in-memory provider. Startup fails under the
+conditions below.
 
 A host with object role `None` that only uses manual peer can configure a MeshNode without
 a store. The Location Store is the only Store that Actor/Spot relocation and Instance Spot cold

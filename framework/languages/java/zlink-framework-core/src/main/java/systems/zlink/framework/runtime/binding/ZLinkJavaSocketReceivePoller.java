@@ -50,6 +50,8 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     private boolean sendReadyEnabled = true;
     // The last wait reported POLLOUT. The receive owner writes and reads it.
     private boolean sendReady;
+    // The last wait reported MONITOR_SLOT POLLIN. The receive owner writes and reads it.
+    private boolean monitorReady;
     private volatile boolean registered;
     private volatile boolean closed;
     // Last physical timer registration; null means an explicit owner notification is pending.
@@ -158,6 +160,10 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
 
     boolean sendReady() {
         return sendReady;
+    }
+
+    boolean monitorReady() {
+        return monitorReady;
     }
 
     synchronized void setReadableEnabled(boolean enabled) {
@@ -272,6 +278,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
         int count = poller.wait(events, timeout);
         int ready = 0;
         sendReady = false;
+        monitorReady = false;
         for (int index = 0; index < count; index++) {
             if (events.sourceKind(index) == PollSourceKind.TIMER
                     && events.slot(index) == WAKE_SLOT) {
@@ -280,6 +287,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
             }
             if (events.sourceKind(index) == PollSourceKind.SOCKET
                     && events.slot(index) == MONITOR_SLOT) {
+                monitorReady = true;
                 ready |= MONITOR_READY;
                 continue;
             }

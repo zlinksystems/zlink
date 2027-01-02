@@ -68,6 +68,28 @@ holds is released only after ending the dependent runtime and
 in-progress operations first. The provider manages when the connection
 the Store uses is closed.
 
+### 1.1 In-Memory Location Store
+
+```cpp
+namespace zlink::framework {
+
+class in_memory_location_store_t final : public location_store_t {
+public:
+    in_memory_location_store_t();
+    ~in_memory_location_store_t() override;
+};
+
+} // namespace zlink::framework
+```
+
+An application that runs every role in one process registers it. The Framework target owns it, and
+`<zlink/framework.hpp>` includes it. It has no options and can't be copied or moved. Its behavior is defined by
+[the official in-memory provider](../../../05-location-relocation/02-location-store.en.md#71-the-official-in-memory-provider).
+
+```cpp
+options.add_location_store(std::make_shared<in_memory_location_store_t>());
+```
+
 ## 2. Location Store
 
 ```cpp

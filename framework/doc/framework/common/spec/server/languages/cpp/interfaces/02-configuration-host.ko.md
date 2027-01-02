@@ -409,7 +409,7 @@ options.handlers()
 ```
 
 자동 peer discovery를 사용하면 등록된 `location_store_t` provider에서 같은 [MeshName](../../../00-foundation/02-glossary.ko.md#meshname)의
-MeshNode descriptor를 찾는다. 공식 provider는 etcd package다.
+MeshNode descriptor를 찾는다. 여러 process가 서로를 찾을 때 쓰는 공식 provider는 etcd package다.
 수동 peer는 `peer_connections().connect(endpoint)` 또는 expected RID를 함께 받는 overload로
 등록한다. fanout subscriber의 endpoint 목록은 RouteMesh peer intent와 별도다.
 
@@ -679,7 +679,7 @@ Host startup이 끝나면 registry는 바뀌지 않는다. 이후 등록 시도�
 `http_options_builder_t`의 snapshot 생성과 validation 실행은 host startup 내부 책임이며 public
 interface가 아니다. application은 위 builder method로만 HTTP 설정을 구성한다.
 
-Location runtime을 사용하는 application은 만든 store instance를 `add_location_store(...)`로 등록한다. 공식 etcd Store도 이렇게 등록한다.
+Location runtime을 사용하는 application은 만든 store instance를 `add_location_store(...)`로 등록한다. 공식 etcd Store와 [메모리 Store](07-location-store.ko.md#11-메모리-location-store)도 이렇게 등록한다.
 `add_location_store<TStore>()`는 `TStore`가 `options_builder_type`을 제공할 때만 쓸 수 있고, 그 builder로 설정을 이어서 적는다.
 Application은 Location Store를 정확히 하나 등록한다.
 Location Store가 없거나 중복 등록되면

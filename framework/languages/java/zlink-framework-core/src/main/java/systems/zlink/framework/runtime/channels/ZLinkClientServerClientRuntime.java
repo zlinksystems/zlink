@@ -1190,7 +1190,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                     if (receiveStopped) {
                         break;
                     }
-                    boolean topologyDirty = drainMonitorEvents();
+                    boolean topologyDirty =
+                            (ready & ZLinkBackendDealerSocket.EVENT_MONITOR_READY) != 0
+                                    && drainMonitorEvents();
                     if ((ready & ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED) != 0
                             || topologyDirty) {
                         if (refreshAttemptsSnapshot()) {
