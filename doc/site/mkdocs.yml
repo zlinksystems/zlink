@@ -79,7 +79,9 @@ hooks:
   - hooks/quiet_i18n_instant.py
   - hooks/mermaid_size.py
   - hooks/repo_links.py
-  # 언어별 nav와 빌드된 페이지 URL로 루트 llms.txt를 만든다.
+  # 각 페이지 옆에 본문만 담은 Markdown(index.md)을 함께 낸다.
+  - hooks/markdown_twin.py
+  # 언어별 nav와 Markdown URL로 llms.txt와 언어별 전체 목록 파일을 만들고 링크를 검사한다.
   - hooks/llms_txt.py
 
 # `mkdocs serve`는 docs_dir 안만 감시한다. 페이지가 `--8<--`로 끌어다 쓰는 파일은

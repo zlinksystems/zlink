@@ -239,12 +239,16 @@ public final class ZLinkJsonMessageSerializer
             }
         }
 
-        private Stripe currentStripe() {
-            long h = Thread.currentThread().threadId();
+        static int stripeIndex(long threadId) {
+            long h = threadId;
             h ^= (h >>> 33);
             h *= 0xff51afd7ed558ccdL;
             h ^= (h >>> 33);
-            return stripes[(int) h & MASK];
+            return (int) h & MASK;
+        }
+
+        private Stripe currentStripe() {
+            return stripes[stripeIndex(Thread.currentThread().threadId())];
         }
 
         @SuppressWarnings("unchecked")
@@ -272,6 +276,14 @@ public final class ZLinkJsonMessageSerializer
         public void releasePooled(BufferRecycler pooled) {
             pool.offer(pooled);
         }
+    }
+
+    static int recyclerPoolStripeCount() {
+        return StripedPool.STRIPES;
+    }
+
+    static int recyclerPoolStripeIndex(long threadId) {
+        return StripedPool.stripeIndex(threadId);
     }
 
     private static final class StripedDecodeBufferPool {

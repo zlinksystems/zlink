@@ -18,6 +18,21 @@ internal sealed partial class ZLinkFrameworkRuntime
         return GetClientServerClientRuntime(channelName);
     }
 
+    internal bool TryResolveClientServerClientRuntime(
+        string channelName,
+        out ZLinkClientServerClientRuntime? clientRuntime
+    )
+    {
+        if (!UsesClientServerClientPath(channelName))
+        {
+            clientRuntime = null;
+            return false;
+        }
+
+        clientRuntime = GetClientServerClientRuntime(channelName);
+        return true;
+    }
+
     internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
         string channelName,
         Message record,
