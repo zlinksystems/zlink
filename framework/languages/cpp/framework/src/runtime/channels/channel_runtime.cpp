@@ -2014,6 +2014,9 @@ task_t<void> route_client_t::submit_spot_id_send_erased (
     /* The frame owns the resolver it starts with: a late terminal may run after
      * the caller observed its result and released the resolver's owner. */
     const auto resolver = state && state->runtime ? state->runtime->spot_resolver : nullptr;
+    if (intent.instance && detail::is_framework_entry_spot_id (target))
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "Instance Spot ID uses the reserved Entry Spot format");
     if (!resolver) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "Spot location resolver is not configured");
@@ -2080,6 +2083,9 @@ task_t<void> route_client_t::submit_spot_id_request_reply_message_erased (
         const auto state = state_ref;
         // Frame-owned resolver, as in submit_spot_id_send_erased.
         const auto resolver = state && state->runtime ? state->runtime->spot_resolver : nullptr;
+        if (intent.instance && detail::is_framework_entry_spot_id (target))
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Instance Spot ID uses the reserved Entry Spot format");
         if (!resolver) {
             throw framework_exception_t (framework_error_kind_t::not_configured,
                                          "Spot location resolver is not configured");

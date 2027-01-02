@@ -48,7 +48,7 @@ spot_id_t new_entry_spot_id (std::string_view diagnostic_prefix)
 bool is_framework_entry_spot_id (std::string_view value) noexcept
 {
     const auto marker = value.rfind (entry_spot_marker);
-    if (marker == std::string_view::npos
+    if (marker == 0 || marker == std::string_view::npos
         || value.size () - marker - entry_spot_marker.size () != uuid_text_length)
         return false;
     const auto uuid = value.substr (marker + entry_spot_marker.size ());

@@ -47,6 +47,10 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
           _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
         co_return result_t<spot_create_result_t>::failure (
           *admission, "User Spot creation is unavailable in the current host state");
+    if (spot_id && detail::is_framework_entry_spot_id (*spot_id))
+        co_return result_t<spot_create_result_t>::failure (
+          framework_error_kind_t::invalid_operation,
+          "caller-provided SpotId uses the reserved Entry Spot format");
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     if (!_location_store)
@@ -75,11 +79,6 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
         catch (const std::invalid_argument &error) {
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::not_configured, error.what ());
-        }
-        if (!exclusive && detail::is_framework_entry_spot_id (*spot_id)) {
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured,
-              "caller-provided SpotId uses the reserved Entry Spot format");
         }
     }
 

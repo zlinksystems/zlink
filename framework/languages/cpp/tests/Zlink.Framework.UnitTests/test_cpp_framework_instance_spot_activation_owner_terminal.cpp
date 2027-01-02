@@ -175,10 +175,24 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
       });
 
     auto client = builder.route_client (serializers);
+    const auto reserved = "host-entry-00000000-0000-4000-8000-000000000001";
+    const auto sent =
+      client.send_to_spot (reserved, event_t{1}).instance_spot ("quest").async ().result ();
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::invalid_operation, sent.error_kind ());
+    const auto requested = client.request_to_spot (reserved, request_t{1})
+                             .instance_spot ("quest")
+                             .async<reply_t> ()
+                             .result ();
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::invalid_operation,
+               requested.error_kind ());
+    EXPECT_EQ (0, resolver.reads.load ());
+    EXPECT_EQ (0, activations.load ());
+
+    const auto similar = "host-entry-00000000-0000-4000-A000-000000000001";
     EXPECT_FALSE (
-      client.send_to_spot ("missing", event_t{1}).instance_spot ("quest").async ().result ());
+      client.send_to_spot (similar, event_t{1}).instance_spot ("quest").async ().result ());
     EXPECT_FALSE (
-      client.send_to_spot ("missing", event_t{1}).instance_spot ("quest").async ().result ());
+      client.send_to_spot (similar, event_t{1}).instance_spot ("quest").async ().result ());
 
     EXPECT_EQ (2, resolver.reads.load ());
     EXPECT_EQ (2, activations.load ());
