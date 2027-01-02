@@ -139,8 +139,9 @@ class ZoneSpot implements ZLinkSpot<PlayerActor> {
     );
   }
 
-  async onLeaveActor(actor: PlayerActor): Promise<void> {
-    if (actor?.actorId == null) return;
+  onLeaveActor(actor: PlayerActor): Promise<void>;
+  async onLeaveActor(actor: PlayerActor | null): Promise<void> {
+    if (actor === null) return;
     const participant = this.actors.get(actor.actorId);
     if (participant?.actor !== actor) return;
     this.actors.delete(actor.actorId);

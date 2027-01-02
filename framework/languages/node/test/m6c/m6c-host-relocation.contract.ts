@@ -3701,15 +3701,23 @@ test('an expired source owner lease at the Restore deadline ends the unit as an 
   }
 });
 
-test('ActorJoin READY submit failure retains staging without automatic PREPARE resend', async (t) => {
+test('ActorJoin READY submit failure retains staging without automatic PREPARE resend', async () => {
   const harness = createActorJoinHostHarness({ readyResults: [SubmitResult.NotConnected] });
   harness.location.liveLeases.set('source-owner', 3n);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const compare = harness.location.compareExchangeAuthority.bind(harness.location);
+  harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
+    if (harness.location.settlingSource) await held;
+    return compare(key, expected, mutation);
+  };
   const relocation = harness.relocate();
   void relocation.catch(() => undefined);
   try {
     await harness.waitForReadyAttempt(1);
     harness.restoreSourceRoute();
-    await turn();
     assert.equal(harness.prepareFingerprints.length, 1);
     assert.equal(harness.events.filter((value) => value === 'ready:submit').length, 1);
     assert.equal(harness.location.commits, 0);
@@ -3717,7 +3725,7 @@ test('ActorJoin READY submit failure retains staging without automatic PREPARE r
     assert.equal(harness.location.aborts, 0);
     assert.equal(harness.targetActorManager.aborted, 0);
     assert(!harness.events.includes('source:rolled-back'));
-    harness.reachRestoreDeadline(t);
+    release();
     await assert.rejects(
       relocation,
       (error) =>
@@ -3726,6 +3734,7 @@ test('ActorJoin READY submit failure retains staging without automatic PREPARE r
     assert.equal(harness.location.preserves, 1);
     assert(harness.events.includes('source:rolled-back'));
   } finally {
+    release();
     await harness.dispose();
   }
 });
@@ -3760,7 +3769,10 @@ test('exact ActorJoin Prepare via public ingress reuses staging after an undeliv
 });
 
 test('ActorJoin target stage follows the source authority decision', async (t) => {
-  const harness = createActorJoinHostHarness({ readyResult: SubmitResult.NotConnected });
+  const harness = createActorJoinHostHarness({
+    readyResult: SubmitResult.NotConnected,
+    dropPrepareFailure: true
+  });
   harness.location.liveLeases.set('source-owner', 3n);
   harness.location.liveLeases.set('target-owner', 14n);
   let reportWarning!: () => void;
@@ -3779,7 +3791,7 @@ test('ActorJoin target stage follows the source authority decision', async (t) =
     assert.equal(harness.location.commits, 0);
     assert.equal(harness.targetActorManager.published, 0);
     harness.reachRestoreDeadline(t);
-    await assert.rejects(relocation, ZLinkBackendResultError);
+    await assert.rejects(relocation, /Restore deadline reached./);
     assert.equal(harness.location.preserves, 1);
     await harness.targetIdle();
     assert.equal(harness.targetActorManager.aborted, 1);
@@ -4041,6 +4053,8 @@ interface ActorJoinHarnessOptions {
   readonly commitSource?: () => Promise<void>;
   readonly holdAccepted?: boolean;
   readonly holdSourceLeave?: boolean;
+  readonly beforePrepareFailure?: () => void;
+  readonly dropPrepareFailure?: boolean;
   readonly readyResult?: number;
   readonly readyResults?: number[];
   readonly sourceLeaveResult?: number;
@@ -4675,6 +4689,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
                 );
               }
               if (result !== SubmitResult.Ok) {
+                options.beforePrepareFailure?.();
+                if (options.dropPrepareFailure) return result;
                 sourceRouteReady = false;
                 const failure = new ZLinkBackendResultError('request', RequestResult.NotConnected);
                 prepareFailures.push(failure);
@@ -4686,6 +4702,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         )
           .then(() => undefined)
           .catch((error) => {
+            if (options.dropPrepareFailure) return;
             deliveryErrors.push(error);
             if (options.readyResults === undefined) sourceSignal.abort(error);
             finish(() => reject(error));
@@ -6190,8 +6207,11 @@ for (const proof of [
   'replaced-lease',
   'foreign'
 ] as const) {
-  test(`started PREPARE failure with ${proof} source proof discards and never resumes`, async (t) => {
-    const harness = createActorJoinHostHarness({ readyResults: [SubmitResult.NotConnected] });
+  test(`started PREPARE failure with ${proof} source proof discards and never resumes`, async () => {
+    const harness = createActorJoinHostHarness({
+      readyResults: [SubmitResult.NotConnected],
+      beforePrepareFailure: () => injectFailure()
+    });
     harness.location.liveLeases.set('source-owner', 3n);
     const originalRead = harness.location.readAuthority.bind(harness.location);
     if (proof === 'replaced-lease') harness.location.liveLeases.set('source-owner', 4n);
@@ -6203,10 +6223,7 @@ for (const proof of [
         leaseExpiresAt: new Date(42),
         storeNow: new Date(42)
       });
-    const relocation = harness.relocate();
-    void relocation.catch(() => undefined);
-    try {
-      await harness.waitForReadyAttempt(1);
+    function injectFailure() {
       if (proof === 'authority-missing')
         harness.location.readAuthority = async () =>
           ({ kind: 'missing', storeNow: new Date() }) as never;
@@ -6217,7 +6234,11 @@ for (const proof of [
             ownerId: 'foreign-owner',
             ownerLeaseGeneration: 9n
           }) as never;
-      harness.reachRestoreDeadline(t);
+    }
+    const relocation = harness.relocate();
+    void relocation.catch(() => undefined);
+    try {
+      await harness.waitForReadyAttempt(1);
       await assert.rejects(
         relocation,
         (error) => error instanceof Error && error.name === 'ServiceRelocationAuthorityError'
@@ -6471,7 +6492,14 @@ for (const terminal of ['Store validation error', 'source disposal'] as const) {
   test(`uncertain PREPARE settlement ${terminal} never reopens real source FIFO`, async () => {
     const harness = createActorJoinHostHarness({
       realSourceCapture: true,
-      readyResults: [SubmitResult.NotConnected]
+      readyResults: [SubmitResult.NotConnected],
+      beforePrepareFailure: () => {
+        if (terminal === 'Store validation error')
+          harness.location.readAuthority = async () => {
+            throw failure;
+          };
+        else void harness.stopSource();
+      }
     });
     harness.location.liveLeases.set('source-owner', 3n);
     const failure = new TypeError('invalid Store authority read');
@@ -6479,11 +6507,6 @@ for (const terminal of ['Store validation error', 'source disposal'] as const) {
     void relocation.catch(() => undefined);
     try {
       await harness.waitForReadyAttempt(1);
-      if (terminal === 'Store validation error')
-        harness.location.readAuthority = async () => {
-          throw failure;
-        };
-      else await harness.stopSource();
       await assert.rejects(relocation, (error) =>
         terminal === 'Store validation error'
           ? error === failure

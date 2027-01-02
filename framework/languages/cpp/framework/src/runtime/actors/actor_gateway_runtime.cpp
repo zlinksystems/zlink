@@ -1362,6 +1362,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           using mode_t =
             detail::actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t;
           const auto legacy_sink = native_session ? nullptr : sink;
+          // Only reliable sends share the reply barrier. Each unreliable channel
+          // retains its own submission order within the same binding.
+          queue_key.channel = channel;
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, queue_key.actor_id,
             {[before_dispatch = std::move (before_dispatch), sink = std::move (sink),

@@ -977,7 +977,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(10)
             );
 
-            // Stop the only server, drain with no ready server so the active send epoch is canceled and rotated.
+            // Disconnect the dealer explicitly so a stale writable route cannot admit the send.
+            clientTransport.RemoveManual(endpoint);
             await serverRuntime.StopAsync(CancellationToken.None);
             await WaitUntilAsync(
                 clientTransport,
@@ -988,6 +989,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var drainedSend = clientTransport
                 .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
                 .AsTask();
+            Assert.False(drainedSend.IsCompleted);
             draining.Cancel();
             Assert.Equal(
                 ZLinkOneWaySubmitStatus.Shutdown,

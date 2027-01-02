@@ -680,7 +680,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             > ObserveReceipt,
             Func<ValueTask<TimeSpan?>> OwnerAdmissionDeadline,
             TimeProvider Clock
-        )? sourceMembership = null
+        )? sourceMembership = null,
+        bool preserveImmediately = false
     )
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(
@@ -705,7 +706,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 //  that settle the attempt. The source lease still bounds settlement
                 //  (location runtime §6.1).
                 var settleNow =
-                    cancellationToken.IsCancellationRequested
+                    preserveImmediately
+                    || cancellationToken.IsCancellationRequested
                     || clock.GetElapsedTime(0) >= restoreDeadline;
                 var token = settleNow ? stopDeadline : attempt.Token;
                 ZLinkAuthorityReadResult? read = null;

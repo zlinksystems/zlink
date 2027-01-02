@@ -383,6 +383,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (deleted) {
       this.tracker.finishReservation(reservation.token);
     } else {
+      // The caller has now discarded the local instance. Only now may renewal free its ID.
+      if (this.tracker.releaseUnconfirmedReservation(reservation.token)) return;
       this.tracker
         .track(
           { kind: 'instance_spot', globalId: target.targetSpotId },

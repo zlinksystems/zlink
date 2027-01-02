@@ -3978,10 +3978,12 @@ test('Instance Spot host shutdown keeps a fenced Delete conflict and completes c
   await assert.rejects(makeClaims().release('mesh', 'spot-a'));
 });
 
-test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
-  const started = Date.now();
+test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
   let aborted = false;
-  await withLocalSpotClosingDeadline(
+  let settled = false;
+  let callbackCompleted = false;
+  const closing = withLocalSpotClosingDeadline(
     (deadline) =>
       invokeSpotClosing(
         async (_context, cleanupSignal) => {
@@ -3993,14 +3995,24 @@ test('Spot closing deadline aborts cleanup and stops waiting for a stuck callbac
             { once: true }
           );
           await new Promise<void>(() => undefined);
+          callbackCompleted = true;
         },
         ZLinkSpotCloseReason.ExplicitClose,
         deadline
       ),
     5
-  );
+  ).then(() => {
+    settled = true;
+  });
+  t.mock.timers.tick(4);
+  await Promise.resolve();
+  assert.equal(aborted, false);
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await closing;
   assert.equal(aborted, true);
-  assert.ok(Date.now() - started < 100);
+  assert.equal(settled, true);
+  assert.equal(callbackCompleted, false);
 });
 
 test('exact User Spot manager call is single-use and returns the committed SpotRef', async () => {
@@ -4024,21 +4036,30 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
   let published = false;
   const manager = new ZLinkPublicSpotManager({
     local: {
-      async getOrCreateWithAuthority(_mesh: string, _type: typeof RoomSpot, spotId: string) {
-        assert.equal(staged, true);
-        assert.equal(published, false);
-        created++;
-        return { spotId, state: ZLinkSpotCreateState.Created };
-      },
-      beginUserSpotPublication() {
+      beginUserSpotCreation(_mesh: string, spotId: string) {
         staged = true;
-      },
-      publishUserSpot() {
-        published = true;
-        staged = false;
-      },
-      abortUserSpotPublication() {
-        staged = false;
+        const discard = () => {
+          staged = false;
+        };
+        return {
+          discard,
+          async materialize() {
+            assert.equal(staged, true);
+            assert.equal(published, false);
+            created++;
+            return {
+              spotId,
+              state: ZLinkSpotCreateState.Created,
+              publication: {
+                publish() {
+                  published = true;
+                  staged = false;
+                },
+                abort: discard
+              }
+            };
+          }
+        };
       },
       async close() {
         return true;

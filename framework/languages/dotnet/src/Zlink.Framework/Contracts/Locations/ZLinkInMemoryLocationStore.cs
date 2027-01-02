@@ -270,7 +270,7 @@ public sealed class ZLinkInMemoryLocationStore : IZLinkLocationStore
             if (firstNextOffset < allItems.Length)
             {
                 var id = Guid.NewGuid().ToString("N");
-                var snapshot = new Snapshot(id, prefix, allItems, now, now + ScanRetention);
+                var snapshot = new Snapshot(id, prefix, allItems, now, Now() + ScanRetention);
                 var node = _snapshotList.AddLast(snapshot);
                 _snapshots[id] = node;
                 firstNext = new ZLinkStoreScanCursor(

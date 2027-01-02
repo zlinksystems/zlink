@@ -655,15 +655,21 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
 
   private async finalizeActorState(
     state: ZLinkActorRuntimeState | undefined,
-    authorityAbsent = false
-  ): Promise<void> {
-    if (state === undefined) return;
+    authorityAbsent = false,
+    onDetached?: () => void
+  ): Promise<boolean> {
+    if (state === undefined) return false;
+    let detached = false;
     try {
       await this.disposeActorHandlers(state);
     } finally {
       state.clearAfterDestroy(authorityAbsent);
-      this.detachActorStateRegistration(state);
+      detached = this.detachActorStateRegistration(state);
+      if (detached) {
+        onDetached?.();
+      }
     }
+    return detached;
   }
 
   private detachActorStateRegistration(state: ZLinkActorRuntimeState): boolean {
@@ -682,8 +688,9 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     try {
       await this.options.actorDestroyedCleanup?.(actorId);
     } finally {
-      await this.finalizeActorState(state, true);
-      this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
+      await this.finalizeActorState(state, true, () => {
+        this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
+      });
     }
   }
 
@@ -859,21 +866,26 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     const state = this.states.get(actorId);
     if (state === undefined) return;
     const ref = state.nativeActorRef;
-    if (ref !== undefined && ref.generation !== objectGeneration) return;
+    if (ref === undefined || ref.generation !== objectGeneration) return;
+    const actor = state.actor;
     const nativeNode =
       this.options.nativeActorNodeProvider?.(state.meshName) ?? this.options.nativeActorNode;
     try {
-      if (nativeNode !== undefined && ref !== undefined) {
+      if (actor !== undefined) {
+        this.options.discardActorActivation?.(
+          actor,
+          createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            `Actor '${actorId}' creation was rolled back.`
+          )
+        );
+      }
+      if (nativeNode !== undefined) {
         await nativeNode.destroyActor(ref, 0);
         state.markNativeActorDestroyed(ref);
       }
-      if (state.actor !== undefined) {
-        await disposeLifecycleHandlers(state.actor, this.detachedTaskRunner);
-      }
     } finally {
-      await this.options.actorDestroyedCleanup?.(actorId);
-      state.clearAfterDestroy();
-      this.states.delete(actorId);
+      await this.finalizeRolledBackActor(actorId, state);
     }
   }
 
