@@ -11,11 +11,11 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory;
 
 import java.time.Duration;
@@ -33,10 +33,7 @@ final class StartupFailureTest {
     @Test
     void applicationBeanInjectsPublicRuntimeProviderAndObservesServing() throws Exception {
         try (var context =
-                context(
-                        new ZLinkInMemoryProviderLocationStore(),
-                        "inproc://public-runtime-status",
-                        null)) {
+                context(new ZLinkInMemoryLocationStore(), "inproc://public-runtime-status", null)) {
             context.registerBean(PublicRuntimeConsumer.class);
             context.refresh();
             var runtime = context.getBean(PublicRuntimeConsumer.class).runtime().getObject();
@@ -53,7 +50,7 @@ final class StartupFailureTest {
 
     @Test
     void routingIdConflictFailsContextRefresh() throws Exception {
-        ZLinkLocationStore store = new ZLinkInMemoryProviderLocationStore();
+        ZLinkLocationStore store = new ZLinkInMemoryLocationStore();
         try (var owner = context(store, "inproc://startup-owner", FIXED_RID);
                 var conflict = context(store, "inproc://startup-conflict", FIXED_RID)) {
             owner.refresh();
@@ -65,7 +62,7 @@ final class StartupFailureTest {
     @Test
     void successfulRefreshWaitsForRuntimeStartup() {
         try (var context =
-                context(new ZLinkInMemoryProviderLocationStore(), "inproc://startup-ready", null)) {
+                context(new ZLinkInMemoryLocationStore(), "inproc://startup-ready", null)) {
             context.refresh();
             assertTrue(context.getBean(ZLinkFrameworkRuntime.class).isReady());
         }

@@ -230,7 +230,7 @@ public sealed class PreReadyLogicalMulticastTests
             services.AddSingleton(probe);
             services.AddZLinkFramework(options =>
             {
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddLocationStore(new ZLinkInMemoryLocationStore());
                 var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
                 mesh.Channel(MeshName).Server();
                 mesh.Objects()
@@ -342,7 +342,7 @@ public sealed class PreReadyLogicalMulticastTests
 
     private sealed class ReadyStore(Probe probe) : IZLinkLocationStore
     {
-        private readonly IZLinkLocationStore _inner = new ZLinkInMemoryProviderLocationStore();
+        private readonly IZLinkLocationStore _inner = new ZLinkInMemoryLocationStore();
         private int _readyWrites;
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(

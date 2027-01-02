@@ -18,14 +18,14 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 
@@ -48,7 +48,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
         var draining = new AtomicBoolean();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
             awaitStartupLeasePublication(location);
@@ -135,7 +135,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
     @Test
     void replyRowRenewalFailureLeavesOwnerAdmissionOpenAndRetriesNextCycle() throws Exception {
         UUID relocationId = UUID.randomUUID();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var attempts = new AtomicInteger();
         var firstAttempt = new CompletableFuture<Void>();
         var retried = new CompletableFuture<Void>();
@@ -189,7 +189,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
     @Test
     void writerCycleLeavesUnreadableReplyValueVersionAndExpiryIntact() {
         UUID relocationId = new UUID(1, 2);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
         var key =
                 ZLinkRelocationReplyRow.key(
@@ -236,7 +236,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
         var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
         var operation = "00000000000000000000000000000001";
         var key = ZLinkRelocationReplyRow.key(relocationId, source, operation);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
             var retire =

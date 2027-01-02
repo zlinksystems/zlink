@@ -11,12 +11,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task PreparedAggregateAcceptsNextAttemptForSameTarget(bool provider)
     {
-        var backing = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var backing = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         IZLinkLocationRepository repository = provider
             ? new ZLinkProviderLocationRepository(backing)
-            : new ZLinkInMemoryLocationStore();
+            : new ZLinkInMemoryLocationRepository();
         var sourceOwner = await ClaimAsync(repository, "attempt-source");
         var targetOwner = await ClaimAsync(repository, "attempt-target");
         var source = Descriptor("attempt-source", sourceOwner);
@@ -237,7 +235,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task AbortedAggregateClearsMatchingRelocationAndInventory()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(backing);
         var (createKey, _, _, firstPrepared, _) = await PrepareAttemptReplacementFixtureAsync(
             repository
@@ -311,7 +309,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         // 1. Concurrent cleanup during commit -> Stale (not DataLost).
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var setupRepo = new ZLinkProviderLocationRepository(backing);
             var (createKey, _, _, firstPrepared, _) = await PrepareAttemptReplacementFixtureAsync(
                 setupRepo
@@ -342,7 +340,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         // 2. Concurrent cleanup during attempt replacement -> Conflict (not DataLost).
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var setupRepo = new ZLinkProviderLocationRepository(backing);
             var (_, _, _, firstPrepared, second) = await PrepareAttemptReplacementFixtureAsync(
                 setupRepo
@@ -368,7 +366,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         // 3. True corruption (prepared aggregate intact, root missing) -> DataLost for both.
         {
-            var backing = new ZLinkInMemoryProviderLocationStore();
+            var backing = new ZLinkInMemoryLocationStore();
             var repo = new ZLinkProviderLocationRepository(backing);
             var (createKey, _, _, firstPrepared, second) =
                 await PrepareAttemptReplacementFixtureAsync(repo);
@@ -391,7 +389,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task CommitStaleAfterNormalizedTargetCleanupAdoptsPublishedWithoutAbort()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(backing);
         var sourceOwner = await ClaimAsync(repository, "retry-source");
         var targetOwner = await ClaimAsync(repository, "retry-target");
@@ -515,7 +513,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task AbortedRelocationRetryDoesNotAdoptHigherGenerationNormalizedTarget()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(backing);
         var sourceOwner = await ClaimAsync(repository, "aba-source");
         var targetOwner = await ClaimAsync(repository, "aba-target");

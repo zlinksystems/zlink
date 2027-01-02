@@ -22,7 +22,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpot
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
 import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle
@@ -34,7 +34,7 @@ class KotlinActorDestroyTurnTest {
     fun getOrCreateAfterDestroyInTheSameHandlerIsRejected() = runBlocking {
         rejected = CompletableDeferred()
         val options = DefaultZLinkFrameworkOptions()
-        options.addLocationStore(ZLinkInMemoryLocationStore())
+        options.addLocationStore(ZLinkInMemoryLocationRepository())
         val mesh = options.addRouteMesh(MESH)
         mesh.listen("inproc://$MESH-${UUID.randomUUID()}")
         mesh.objects().server().addEntrySpot(Entry::class.java)

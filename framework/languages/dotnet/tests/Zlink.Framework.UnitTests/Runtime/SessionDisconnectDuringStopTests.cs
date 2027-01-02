@@ -37,7 +37,7 @@ public sealed class SessionDisconnectDuringStopTests
     )
     {
         var probe = new StopProbe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var actorHost = BuildActorHost(probe, locations, mode);
         await actorHost.StartAsync();
         using var sessionHost = await StartSessionHostAsync(probe, locations, actorHost);
@@ -144,7 +144,7 @@ public sealed class SessionDisconnectDuringStopTests
 
     private static IHost BuildActorHost(
         StopProbe probe,
-        ZLinkInMemoryProviderLocationStore locations,
+        ZLinkInMemoryLocationStore locations,
         ZLinkUserSpotExecutionMode mode
     )
     {
@@ -167,7 +167,7 @@ public sealed class SessionDisconnectDuringStopTests
 
     private static async Task<IHost> StartSessionHostAsync(
         StopProbe probe,
-        ZLinkInMemoryProviderLocationStore locations,
+        ZLinkInMemoryLocationStore locations,
         IHost actorHost
     )
     {

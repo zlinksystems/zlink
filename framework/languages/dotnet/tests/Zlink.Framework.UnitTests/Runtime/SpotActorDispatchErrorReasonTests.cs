@@ -28,7 +28,7 @@ public sealed class SpotActorDispatchErrorReasonTests
         await using var host = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             true,
             configureServices: services => services.AddTransient<ThrowingHandler>()
         );

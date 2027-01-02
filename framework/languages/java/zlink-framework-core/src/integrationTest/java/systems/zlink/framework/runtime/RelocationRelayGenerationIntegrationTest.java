@@ -35,7 +35,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -454,7 +454,7 @@ final class RelocationRelayGenerationIntegrationTest {
             ZLinkFrameworkRuntime source,
             ZLinkFrameworkRuntime client,
             ZLinkFrameworkRuntime target,
-            ZLinkInMemoryLocationStore store,
+            ZLinkInMemoryLocationRepository store,
             ZLinkAuthoritySnapshot before,
             CommitGate commit) {
         private CompletionStage<ZLinkFrameworkRelocationResult> start() {
@@ -475,7 +475,7 @@ final class RelocationRelayGenerationIntegrationTest {
         handled.clear();
         entrySpots.clear();
         joined = new CompletableFuture<>();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = start(SOURCE, store);
                 var client = start(CLIENT, store)) {
             awaitPeer(client, SOURCE);
@@ -546,8 +546,8 @@ final class RelocationRelayGenerationIntegrationTest {
         assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, await(joined));
     }
 
-    private static ZLinkAuthoritySnapshot authority(ZLinkInMemoryLocationStore store, Kind kind)
-            throws Exception {
+    private static ZLinkAuthoritySnapshot authority(
+            ZLinkInMemoryLocationRepository store, Kind kind) throws Exception {
         var key =
                 kind.spot()
                         ? ZLinkAuthorityKeyCodec.spot(SPOT_ID)
@@ -557,7 +557,8 @@ final class RelocationRelayGenerationIntegrationTest {
                 await(new ZLinkProviderLocationRepository(store).read(key, () -> false)));
     }
 
-    private static ZLinkFrameworkRuntime start(RoutingId rid, ZLinkInMemoryLocationStore store) {
+    private static ZLinkFrameworkRuntime start(
+            RoutingId rid, ZLinkInMemoryLocationRepository store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
@@ -662,7 +663,9 @@ final class RelocationRelayGenerationIntegrationTest {
         private volatile boolean armed;
 
         private ArrivalGate(
-                ZLinkFrameworkRuntime runtime, ZLinkInMemoryLocationStore store, RoutingId sender) {
+                ZLinkFrameworkRuntime runtime,
+                ZLinkInMemoryLocationRepository store,
+                RoutingId sender) {
             this.sender = sender;
             node = ZLinkFrameworkRuntimeTestAccess.meshNode(runtime, MESH);
             delegate =

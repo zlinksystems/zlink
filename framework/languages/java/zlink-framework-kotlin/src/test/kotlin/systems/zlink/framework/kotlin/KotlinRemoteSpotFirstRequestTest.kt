@@ -17,7 +17,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkSpot
 import systems.zlink.framework.spots.ZLinkSpotContext
 import systems.zlink.framework.spots.ZLinkSpotCreateState
@@ -30,7 +30,7 @@ class KotlinRemoteSpotFirstRequestTest {
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun freshObjectClientAwaitsItsFirstExistingRemoteSpotRequestOnce() = runBlocking {
         calls.set(0)
-        val locations = ZLinkInMemoryLocationStore()
+        val locations = ZLinkInMemoryLocationRepository()
         val owner = lifecycle(locations, "kotlin-owner", true)
         try {
             owner.start()
@@ -74,7 +74,7 @@ class KotlinRemoteSpotFirstRequestTest {
     }
 
     private fun lifecycle(
-        locations: ZLinkInMemoryLocationStore,
+        locations: ZLinkInMemoryLocationRepository,
         rid: String,
         server: Boolean,
     ): ZLinkFrameworkLifecycle {

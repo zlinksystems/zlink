@@ -30,7 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -140,7 +140,7 @@ final class ZLinkActorMultiMeshTest {
 
     @Test
     void sessionOwnerFenceGovernsConnectionClose() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var connected = new CompletableFuture<ZLinkSessionContext>();
         SESSION_CONNECTED.set(connected);
         try (var source = startPeer(store, "source-node", true);
@@ -229,7 +229,7 @@ final class ZLinkActorMultiMeshTest {
     }
 
     private static void assertSessionBindingEndsWithActor(boolean remote) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         String id = remote ? "remote-session-end" : "local-session-end";
         var connected = new CompletableFuture<ZLinkSessionContext>();
         var disconnected = new CompletableFuture<Void>();
@@ -430,7 +430,7 @@ final class ZLinkActorMultiMeshTest {
 
     @Test
     void routedActorRequestFailsWhenOnlyItsMeshNodeCloses(TestReporter reporter) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var handlerReached = new CompletableFuture<Void>();
         var heldReply = new CompletableFuture<Reply>();
         PING_ATTEMPTS.put("held-second-actor", handlerReached);
@@ -478,7 +478,7 @@ final class ZLinkActorMultiMeshTest {
     @Test
     void routedActorRequestWaitingForMeshConnectionFailsWhenThatMeshNodeCloses(
             TestReporter reporter) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var handlerReached = new CompletableFuture<Void>();
         PING_ATTEMPTS.put("unreachable-second-actor", handlerReached);
         try (var source = startPeer(store, "source-node");
@@ -532,7 +532,7 @@ final class ZLinkActorMultiMeshTest {
     @Test
     void hostShutdownEndsSecondMeshActorRequestWaitingForConnection(TestReporter reporter)
             throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = startPeer(store, "source-node");
                 var target = startPeer(store, "target-node")) {
             await(
@@ -572,7 +572,7 @@ final class ZLinkActorMultiMeshTest {
 
     @Test
     void hostShutdownEndsSentSecondMeshActorRequest(TestReporter reporter) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var handlerReached = new CompletableFuture<Void>();
         var heldReply = new CompletableFuture<Reply>();
         PING_ATTEMPTS.put("shutdown-sent-actor", handlerReached);
@@ -674,7 +674,7 @@ final class ZLinkActorMultiMeshTest {
 
     @Test
     void remoteSecondMeshBindingRoutesAcrossTheSessionOwnerMesh() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var firstConnected = new CompletableFuture<ZLinkSessionContext>();
         var secondConnected = new CompletableFuture<ZLinkSessionContext>();
         var secondDisconnected = new CompletableFuture<Void>();
@@ -843,7 +843,7 @@ final class ZLinkActorMultiMeshTest {
     void oneSessionCanRebindTheSameActorIdAcrossMeshes() throws Exception {
         var connected = new CompletableFuture<ZLinkSessionContext>();
         var disconnected = new CompletableFuture<Void>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         SESSION_CONNECTED.set(connected);
         SESSION_DISCONNECTED.set(disconnected);
         try (var host =
@@ -975,7 +975,7 @@ final class ZLinkActorMultiMeshTest {
 
     @Test
     void secondMeshRelocationPolicyAndFactoryAreSelectedForRemoteSpotJoin() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = startPeer(store, "source-node");
                 var target = startPeer(store, "target-node")) {
             ROOM_JOINED.set(new CompletableFuture<>());
@@ -1072,15 +1072,15 @@ final class ZLinkActorMultiMeshTest {
     }
 
     private static ZLinkFrameworkRuntime start(String... names) throws Exception {
-        return start(new ZLinkInMemoryLocationStore(), null, names);
+        return start(new ZLinkInMemoryLocationRepository(), null, names);
     }
 
     private static ZLinkFrameworkRuntime startWithSharedRid(String... names) throws Exception {
-        return start(new ZLinkInMemoryLocationStore(), null, true, names);
+        return start(new ZLinkInMemoryLocationRepository(), null, true, names);
     }
 
     private static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             ZLinkFrameworkRuntimeTestAccess.Construction construction,
             String... names)
             throws Exception {
@@ -1088,7 +1088,7 @@ final class ZLinkActorMultiMeshTest {
     }
 
     private static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             ZLinkFrameworkRuntimeTestAccess.Construction construction,
             boolean sharedRid,
             String... names)
@@ -1271,7 +1271,7 @@ final class ZLinkActorMultiMeshTest {
     }
 
     private static void awaitActorAuthorityRemoval(
-            ZLinkInMemoryLocationStore locations, String actorId) throws Exception {
+            ZLinkInMemoryLocationRepository locations, String actorId) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         ZLinkAuthorityReadResult observed = null;
         while (System.nanoTime() < deadline) {
@@ -1299,13 +1299,14 @@ final class ZLinkActorMultiMeshTest {
         throw new AssertionError("Actor authority removal was not observed");
     }
 
-    private static ZLinkFrameworkRuntime startPeer(ZLinkInMemoryLocationStore store, String nodeId)
-            throws Exception {
+    private static ZLinkFrameworkRuntime startPeer(
+            ZLinkInMemoryLocationRepository store, String nodeId) throws Exception {
         return startPeer(store, nodeId, false);
     }
 
     private static ZLinkFrameworkRuntime startPeer(
-            ZLinkInMemoryLocationStore store, String nodeId, boolean sharedRid) throws Exception {
+            ZLinkInMemoryLocationRepository store, String nodeId, boolean sharedRid)
+            throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var stream =

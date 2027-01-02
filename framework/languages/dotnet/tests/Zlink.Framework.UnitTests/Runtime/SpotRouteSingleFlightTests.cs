@@ -401,7 +401,7 @@ public sealed class SpotRouteSingleFlightTests
     private static async Task<Fixture> CreateFixtureAsync(ZLinkLocationOptions? options = null)
     {
         var time = new ManualTimeProvider();
-        var inner = new ZLinkInMemoryLocationStore(time);
+        var inner = new ZLinkInMemoryLocationRepository(time);
         await inner.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         await inner.ClaimLiveOwnerAsync(OwnerB, LeaseTtl);
         var store = new GatedAuthorityStore(inner);
@@ -418,7 +418,7 @@ public sealed class SpotRouteSingleFlightTests
     }
 
     private sealed record Fixture(
-        ZLinkInMemoryLocationStore Inner,
+        ZLinkInMemoryLocationRepository Inner,
         GatedAuthorityStore Store,
         ZLinkStoreLocationResolvers Resolvers,
         ManualTimeProvider Time
@@ -434,7 +434,7 @@ public sealed class SpotRouteSingleFlightTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class GatedAuthorityStore(ZLinkInMemoryLocationStore inner)
+    private sealed class GatedAuthorityStore(ZLinkInMemoryLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
         private readonly ConcurrentQueue<ReadGate> _gates = new();

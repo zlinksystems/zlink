@@ -57,7 +57,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
         var options =
                 new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
         options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("drain-join");
         node.listen("inproc://join-drain-" + System.nanoTime()).setRoutingId(NODE);
         node.objects()

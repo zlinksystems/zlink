@@ -17,7 +17,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -199,7 +199,7 @@ final class ZLinkUserSpotCreateCollisionTest {
     }
 
     private static final class CorruptCreationRequestStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         private final CompletableFuture<ZLinkStoreScanItem> reservation = new CompletableFuture<>();
 
         @Override
@@ -272,7 +272,7 @@ final class ZLinkUserSpotCreateCollisionTest {
     }
 
     private static final class GeneratedIdentityRead implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner;
+        private final ZLinkInMemoryLocationRepository inner;
         final AtomicBoolean armed = new AtomicBoolean();
         final CompletableFuture<ZLinkStoreKey> captured = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
@@ -281,7 +281,7 @@ final class ZLinkUserSpotCreateCollisionTest {
         private volatile ZLinkStoreKey capturedKey;
 
         GeneratedIdentityRead(Clock clock) {
-            inner = new ZLinkInMemoryLocationStore(clock);
+            inner = new ZLinkInMemoryLocationRepository(clock);
         }
 
         public CompletionStage<ZLinkStoreReadResult> read(

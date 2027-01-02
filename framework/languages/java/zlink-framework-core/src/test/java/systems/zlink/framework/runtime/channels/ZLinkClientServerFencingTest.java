@@ -39,7 +39,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadRes
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
@@ -80,7 +80,7 @@ class ZLinkClientServerFencingTest {
             throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         Clock fixedClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
-        ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore(fixedClock);
+        ZLinkInMemoryLocationRepository backing = new ZLinkInMemoryLocationRepository(fixedClock);
         CompletableFuture<ZLinkOwnerLeaseRenewResult> hungRenew = new CompletableFuture<>();
         AtomicReference<CompletionStage<ZLinkOwnerLeaseRenewResult>> renewOverride =
                 new AtomicReference<>(null);
@@ -248,8 +248,8 @@ class ZLinkClientServerFencingTest {
     @Test
     void oneFailedRenewalKeepsServerOpenAndAStaleRenewalOrAStallClosesIt() throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
-        ZLinkInMemoryLocationStore backing =
-                new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository backing =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         AtomicBoolean failRenew = new AtomicBoolean();
         CompletableFuture<Void> claimEntered = new CompletableFuture<>();
         AtomicReference<CompletableFuture<Void>> claimGate =

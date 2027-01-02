@@ -54,7 +54,7 @@ public sealed class EmptyProtobufPayloadTests
     [InlineData("stream", "reply")]
     public async Task Empty_protobuf_message_is_received_as_a_message(string path, string kind)
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var probe = new Probe();
         await using var server = await EmptyHost.StartAsync(store, probe, server: true);
         await using var client = await EmptyHost.StartAsync(store, probe, server: false);
@@ -306,7 +306,7 @@ public sealed class EmptyProtobufPayloadTests
         internal RoutingId NodeRid => Runtime.GetMeshNodeRuntime(Mesh).Node.RoutingId;
 
         internal static async Task<EmptyHost> StartAsync(
-            ZLinkInMemoryProviderLocationStore store,
+            ZLinkInMemoryLocationStore store,
             Probe probe,
             bool server
         )

@@ -84,7 +84,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -2858,7 +2858,7 @@ final class ZLinkStreamRuntimeIngressTest {
         private final AtomicInteger storeReads = new AtomicInteger();
         private final AtomicInteger storeWrites = new AtomicInteger();
         private final ZLinkStoreKey key = new ZLinkStoreKey("authentication-probe");
-        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         private final ZLinkActorRuntime actors;
 
         AuthenticationWork(RoutingId peer) {
@@ -3901,7 +3901,7 @@ final class ZLinkStreamRuntimeIngressTest {
         try (var location =
                         new ZLinkLocationRuntime(
                                 ZLinkRegisteredLocationStores.fromUnified(
-                                        new ZLinkInMemoryLocationStore()),
+                                        new ZLinkInMemoryLocationRepository()),
                                 Duration.ofSeconds(30),
                                 Duration.ofSeconds(5));
                 var log = new BlockingStreamLog(Level.FINE, message)) {

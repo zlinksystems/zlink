@@ -23,7 +23,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.*;
 import systems.zlink.framework.streams.ZLinkStreamError;
@@ -71,7 +71,7 @@ final class SameNodeDuplicateBindIntegrationTest {
         boolean reject = !accepted;
         sessions.clear();
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh("game").listen("tcp://127.0.0.1:0");
         mesh.objects()
@@ -199,7 +199,7 @@ final class SameNodeDuplicateBindIntegrationTest {
     @Test
     void duplicateBindCallbackCanQueryRuntimeActors() throws Exception {
         sessions.clear();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -286,7 +286,7 @@ final class SameNodeDuplicateBindIntegrationTest {
         if (outcome.equals("timeout")) {
             options.setSessionReplacementCallbackTimeout(Duration.ofMillis(100));
         }
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh("game")
                 .listen("tcp://127.0.0.1:0")

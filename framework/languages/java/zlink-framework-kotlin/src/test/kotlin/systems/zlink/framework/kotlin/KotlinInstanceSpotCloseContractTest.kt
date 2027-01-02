@@ -27,7 +27,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext
 import systems.zlink.framework.spots.ZLinkSpotClosingContext
 import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle
@@ -43,7 +43,7 @@ class KotlinInstanceSpotCloseContractTest {
         val observation = CloseObservation()
         currentObservation = observation
         val options = DefaultZLinkFrameworkOptions()
-        options.addLocationStore(ZLinkInMemoryLocationStore())
+        options.addLocationStore(ZLinkInMemoryLocationRepository())
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
         val node = options.addRouteMesh(MESH_NAME)
         node.listen("inproc://kotlin-close-$suffix").setRoutingId(nodeRid)

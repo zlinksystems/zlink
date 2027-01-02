@@ -18,7 +18,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_disposal_follows_location_runtime_section_ten()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new LostStoredResponseAuthorityStore(inner);
         var coordinator = new ZLinkStandaloneActorRelocationPrecommitCoordinator(store);
@@ -164,7 +164,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     public async Task Precommit_commits_through_owner_lease_heartbeat()
     {
         var provider = new OwnerLeaseHeartbeatLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             "heartbeat-source"
         );
         var store = new ZLinkProviderLocationRepository(provider);
@@ -219,7 +219,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Preparing_Captured_and_target_cutover_are_durable()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var sourceOwner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
                 await store.ClaimOwnerLeaseAsync("precommit-source", TimeSpan.FromMinutes(1))
@@ -466,7 +466,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         //  via their own CAS write, so asserting against the *post-Capture*
         //  snapshot here would pass accidentally unless the test also pins
         //  that it differs from the pre-precommit baseline.
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var sourceOwner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
                 await store.ClaimOwnerLeaseAsync("provenance-source", TimeSpan.FromMinutes(1))
@@ -583,7 +583,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_cutover_accepts_a_fenced_foreign_source_authority()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var sourceOwner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
                 await store.ClaimOwnerLeaseAsync("foreign-source", TimeSpan.FromMinutes(1))
@@ -665,7 +665,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Precommit_propagates_caller_validation_without_reconciliation_read()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var foreign = await PrepareForeignCutoverAsync(inner);
         Assert.True(
             ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
@@ -695,7 +695,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Prepare_read_back_confirms_stored_authority_after_request_cancellation()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         using var request = new CancellationTokenSource();
         var readStarted = new TaskCompletionSource(
@@ -744,7 +744,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [InlineData("baseline")]
     public async Task Canonical_target_rejects_changed_coordinator_fence(string changed)
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new LostStoredResponseAuthorityStore(inner);
         var coordinator = source.Prepare.Coordinator;
@@ -808,7 +808,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_cas_propagates_public_store_invalid_expected_version()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(store);
         await Assert.ThrowsAsync<ArgumentException>(async () =>
             await new ZLinkStandaloneActorRelocationPrecommitCoordinator(store).CommitTargetAsync(
@@ -829,7 +829,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [InlineData(true)]
     public async Task Target_cas_propagates_caller_validation_without_retry(bool read)
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var cutover = await PrepareForeignCutoverAsync(inner);
         var validation = new ArgumentException("Invalid Store input.");
         var store = new LostStoredResponseAuthorityStore(inner)
@@ -859,7 +859,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         //  Location runtime §10: a target CAS whose response is unknown is read
         //  back and, while the source fence is unchanged, resubmitted with the
         //  same expected StoreVersion and RelocationId.
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new LostStoredResponseAuthorityStore(inner);
         var cutover = await PrepareForeignCutoverAsync(inner);
         store.FailNextBeforeStore();
@@ -885,7 +885,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         //  Relocation flow §4.4 / Location runtime §10: once the source Preserve
         //  moved the authority row past the Command 40 fence, the target's late
         //  CAS must not commit even though the preserved row has the same owner.
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var cutover = await PrepareForeignCutoverAsync(store);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(cutover.ActorId);
         var preserved = Assert
@@ -923,7 +923,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_cas_stops_when_its_owner_lease_ends_before_confirmation()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new LostStoredResponseAuthorityStore(inner);
         var cutover = await PrepareForeignCutoverAsync(inner);
         store.FailNextBeforeStore();
@@ -966,7 +966,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_retains_through_uncertain_reads_and_preserves_at_the_restore_deadline()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new LostStoredResponseAuthorityStore(inner);
         var source = await PrepareCapturedSourceAsync(inner);
         // Relocation flow §4.4: a new selected route requires the whole batch
@@ -1021,7 +1021,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_does_not_resubmit_without_a_route_change()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(store);
         var submissions = 0;
         var settlement = await ZLinkStandaloneActorRelocationRuntime.SettleSourceAsync(
@@ -1048,7 +1048,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_commit_then_authority_removal_ends_source_without_preserve()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var committed = await new ZLinkStandaloneActorRelocationPrecommitCoordinator(
             inner
@@ -1088,7 +1088,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_ends_on_source_lease_expiry_without_a_preserve_write()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new LostStoredResponseAuthorityStore(inner);
         var source = await PrepareCapturedSourceAsync(inner);
 
@@ -1139,7 +1139,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_recognizes_target_commit_after_target_starts_another_relocation()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(store);
         var coordinator = new ZLinkStandaloneActorRelocationPrecommitCoordinator(store);
         var committed = await coordinator.CommitTargetAsync(
@@ -1186,7 +1186,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         bool normalizeSecond
     )
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new SettlementReadBarrierStore(inner);
         using var cancellation = new CancellationTokenSource();
@@ -1308,7 +1308,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_keeps_the_first_target_follow_fence_after_normalization()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(store);
         var committed = await new ZLinkStandaloneActorRelocationPrecommitCoordinator(
             store
@@ -1367,7 +1367,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         bool sourceOwner
     )
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var unrelated = source.Steady with
         {
@@ -1420,7 +1420,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         bool cancelInsideRead
     )
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new SettlementReadBarrierStore(inner);
         using var deadline = new CancellationTokenSource();
@@ -1501,7 +1501,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [InlineData(true)]
     public async Task Source_settlement_propagates_caller_validation_without_retry(bool preserve)
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var validation = new ArgumentException("Invalid Store input.");
         var store = new LostStoredResponseAuthorityStore(inner)
@@ -1532,7 +1532,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_fence_follows_relocation_flow_section_nine()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey("target");
         Assert.Equal(
             ZLinkRelocationTargetFenceReading.FenceChanged,
@@ -1549,7 +1549,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_fence_reading_propagates_public_store_invalid_key()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         await Assert.ThrowsAsync<ArgumentException>(async () =>
             await ZLinkRelocationTargetFence.ReadAsync(
                 store,
@@ -1564,7 +1564,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_fence_reading_propagates_caller_validation()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var validation = new ArgumentException("Invalid authority key.");
         var store = new LostStoredResponseAuthorityStore(inner) { ReadValidation = validation };
@@ -1584,7 +1584,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_fence_reading_keeps_staging_until_the_source_fence_settles()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new LostStoredResponseAuthorityStore(inner);
         var preserved = await PrepareCapturedSourceAsync(inner);
         var committed = await PrepareCapturedSourceAsync(inner);
@@ -1659,7 +1659,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_owner_generation_is_issued_from_the_Store_high_water()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(store);
         var later = await PrepareCapturedSourceAsync(store);
         var committed = await new ZLinkStandaloneActorRelocationPrecommitCoordinator(
@@ -1761,7 +1761,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         int conflicts
     )
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new LostStoredResponseAuthorityStore(inner);
         store.ReturnAuxiliaryConflicts(conflicts);
@@ -1870,7 +1870,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     public async Task Startup_recovery_aborts_exact_preparing_after_source_lease_expires()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var sourceOwner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
                 await store.ClaimOwnerLeaseAsync(

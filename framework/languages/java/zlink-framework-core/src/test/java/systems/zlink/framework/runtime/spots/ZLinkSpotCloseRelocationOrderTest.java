@@ -16,7 +16,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
@@ -196,7 +196,7 @@ final class ZLinkSpotCloseRelocationOrderTest {
         ON_CLOSING_RELEASE.set(CompletableFuture.completedFuture(null));
 
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("inproc://" + MESH)
                 .setRoutingId(RoutingId.from("close-node"))
@@ -257,7 +257,7 @@ final class ZLinkSpotCloseRelocationOrderTest {
         ON_CLOSING_RELEASE.set(closingRelease);
 
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("inproc://" + MESH + "-close-first")
                 .setRoutingId(RoutingId.from("close-first-node"))

@@ -218,7 +218,9 @@ final class ZLinkEndedOwnerRecreationTest {
     void fullInstanceHostThatRestartsRecreatesItsEndedSpot() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
-        var raw = new ZLinkInMemoryProviderLocationStore(clock);
+        var raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var authorityKey = ZLinkAuthorityKeyCodec.spot(INSTANCE_ID);
         var storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var counting = new CountingStore(raw, storeKey);
@@ -304,7 +306,9 @@ final class ZLinkEndedOwnerRecreationTest {
     void loserOfConcurrentEndedAuthorityReleaseWaitsThenObservesWinner() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
-        var raw = new ZLinkInMemoryProviderLocationStore(clock);
+        var raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var authorityKey = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var repo = new ZLinkProviderLocationRepository(raw, monotonicNanos::get, RELEASE_WAIT);
@@ -380,7 +384,9 @@ final class ZLinkEndedOwnerRecreationTest {
     void cancelledLoserOfEndedAuthorityReleaseStopsWithoutFurtherReadOrRelease() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
-        var raw = new ZLinkInMemoryProviderLocationStore(clock);
+        var raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var authorityKey = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var repo = new ZLinkProviderLocationRepository(raw, monotonicNanos::get, RELEASE_WAIT);
@@ -447,7 +453,9 @@ final class ZLinkEndedOwnerRecreationTest {
     void cancelledUserSpotGetOrCreateStopsWithoutFurtherReadOrRelease() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
-        var raw = new ZLinkInMemoryProviderLocationStore(clock);
+        var raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var authorityKey = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
         var storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var repo = new ZLinkProviderLocationRepository(raw, monotonicNanos::get, RELEASE_WAIT);
@@ -533,7 +541,9 @@ final class ZLinkEndedOwnerRecreationTest {
     void cancelledInstanceSpotRequestStopsWaitingOnSameVersion() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
-        var raw = new ZLinkInMemoryProviderLocationStore(clock);
+        var raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var authorityKey = ZLinkAuthorityKeyCodec.spot(INSTANCE_ID);
         var storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var repo = new ZLinkProviderLocationRepository(raw, monotonicNanos::get, RELEASE_WAIT);
@@ -722,8 +732,9 @@ final class ZLinkEndedOwnerRecreationTest {
 
     private static ZLinkLocationStore rawStore(String backend, ZLinkMonotonicClock clock) {
         return backend.equals("memory")
-                ? new ZLinkInMemoryLocationStore(clock)
-                : new ZLinkInMemoryProviderLocationStore(clock);
+                ? new ZLinkInMemoryLocationRepository(clock)
+                : systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
     }
 
     private static long seedEndedActor(ZLinkLocationRepository repo, String key) {

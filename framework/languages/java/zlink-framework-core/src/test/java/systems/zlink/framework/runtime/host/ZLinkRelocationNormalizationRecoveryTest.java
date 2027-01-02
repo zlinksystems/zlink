@@ -19,7 +19,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.io.IOException;
@@ -47,7 +47,7 @@ final class ZLinkRelocationNormalizationRecoveryTest {
     void relocatedActorReturnsToSteadyAndAllowsOperationsAfterSingleNormalizationFailure()
             throws Exception {
         joinAfterRecovery = new CompletableFuture<>();
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         var targetStore = new SingleNormalizationFailureStore(shared, ACTOR_ROW);
         var repository = new ZLinkProviderLocationRepository(shared);
         var source = ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false));

@@ -25,6 +25,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -70,7 +71,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void lateRenewalScanAfterDeadlineDoesNotDiscardNewObjectOrWriteLease() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -115,7 +116,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void supersededRenewalScanBeforeDeadlineDoesNotDiscardNewObjectOrWriteLease() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -158,7 +159,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void lateJoinScanAfterDeadlineDoesNotDiscardNewObjectOrWriteLease() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -205,7 +206,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void lateConfirmScanAfterDeadlineDoesNotDiscardNewObjectOrWriteLease() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var base = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -256,7 +257,7 @@ final class ZLinkIsolationAttemptFenceTest {
             throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -312,7 +313,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void isolatedObjectReadyDuringAttemptIsDiscardedBeforeItsAcknowledgment() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -344,7 +345,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void isolationThatBeginsDuringANormalCleanupRepeatsItsFailedDisposal() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -402,7 +403,7 @@ final class ZLinkIsolationAttemptFenceTest {
     void isolatedObjectReadyBeforeCurrentAttemptIsStillDiscarded() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var store = new ControlledIsolationStore(backing);
         var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
@@ -450,7 +451,7 @@ final class ZLinkIsolationAttemptFenceTest {
     }
 
     private static void isolateAt(
-            ZLinkInMemoryProviderLocationStore backing,
+            ZLinkInMemoryLocationStore backing,
             ZLinkProviderLocationRepository repository,
             AtomicLong nanos,
             String key,
@@ -475,7 +476,7 @@ final class ZLinkIsolationAttemptFenceTest {
     }
 
     private static void cleanupIsolationAndVerifyRemoved(
-            ZLinkInMemoryProviderLocationStore backing,
+            ZLinkInMemoryLocationStore backing,
             ZLinkLocationRuntime runtime,
             AtomicLong nanos,
             String key) {

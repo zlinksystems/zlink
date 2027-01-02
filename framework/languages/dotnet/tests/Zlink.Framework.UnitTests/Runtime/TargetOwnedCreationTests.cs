@@ -91,14 +91,14 @@ public sealed class TargetOwnedCreationTests
         };
 
     private static async ValueTask<(
-        ZLinkInMemoryProviderLocationStore Provider,
+        ZLinkInMemoryLocationStore Provider,
         ZLinkProviderLocationRepository Repository,
         ZLinkLocationOwnerToken Owner,
         ZLinkMeshNodeDescriptor Target
     )> SetupRepositoryAsync(string ownerId = "owner-1", ManualTimeProvider? clock = null)
     {
         var time = clock ?? new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(provider, time);
         var claim = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await repository.ClaimOwnerLeaseAsync(ownerId, TimeSpan.FromSeconds(30))

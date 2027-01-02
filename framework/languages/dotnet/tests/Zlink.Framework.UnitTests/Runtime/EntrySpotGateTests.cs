@@ -242,7 +242,7 @@ public sealed class EntrySpotGateTests
         var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(Created)
         );
-        var store = new AbortGateStore(new ZLinkInMemoryProviderLocationStore(), authorityKey);
+        var store = new AbortGateStore(new ZLinkInMemoryLocationStore(), authorityKey);
         await using var host = await StartAsync("create", store);
         var callbackEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously

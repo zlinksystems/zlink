@@ -550,7 +550,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     )
     {
         var time = new ManualTimeProvider();
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore(time));
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore(time));
         await using var host = await SpotCloseHost.StartAsync(
             store,
             spotLimit: 1,
@@ -3178,8 +3178,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         Action<IServiceCollection>? configureServices = null
     )
     {
-        var store =
-            sharedStore ?? new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
+        var store = sharedStore ?? new SpotCloseFaultStore(new ZLinkInMemoryLocationStore());
         var state = new SpotCloseProbeState();
         var services = new ServiceCollection();
         services.AddSingleton(state);

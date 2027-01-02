@@ -31,7 +31,7 @@ public sealed partial class HostRelocationSealStageTests
     public async Task RouteMeshPeerReportsDrainingAfterRelocation()
     {
         var trace = new RelocationBehaviorTrace();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -167,7 +167,7 @@ public sealed partial class HostRelocationSealStageTests
                 RegisterAsync(context, CancellationToken.None).GetAwaiter().GetResult();
         else
             trace.InitializeTarget = RegisterAsync;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -373,7 +373,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseJoinHandler.TrySetResult();
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -1757,7 +1757,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var backlog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,

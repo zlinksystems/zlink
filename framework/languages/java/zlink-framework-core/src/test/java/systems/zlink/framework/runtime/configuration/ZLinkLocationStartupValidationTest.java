@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.time.Duration;
 
@@ -105,7 +105,7 @@ final class ZLinkLocationStartupValidationTest {
 
     private static ZLinkFrameworkRegistration registration() {
         var registration = new ZLinkFrameworkRegistration();
-        registration.locations().setStoreInstance(new ZLinkInMemoryLocationStore());
+        registration.locations().setStoreInstance(new ZLinkInMemoryLocationRepository());
         return registration;
     }
 
@@ -117,7 +117,7 @@ final class ZLinkLocationStartupValidationTest {
     @Test
     void startupRelationAppliesOnlyWhenLocationStoreIsEnabled() {
         ZLinkFrameworkRegistration registration = new ZLinkFrameworkRegistration();
-        registration.locations().setStoreInstance(new ZLinkInMemoryLocationStore());
+        registration.locations().setStoreInstance(new ZLinkInMemoryLocationRepository());
         assertDoesNotThrow(registration::validate);
         registration.locations().options().setOwnerLeaseTtl(Duration.ofSeconds(1));
         assertThrows(ZLinkConfigurationException.class, registration::validate);
@@ -128,7 +128,7 @@ final class ZLinkLocationStartupValidationTest {
     @Test
     void startupRelationChecksLargeDurationsWithoutOverflow() {
         ZLinkFrameworkRegistration registration = new ZLinkFrameworkRegistration();
-        registration.locations().setStoreInstance(new ZLinkInMemoryLocationStore());
+        registration.locations().setStoreInstance(new ZLinkInMemoryLocationRepository());
         var options = registration.locations().options();
         options.setOwnerLeaseRenewInterval(Duration.ofSeconds(Long.MAX_VALUE - 6));
         options.setOwnerLeaseTtl(Duration.ofSeconds(Long.MAX_VALUE));
@@ -145,11 +145,11 @@ final class ZLinkLocationStartupValidationTest {
     @Test
     void locationStoreIsRegisteredExactlyOnce() {
         ZLinkFrameworkRegistration registration = new ZLinkFrameworkRegistration();
-        ZLinkInMemoryLocationStore first = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository first = new ZLinkInMemoryLocationRepository();
         registration.setLocationStore(first);
         assertThrows(
                 ZLinkConfigurationException.class,
-                () -> registration.setLocationStore(new ZLinkInMemoryLocationStore()));
+                () -> registration.setLocationStore(new ZLinkInMemoryLocationRepository()));
         assertSame(first, registration.locations().storeInstance());
     }
 }

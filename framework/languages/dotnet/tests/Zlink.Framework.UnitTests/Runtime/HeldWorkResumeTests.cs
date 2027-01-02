@@ -405,7 +405,9 @@ public sealed class HeldWorkResumeTests
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    public async Task MemberRequestAdmissionFollowsLocationSectionFive(ZLinkUserSpotExecutionMode mode)
+    public async Task MemberRequestAdmissionFollowsLocationSectionFive(
+        ZLinkUserSpotExecutionMode mode
+    )
     {
         await using var host = await RecoveryHost.StartAsync(mode);
         var release = NewSignal();
@@ -1606,7 +1608,7 @@ public sealed class HeldWorkResumeTests
 
         private RecoveryHost(ZLinkUserSpotExecutionMode mode)
         {
-            _store = new(new ZLinkInMemoryLocationStore(_time));
+            _store = new(new ZLinkInMemoryLocationRepository(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
             services.AddZLinkFramework(builder =>

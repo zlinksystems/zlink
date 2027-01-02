@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -64,7 +64,7 @@ final class ZLinkServiceCompletionDispatcherTest {
 
     @Test
     void blockedRequestCompletionCallbackDoesNotStallOtherRequestsAndReceives() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var serverOpts = new DefaultZLinkFrameworkOptions();
         serverOpts.addLocationStore(store);
         serverOpts

@@ -19,7 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -39,7 +39,7 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
     @Test
     void instanceSendDuringRuntimeDrainRemainsShutdown() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH).listen("inproc://drain-" + UUID.randomUUID()).objects().server();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var host =
@@ -121,7 +121,7 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
     private void coldActivationUsesLiveCandidates(Lease lease, boolean zeroWeightProvider)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH).listen("inproc://lease-" + UUID.randomUUID()).objects().client();
         if (zeroWeightProvider) {
@@ -288,7 +288,7 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
             ZLinkFrameworkErrorKind expected)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH).listen("inproc://type-" + UUID.randomUUID()).objects().server();
         var repository =
                 (ZLinkLocationRepository)
@@ -344,7 +344,7 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.setDefaultRequestTimeout(meshOverride ? WAIT : ACTIVATION_TIMEOUT);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var mesh = options.addRouteMesh(MESH).listen("inproc://deadline-" + UUID.randomUUID());
         mesh.objects().server();
         if (meshOverride) mesh.setDefaultRequestTimeout(ACTIVATION_TIMEOUT);

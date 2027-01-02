@@ -719,7 +719,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         const string locationOwnerId = "multi-mesh-drain-owner";
         var locationTime = new ManualTimeProvider();
-        var locationProvider = new ZLinkInMemoryProviderLocationStore(locationTime);
+        var locationProvider = new ZLinkInMemoryLocationStore(locationTime);
         var locationOptions = new ZLinkLocationOptions
         {
             PollingInterval = TimeSpan.Zero,

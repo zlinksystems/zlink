@@ -9,11 +9,11 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.etcd.EtcdTestServer;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.time.Duration;
 import java.util.List;
@@ -25,7 +25,7 @@ import java.util.concurrent.CompletionException;
 final class ZLinkAuthorityIsolationProviderTest {
     @Test
     void memory() throws Exception {
-        verify(new ZLinkInMemoryProviderLocationStore());
+        verify(new ZLinkInMemoryLocationStore());
     }
 
     @Test
