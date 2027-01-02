@@ -15686,8 +15686,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
     private bool IsPeerOwnerKnownInvalidUnderLock(RoutingId peerRid) =>
         _peersByRid.TryGetValue(peerRid, out var peer)
-        && PeerOwnerValues?.IsTargetOwnerKnownInvalid(_meshName, peerRid, peer.LifecycleGeneration)
-            == true;
+        && PeerOwnerValues?.IsTargetOwnerKnownInvalid(
+            _meshName,
+            peerRid,
+            peer.LifecycleGeneration,
+            checkMissingFromScan: _peerExpectations.ContainsKey(peerRid)
+        ) == true;
 
     private void ConnectPeerCore(ZLinkMeshConnectionIntent intent)
     {

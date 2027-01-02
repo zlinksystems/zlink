@@ -282,7 +282,8 @@ internal sealed class ZLinkPeerOwnerValues
     internal bool IsTargetOwnerKnownInvalid(
         string meshName,
         RoutingId nodeRid,
-        ulong nodeGeneration
+        ulong nodeGeneration,
+        bool checkMissingFromScan = true
     )
     {
         if (nodeRid.IsEmpty || nodeGeneration == 0)
@@ -293,12 +294,20 @@ internal sealed class ZLinkPeerOwnerValues
         if (!currentState.Peers.TryGetValue(key, out var entry) || entry.Removed)
             return false;
 
+        VerifiedOwner? verified;
         lock (entry)
         {
             if (!IsCurrentEntry(currentState, entry))
                 return false;
-            return IsInvalid(entry);
+            if (checkMissingFromScan && entry.MissingFromScan)
+                return true;
+            verified = entry.Verified;
+            if (verified is null)
+                return entry.AppliedLeaseSequence != 0;
+            if (verified.GracefulRelease)
+                return true;
         }
+        return HasStoreTimeReached(verified.ExpiresAt);
     }
 
     internal bool IsDescriptorMissingFromScan(

@@ -247,12 +247,15 @@ public final class ZLinkMeshPeerAuthorityResolver
         StoreState current = state;
         PeerEntry entry = current.peers().get(new Key(meshName, rid, generation));
         if (entry == null) return false;
+        VerifiedOwner verified;
         synchronized (entry) {
             if (!isCurrentEntry(current, entry)) return false;
             if (entry.missing) return true;
-            VerifiedOwner verified = usableVerifiedForTarget(entry);
-            return verified == null && entry.appliedLeaseSeq != 0;
+            verified = entry.verified;
+            if (verified == null) return entry.appliedLeaseSeq != 0;
+            if (verified.gracefulRelease()) return true;
         }
+        return storeTimeReached.test(verified.expiresAt());
     }
 
     /** Applies descriptors read from any Store path to already-tracked entries only (§4.1). */

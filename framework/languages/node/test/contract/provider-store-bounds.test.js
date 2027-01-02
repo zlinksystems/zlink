@@ -81,7 +81,16 @@ test('owner lease claim preserves an error before a late provider commit', async
       error.kind === ZLinkFrameworkErrorKind.Unavailable &&
       error.cause === failure
   );
-  assert.deepEqual(await repository.readOwnerLease('node-store-late-claim'), { kind: 'missing' });
+  const beforeMissingMs = Date.now();
+  const missingLease = await repository.readOwnerLease('node-store-late-claim');
+  const afterMissingMs = Date.now();
+  assert.deepEqual(Object.keys(missingLease).sort(), ['kind', 'storeNow']);
+  assert.equal(missingLease.kind, 'missing');
+  assert.ok(missingLease.storeNow instanceof Date);
+  assert.ok(
+    missingLease.storeNow.getTime() >= beforeMissingMs &&
+      missingLease.storeNow.getTime() <= afterMissingMs
+  );
   assert.equal((await inner.write(pending)).kind, 'applied');
   assert.equal((await repository.readOwnerLease('node-store-late-claim')).kind, 'found');
 });

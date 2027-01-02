@@ -2166,7 +2166,16 @@ test('location runtime releases a claim confirmed after startup cancellation wit
   assert.equal(runtime.isStarted, false);
   assert.equal(runtime.currentOwnerToken, undefined);
   assert.equal(timers.filter((timer) => timer.delayMs <= 5_000).length, 0);
-  assert.deepEqual(await store.readOwnerLease('owner-startup-cancel'), { kind: 'missing' });
+  const beforeMissingMs = Date.now();
+  const missingLease = await store.readOwnerLease('owner-startup-cancel');
+  const afterMissingMs = Date.now();
+  assert.deepEqual(Object.keys(missingLease).sort(), ['kind', 'storeNow']);
+  assert.equal(missingLease.kind, 'missing');
+  assert.ok(missingLease.storeNow instanceof Date);
+  assert.ok(
+    missingLease.storeNow.getTime() >= beforeMissingMs &&
+      missingLease.storeNow.getTime() <= afterMissingMs
+  );
 });
 
 test('location runtime preserves startup cancellation when Stop expires during release', async () => {
@@ -3060,7 +3069,16 @@ test('location runtime waits for an in-flight heartbeat before removing the owne
     storeNow: new Date(0)
   });
   await stopping;
-  assert.deepEqual(await store.readOwnerLease('owner-a'), { kind: 'missing' });
+  const beforeMissingMs = Date.now();
+  const missingLease = await store.readOwnerLease('owner-a');
+  const afterMissingMs = Date.now();
+  assert.deepEqual(Object.keys(missingLease).sort(), ['kind', 'storeNow']);
+  assert.equal(missingLease.kind, 'missing');
+  assert.ok(missingLease.storeNow instanceof Date);
+  assert.ok(
+    missingLease.storeNow.getTime() >= beforeMissingMs &&
+      missingLease.storeNow.getTime() <= afterMissingMs
+  );
 });
 
 test('location runtime does not install a reclaimed lease after stop races with the claim', async () => {
@@ -3123,7 +3141,16 @@ test('location runtime does not install a reclaimed lease after stop races with 
 
   assert.equal(runtime.isStarted, false);
   assert.equal(runtime.currentOwnerToken, undefined);
-  assert.deepEqual(await store.readOwnerLease('owner-a'), { kind: 'missing' });
+  const beforeMissingMs = Date.now();
+  const missingLease = await store.readOwnerLease('owner-a');
+  const afterMissingMs = Date.now();
+  assert.deepEqual(Object.keys(missingLease).sort(), ['kind', 'storeNow']);
+  assert.equal(missingLease.kind, 'missing');
+  assert.ok(missingLease.storeNow instanceof Date);
+  assert.ok(
+    missingLease.storeNow.getTime() >= beforeMissingMs &&
+      missingLease.storeNow.getTime() <= afterMissingMs
+  );
   assert.deepEqual(released, [{ ownerId: 'owner-a', leaseGeneration: 2n }]);
 });
 
@@ -3150,7 +3177,16 @@ test('owner cleanup ends the heartbeat so stop leaves no owner lease (#4902)', a
   await new Promise((resolve) => setTimeout(resolve, 50));
   await runtime.stop();
 
-  assert.deepEqual(await store.readOwnerLease('owner-4902'), { kind: 'missing' });
+  const beforeMissingMs = Date.now();
+  const missingLease = await store.readOwnerLease('owner-4902');
+  const afterMissingMs = Date.now();
+  assert.deepEqual(Object.keys(missingLease).sort(), ['kind', 'storeNow']);
+  assert.equal(missingLease.kind, 'missing');
+  assert.ok(missingLease.storeNow instanceof Date);
+  assert.ok(
+    missingLease.storeNow.getTime() >= beforeMissingMs &&
+      missingLease.storeNow.getTime() <= afterMissingMs
+  );
 });
 
 test('location runtime stamps owner id, reports stale ownership, and removes rows on stop', async () => {
@@ -3198,7 +3234,10 @@ test('location runtime stamps owner id, reports stale ownership, and removes row
   );
   await oldOwner.stop();
 
-  assert.deepEqual(await store.readOwnerLease('owner-a'), { kind: 'missing' });
+  assert.deepEqual(await store.readOwnerLease('owner-a'), {
+    kind: 'missing',
+    storeNow: new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
+  });
   assert.equal((await store.listMeshNodes('play')).items.length, 1);
   assert.notEqual(await store.resolveSpot({ meshName: 'play', spotId: 'spot-1' }), undefined);
 });
@@ -4699,7 +4738,8 @@ test('production repository lets NewClaim replace only descriptors whose owner l
 
   nowMs += 30_000;
   assert.deepEqual(await repository.readOwnerLease(expiredClaim.token.ownerId), {
-    kind: 'missing'
+    kind: 'missing',
+    storeNow: new Date(nowMs)
   });
   const successorClaim = await repository.claimOwnerLease('successor-descriptor-owner', 60_000);
   assert.equal(successorClaim.kind, 'claimed');
@@ -5444,7 +5484,10 @@ test('production repository release retries after a renewal of the same token la
 
   assert.equal(await repository.releaseOwnerLease(claimed.token), 'released');
   assert.equal(renewed, true);
-  assert.deepEqual(await repository.readOwnerLease('owner-renewed'), { kind: 'missing' });
+  assert.deepEqual(await repository.readOwnerLease('owner-renewed'), {
+    kind: 'missing',
+    storeNow: now
+  });
   // A token that no longer holds the lease is still reported as stale.
   assert.equal(await repository.releaseOwnerLease(claimed.token), 'stale');
 });
