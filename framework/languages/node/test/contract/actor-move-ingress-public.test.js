@@ -176,7 +176,7 @@ async function fixture() {
   class AppModule {}
   Module({
     imports: [
-      nest.ZLinkModule.forRoot({ ...builder.build(), locations: { useInMemoryStores: true } })
+      nest.ZLinkModule.forRoot({ ...builder.build(), locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } })
     ],
     providers: [Factory, Entry, Room, MoveHandler, PingHandler, NoticeHandler, ProbeHandler]
   })(AppModule);

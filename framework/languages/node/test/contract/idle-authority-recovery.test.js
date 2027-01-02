@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -16,7 +17,7 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 for (const count of [0, 32, 2048]) {
   test(`idle_authority_reads_do_not_scale_after_startup_recovery/${count}`, async (t) => {
     const clock = fixedRidHostClock(t);
-    const inner = new framework.ZLinkInMemoryProviderLocationStore();
+    const inner = createEmptyInMemoryLocationStoreForTesting();
     const calls = {
       reads: 0,
       authorityReads: 0,

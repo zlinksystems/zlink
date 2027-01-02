@@ -876,6 +876,36 @@ class provider_location_repository_t final : public location_repository_t
 
     static bool batch_fits (const store_write_request_t &request);
 
+    struct owner_cleanup_active_item_t
+    {
+        store_key_t row_key;
+        store_version_t version;
+        placement_allocation_t allocation;
+    };
+
+    struct owner_cleanup_batch_result_t
+    {
+        std::int64_t removed{0};
+        bool owner_invalid{false};
+    };
+
+    static store_write_request_t
+    build_owner_cleanup_batch_request (const location_owner_token_t &owner,
+                                       std::span<const owner_cleanup_active_item_t> items);
+
+    static bool fits_owner_cleanup_batch_limit (const location_owner_token_t &owner,
+                                                std::span<const owner_cleanup_active_item_t> items);
+
+    task_t<owner_cleanup_batch_result_t>
+    flush_active_owner_cleanup (const location_owner_token_t &owner,
+                                std::vector<owner_cleanup_active_item_t> &pending,
+                                std::chrono::steady_clock::time_point deadline);
+
+    task_t<owner_cleanup_batch_result_t>
+    delete_active_owner_cleanup_chunk (const location_owner_token_t &owner,
+                                       std::span<const owner_cleanup_active_item_t> chunk,
+                                       std::chrono::steady_clock::time_point deadline);
+
     task_t<authority_read_result_t>
     read_authority_value_async (std::string key, location_store_cancellation_t cancellation = {});
 

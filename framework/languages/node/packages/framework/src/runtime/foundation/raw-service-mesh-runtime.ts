@@ -459,13 +459,45 @@ export class RawServiceMeshRuntime {
     if (expected !== undefined) expected.location = location;
   }
 
+  private retiredWakeScheduled = false;
+
+  private wakeForRetiredEndedAdmissions(): void {
+    if (
+      this.closed ||
+      this.retiredWakeScheduled ||
+      this.receiveAcquisition !== undefined ||
+      !this.topology.hasRetiredEndedAdmissions()
+    ) {
+      return;
+    }
+    this.retiredWakeScheduled = true;
+    queueMicrotask(() => {
+      this.retiredWakeScheduled = false;
+      if (
+        !this.closed &&
+        this.receiveAcquisition === undefined &&
+        this.topology.hasRetiredEndedAdmissions()
+      ) {
+        this.onReceiveReady?.();
+      }
+    });
+  }
+
+  retainsPeerAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): boolean {
+    return this.topology.retainsAdmission(nodeRoutingId, lifecycleGeneration);
+  }
+
   forgetPeerExpectation(nodeRoutingId: string, lifecycleGeneration: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      undefined,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        undefined,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
     if (this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration !== lifecycleGeneration) return;
     this.expectedPeers.delete(nodeRoutingId);
     this.notifyPeerRouteChanged(nodeRoutingId);
@@ -473,12 +505,16 @@ export class RawServiceMeshRuntime {
   }
 
   retireEndedAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      undefined,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        undefined,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
   }
 
   connectPeerEndpoint(endpoint: string): void {
@@ -487,12 +523,16 @@ export class RawServiceMeshRuntime {
   }
 
   disconnectPeer(endpoint: string, nodeRoutingId: string, lifecycleGeneration?: bigint): void {
-    this.topology.retireEndedAdmission(
-      nodeRoutingId,
-      this.receiveStartSeq,
-      endpoint,
-      lifecycleGeneration
-    );
+    if (
+      this.topology.retireEndedAdmission(
+        nodeRoutingId,
+        this.receiveStartSeq,
+        endpoint,
+        lifecycleGeneration
+      )
+    ) {
+      this.wakeForRetiredEndedAdmissions();
+    }
     const current = this.topology.peer(nodeRoutingId);
     const expected = this.expectedPeers.get(nodeRoutingId);
     if (

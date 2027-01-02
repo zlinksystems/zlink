@@ -384,6 +384,7 @@ export class ZLinkSpotNodeRuntimeManager {
             location.requestSources.pruneDisconnectedTargetCandidates(
               capability.local.meshName,
               (nodeRoutingId, nodeGeneration) =>
+                node.retainsPeerAdmission?.(nodeRoutingId, nodeGeneration) ??
                 node.isPeerRouteReady?.(nodeRoutingId, nodeGeneration) === true
             );
             if (deferred !== reconciler.shouldDeferMissingTarget()) {

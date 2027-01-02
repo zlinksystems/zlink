@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -61,15 +62,12 @@ for (const operation of ['send', 'request']) {
 }
 
 const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 for (const operation of ['read', 'write', 'scan']) {
   test(`repository classifies ${operation} provider failure and retains its cause`, async () => {
-    const inner = new ZLinkInMemoryProviderLocationStore();
+    const inner = createEmptyInMemoryLocationStoreForTesting();
     const cause = new Error('private provider details');
     const provider = Object.fromEntries(
       ['read', 'write', 'scan'].map((name) => [
@@ -130,7 +128,7 @@ test('repository preserves caller cancellation', async () => {
 });
 
 test('repository surfaces unreadable authority as DataLost with its decode cause', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const key = { value: 'authority\0spot\0spot' };
   const inserted = await provider.write({
     conditions: [],

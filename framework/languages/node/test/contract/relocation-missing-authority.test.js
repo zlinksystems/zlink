@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module } = require('@nestjs/common');
@@ -59,7 +60,7 @@ function holdRequest(actorHandoff, { route }) {
  */
 async function destroyedAfterJoin(t) {
   const clock = fixedRidHostClock(t);
-  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const targetJoined = deferred();
   const sourceCompletions = [];
   const releaseReads = deferred();

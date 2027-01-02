@@ -19,11 +19,14 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess.ReplyObserver;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -31,6 +34,8 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.*;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -40,11 +45,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 final class ZLinkDeferredJoinPreserveCompletionTest {
@@ -74,7 +81,14 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         observations = evidence;
         var shared = new ZLinkInMemoryLocationRepository();
         var store = new PreserveFirstStore(shared);
-        try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
+        var trace = new JoinTrace();
+        store.trace = trace;
+        var backend =
+                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                        new ZLinkJavaBackendAdapterFactory(), trace::observePrepare);
+        try (var source = start(options(SOURCE, store.sourceStore, null, false), clock, backend)) {
+            var locations = ZLinkFrameworkRuntimeTestAccess.locationRuntime(source);
+            trace.lease = () -> locations.heldOwnerToken().isPresent();
             awaitReady(source);
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target = start(options(TARGET, store.targetStore, endpoint, true), clock);
@@ -122,6 +136,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
 
                     evidence.holdCallback = new CompletableFuture<>();
                     await(dropReady ? rejected : store.targetCommitHeld);
+                    if (dropReady) trace.record("Ready rejected");
                     assertEquals(0, evidence.sourceCallbackCount.get());
                     if (!dropReady) {
                         await(store.firstSettlementReadAfterCutover);
@@ -130,6 +145,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                 "cutover must not start Preserve before restoreDeadline");
                     }
                 }
+                trace.record("advance " + JOIN_TIMEOUT);
                 clock.advance(JOIN_TIMEOUT);
                 await(store.sourcePreserved);
                 if (dropReady) assertFalse(store.targetCommitHeld.isDone());
@@ -158,6 +174,8 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                 await(target.spotManager().find(ROOM_ID));
                 assertTrue(evidence.targetCompletions.isEmpty());
             }
+        } catch (TimeoutException timeout) {
+            throw new AssertionError("Deferred Join timed out: " + trace.events, timeout);
         } finally {
             store.releaseTargetCommit();
             store.releasePreserveApplied();
@@ -594,9 +612,16 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
 
     private static ZLinkFrameworkRuntime start(
             DefaultZLinkFrameworkOptions options, JoinClock clock) {
+        return start(options, clock, new ZLinkJavaBackendAdapterFactory());
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            DefaultZLinkFrameworkOptions options,
+            JoinClock clock,
+            ZLinkBackendAdapterProvider backend) {
         return ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                 options,
-                new systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory(),
+                backend,
                 systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
                         .reflection(),
                 null,
@@ -682,7 +707,60 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         final List<ZLinkActorJoinCompletion> targetCompletions = new CopyOnWriteArrayList<>();
     }
 
+    private static final class JoinTrace {
+        private final long origin = System.nanoTime();
+        private final List<String> events = new CopyOnWriteArrayList<>();
+        private volatile BooleanSupplier lease = () -> false;
+
+        void record(String event) {
+            events.add((System.nanoTime() - origin) / 1000 + "us " + event);
+        }
+
+        private static String outcome(Throwable failure, String success) {
+            return failure == null ? success : failure.toString();
+        }
+
+        void observeWrite(CompletionStage<ZLinkStoreWriteResult> write) {
+            write.whenComplete(
+                    (result, failure) ->
+                            record(
+                                    "aborted result="
+                                            + outcome(
+                                                    failure,
+                                                    result == null
+                                                            ? "no result"
+                                                            : result.getClass().getSimpleName())));
+        }
+
+        ZLinkInternalMeshNode observePrepare(ZLinkInternalMeshNode node) {
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, args) -> {
+                                try {
+                                    var result = method.invoke(node, args);
+                                    if (method.getName()
+                                            .equals("requestCanonicalRelocationPrepare")) {
+                                        ((CompletionStage<?>) result)
+                                                .whenComplete(
+                                                        (reply, failure) ->
+                                                                record(
+                                                                        "Prepare ended: "
+                                                                                + outcome(
+                                                                                        failure,
+                                                                                        "success")));
+                                    }
+                                    return result;
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+    }
+
     private static final class PreserveFirstStore {
+        JoinTrace trace;
         final CompletableFuture<Void> targetCommitHeld = new CompletableFuture<>();
         final CompletableFuture<Void> firstSettlementReadAfterCutover = new CompletableFuture<>();
         final AtomicBoolean sourceCaptured = new AtomicBoolean();
@@ -716,6 +794,14 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                     .whenComplete(
                                             (result, error) -> {
                                                 if (sourceCaptured.get() && key.equals(ACTOR_ROW)) {
+                                                    if (trace != null
+                                                            && !firstSettlementReadAfterCutover
+                                                                    .isDone()) {
+                                                        trace.record(
+                                                                "source read lease="
+                                                                        + trace.lease
+                                                                                .getAsBoolean());
+                                                    }
                                                     firstSettlementReadAfterCutover.complete(null);
                                                 }
                                             });
@@ -756,26 +842,26 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                                                     .equals(
                                                                             relocationPhase(
                                                                                     put.bytes())));
-                            return delegate.write(request, cancellation)
-                                    .thenCompose(
-                                            result -> {
-                                                if (captured
-                                                        && result
-                                                                instanceof ZLinkStoreWriteApplied) {
-                                                    sourceCaptured.set(true);
-                                                }
-                                                if (aborted
-                                                        && result
-                                                                instanceof ZLinkStoreWriteApplied) {
-                                                    sourcePreserved.complete(null);
-                                                    if (holdPreserveApplied
-                                                            && preserveAppliedHeld.complete(null)) {
-                                                        return preserveAppliedRelease.thenApply(
-                                                                ignored -> result);
-                                                    }
-                                                }
-                                                return CompletableFuture.completedFuture(result);
-                                            });
+                            if (trace != null && aborted) {
+                                trace.record("aborted write lease=" + trace.lease.getAsBoolean());
+                            }
+                            var write = delegate.write(request, cancellation);
+                            if (trace != null && aborted) trace.observeWrite(write);
+                            return write.thenCompose(
+                                    result -> {
+                                        if (captured && result instanceof ZLinkStoreWriteApplied) {
+                                            sourceCaptured.set(true);
+                                        }
+                                        if (aborted && result instanceof ZLinkStoreWriteApplied) {
+                                            sourcePreserved.complete(null);
+                                            if (holdPreserveApplied
+                                                    && preserveAppliedHeld.complete(null)) {
+                                                return preserveAppliedRelease.thenApply(
+                                                        ignored -> result);
+                                            }
+                                        }
+                                        return CompletableFuture.completedFuture(result);
+                                    });
                         }
 
                         @Override
