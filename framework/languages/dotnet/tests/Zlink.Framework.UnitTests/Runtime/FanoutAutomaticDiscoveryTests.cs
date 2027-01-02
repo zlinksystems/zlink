@@ -29,7 +29,7 @@ public sealed class FanoutAutomaticDiscoveryTests : RegistrationValidationSuppor
         var mixedMode = Assert.Throws<ZLinkConfigurationException>(() =>
             mixed.AddZLinkFramework(options =>
             {
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddLocationStore(new ZLinkInMemoryLocationStore());
                 options
                     .AddFanoutChannel("events")
                     .EnableSubscriber()
@@ -66,7 +66,7 @@ public sealed class FanoutAutomaticDiscoveryTests : RegistrationValidationSuppor
     [Fact]
     public async Task InMemoryStore_FencesAndListsDedicatedPublisherRows()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var claim = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("owner-a", TimeSpan.FromMinutes(1))
         );
@@ -743,7 +743,7 @@ public sealed class FanoutAutomaticDiscoveryTests : RegistrationValidationSuppor
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options
                 .AddFanoutChannel("events")
                 .EnableSubscriber()

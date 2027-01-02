@@ -198,6 +198,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         return sentRequests.awaitAnswered();
     }
 
+    int unansweredSentRequestsForTest() {
+        return sentRequests.unansweredCount();
+    }
+
     long backpressuredRegistrationCount() {
         return backpressuredRegistrations.get();
     }
@@ -410,7 +414,54 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     <TReply> ZLinkRequestStage<TReply> requestRecord(
             Message record,
             Duration timeout,
+            ZLinkChannelCallRuntime callRuntime,
+            Class<TReply> replyType,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
+            boolean manage) {
+        return requestRecordInternal(
+                record,
+                timeout,
+                null,
+                callRuntime,
+                replyType,
+                metric,
+                startedNanos,
+                ambientFlow,
+                terminalHook,
+                manage);
+    }
+
+    <TReply> ZLinkRequestStage<TReply> requestRecord(
+            Message record,
+            Duration timeout,
             Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
+            boolean manage) {
+        return requestRecordInternal(
+                record,
+                timeout,
+                decoder,
+                null,
+                null,
+                metric,
+                startedNanos,
+                ambientFlow,
+                terminalHook,
+                manage);
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> requestRecordInternal(
+            Message record,
+            Duration timeout,
+            Function<List<Message>, TReply> decoder,
+            ZLinkChannelCallRuntime callRuntime,
+            Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
             long startedNanos,
             ZLinkFlowContext.State ambientFlow,
@@ -465,15 +516,27 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         if (submitResult == SubmitResult.OK) {
             record.close();
             return observeImmediateRequest(
-                    submission, decoder, metric, startedNanos, ambientFlow, terminalHook, manage);
+                    submission,
+                    decoder,
+                    callRuntime,
+                    replyType,
+                    metric,
+                    startedNanos,
+                    ambientFlow,
+                    terminalHook,
+                    manage);
         }
         sentRequests.end();
         if (submitResult == SubmitResult.BACKPRESSURED) {
+            Function<List<Message>, TReply> backpressuredDecoder =
+                    decoder != null
+                            ? decoder
+                            : parts -> callRuntime.decodeClientServerReply(parts, replyType);
             return observeBackpressuredRequest(
                     record,
                     submission,
                     timeout,
-                    decoder,
+                    backpressuredDecoder,
                     metric,
                     startedNanos,
                     ambientFlow,
@@ -497,12 +560,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         return new ImmediateRequestState<>(
-                null, metric, startedNanos, nanoTime, ambientFlow, terminalHook, null);
+                null, null, null, metric, startedNanos, nanoTime, ambientFlow, terminalHook, null);
     }
 
     private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
             RequestSubmission submission,
             Function<List<Message>, TReply> decoder,
+            ZLinkChannelCallRuntime callRuntime,
+            Class<TReply> replyType,
             ZLinkRequestMetrics.Series metric,
             long startedNanos,
             ZLinkFlowContext.State ambientFlow,
@@ -512,6 +577,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         ImmediateRequestState<TReply> caller =
                 new ImmediateRequestState<>(
                         decoder,
+                        callRuntime,
+                        replyType,
                         metric,
                         startedNanos,
                         nanoTime,
@@ -520,14 +587,20 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                         sentRequests);
         caller.forwardBindingReply(bindingReply);
         bindingReply.whenComplete(caller);
-        return ZLinkRequestStages.observeImmediatelyAdmitted(
-                manage ? ZLinkSerialExecutionQueue.manageCurrent(caller) : caller);
+        CompletionStage<TReply> managed =
+                manage ? ZLinkSerialExecutionQueue.manageCurrent(caller) : caller;
+        return managed == caller ? caller : ZLinkRequestStages.observeImmediatelyAdmitted(managed);
     }
 
     private static final class ImmediateRequestState<TReply>
             extends ZLinkCompletionBridge.CancellationFuture<TReply>
-            implements BiConsumer<List<Message>, Throwable>, Runnable {
+            implements ZLinkRequestStage<TReply>,
+                    ZLinkServiceCompletionDispatcher.SelfDispatchedCompletion,
+                    BiConsumer<List<Message>, Throwable>,
+                    Runnable {
         private final Function<List<Message>, TReply> decoder;
+        private final ZLinkChannelCallRuntime callRuntime;
+        private final Class<TReply> replyType;
         private final ZLinkRequestMetrics.Series metric;
         private final long startedNanos;
         private final LongSupplier nanoTime;
@@ -539,6 +612,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
         private ImmediateRequestState(
                 Function<List<Message>, TReply> decoder,
+                ZLinkChannelCallRuntime callRuntime,
+                Class<TReply> replyType,
                 ZLinkRequestMetrics.Series metric,
                 long startedNanos,
                 LongSupplier nanoTime,
@@ -547,12 +622,19 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkSentRequests sentRequests) {
             super(null);
             this.decoder = decoder;
+            this.callRuntime = callRuntime;
+            this.replyType = replyType;
             this.metric = metric;
             this.startedNanos = startedNanos;
             this.nanoTime = nanoTime;
             this.ambientFlow = ambientFlow;
             this.terminalHook = terminalHook;
             this.sentRequests = sentRequests;
+        }
+
+        @Override
+        public CompletionStage<Void> admitted() {
+            return ZLinkRequestStages.completedAdmission();
         }
 
         private void forwardBindingReply(CompletionStage<?> bindingReply) {
@@ -582,6 +664,12 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
         @Override
         public void accept(List<Message> replyParts, Throwable error) {
+            if (isDone()) {
+                if (replyParts != null) {
+                    ZLinkFrameworkMultipartView.closeAll(replyParts);
+                }
+                return;
+            }
             this.replyParts = replyParts;
             this.replyError = error;
             ZLinkServiceCompletionDispatcher.execute(this);
@@ -593,7 +681,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             Throwable error = replyError;
             replyParts = null;
             replyError = null;
-            deliverImmediateReply(this, parts, error, decoder, ambientFlow);
+            deliverImmediateReply(this, parts, error, decoder, callRuntime, replyType, ambientFlow);
         }
     }
 
@@ -602,6 +690,17 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             List<Message> replyParts,
             Throwable error,
             Function<List<Message>, TReply> decoder,
+            ZLinkFlowContext.State ambientFlow) {
+        deliverImmediateReply(caller, replyParts, error, decoder, null, null, ambientFlow);
+    }
+
+    private static <TReply> void deliverImmediateReply(
+            CompletableFuture<TReply> caller,
+            List<Message> replyParts,
+            Throwable error,
+            Function<List<Message>, TReply> decoder,
+            ZLinkChannelCallRuntime callRuntime,
+            Class<TReply> replyType,
             ZLinkFlowContext.State ambientFlow) {
         if (caller.isDone()) {
             if (replyParts != null) {
@@ -619,7 +718,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         }
         TReply decoded;
         try {
-            decoded = decoder.apply(replyParts);
+            decoded =
+                    decoder != null
+                            ? decoder.apply(replyParts)
+                            : callRuntime.decodeClientServerReply(replyParts, replyType);
         } catch (Throwable decodeFailure) {
             Throwable mapped = mapClientServerFailure(decodeFailure);
             completeImmediateTerminal(caller, null, mapped, ambientFlow);

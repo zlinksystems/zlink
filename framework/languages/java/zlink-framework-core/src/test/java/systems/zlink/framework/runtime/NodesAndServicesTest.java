@@ -27,7 +27,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -379,7 +379,7 @@ final class NodesAndServicesTest {
     void concurrentGetOrCreateWaitsForCreatingThenReturnsExisting() {
         BlockingPlayerActorFactory.reset();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var mesh =
                 options.addRouteMesh("game")
                         .listen("inproc://creating-actor")
@@ -423,7 +423,7 @@ final class NodesAndServicesTest {
     @Test
     void addZLinkFramework_allowsStandaloneLocalMeshNode() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
 
         options.addRouteMesh("game")
                 .listen("inproc://standalone-local-mesh")
@@ -437,7 +437,7 @@ final class NodesAndServicesTest {
     @Test
     void disabledInstanceFactoryNeedsOnlyTheLocationStore() {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("game")
                 .listen("inproc://disabled-instance-store")
                 .objects()
@@ -472,7 +472,7 @@ final class NodesAndServicesTest {
     @Test
     void allRelocationPoliciesNeedOnlyTheLocationStore() {
         var disabled = new DefaultZLinkFrameworkOptions();
-        disabled.addLocationStore(new ZLinkInMemoryLocationStore());
+        disabled.addLocationStore(new ZLinkInMemoryLocationRepository());
         disabled.addRouteMesh("game")
                 .listen("inproc://disabled-spot-only")
                 .objects()
@@ -481,7 +481,7 @@ final class NodesAndServicesTest {
         assertDoesNotThrow(disabled::validate);
 
         var recreate = new DefaultZLinkFrameworkOptions();
-        recreate.addLocationStore(new ZLinkInMemoryLocationStore());
+        recreate.addLocationStore(new ZLinkInMemoryLocationRepository());
         recreate.addRouteMesh("game")
                 .listen("inproc://recreate-spot-location-store-only")
                 .objects()
@@ -490,7 +490,7 @@ final class NodesAndServicesTest {
         assertDoesNotThrow(recreate::validate);
 
         var preserve = new DefaultZLinkFrameworkOptions();
-        preserve.addLocationStore(new ZLinkInMemoryLocationStore());
+        preserve.addLocationStore(new ZLinkInMemoryLocationRepository());
         preserve.addRouteMesh("game")
                 .listen("inproc://preserve-spot-location-store-only")
                 .objects()
@@ -514,7 +514,7 @@ final class NodesAndServicesTest {
         ClientSpot.targetMeshName = "game-" + suffix;
 
         DefaultZLinkFrameworkOptions options = routeMeshOptions();
-        ZLinkInMemoryLocationStore sharedLocations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository sharedLocations = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(sharedLocations);
         var mesh =
                 options.addRouteMesh("game-" + suffix)
@@ -578,7 +578,7 @@ final class NodesAndServicesTest {
 
     private static DefaultZLinkFrameworkOptions optionsWithSpotNodeAndActorFactory() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var mesh =
                 options.addRouteMesh("game")
                         .listen("inproc://play-router")

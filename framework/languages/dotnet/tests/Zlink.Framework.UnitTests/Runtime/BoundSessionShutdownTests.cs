@@ -33,7 +33,7 @@ public sealed class BoundSessionShutdownTests
     )
     {
         var probe = new ShutdownProbe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var app = BuildOwnerHost(probe, locations, withStreamNode: true);
         await app.StartAsync();
         try
@@ -122,7 +122,7 @@ public sealed class BoundSessionShutdownTests
     )
     {
         var probe = new ShutdownProbe();
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwnerHost(probe, locations, withStreamNode: false);
         await owner.StartAsync();
         using var peer = BuildPeerHost(owner, locations);
@@ -396,7 +396,7 @@ public sealed class BoundSessionShutdownTests
 
     private static IHost BuildOwnerHost(
         ShutdownProbe probe,
-        ZLinkInMemoryProviderLocationStore locations,
+        ZLinkInMemoryLocationStore locations,
         bool withStreamNode
     )
     {
@@ -431,7 +431,7 @@ public sealed class BoundSessionShutdownTests
         return builder.Build();
     }
 
-    private static IHost BuildPeerHost(IHost owner, ZLinkInMemoryProviderLocationStore locations)
+    private static IHost BuildPeerHost(IHost owner, ZLinkInMemoryLocationStore locations)
     {
         var peerEndpoint = owner
             .Services.GetRequiredService<IZLinkFrameworkRuntime>()

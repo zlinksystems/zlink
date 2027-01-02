@@ -17,7 +17,7 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ControllableTimeProvider();
         await using var host = await DiscardedAuthorityHost.Start(
-            new ZLinkInMemoryLocationStore(time),
+            new ZLinkInMemoryLocationRepository(time),
             time
         );
         await host
@@ -104,7 +104,7 @@ public sealed partial class LocationRuntimeTests
     {
         var timeout = TimeSpan.FromSeconds(30);
         var time = new ControllableTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var host = await DiscardedAuthorityHost.Start(
             store,
             time,
@@ -212,7 +212,7 @@ public sealed partial class LocationRuntimeTests
     public async Task RelocationWrite_WaitsForTheMembershipWriteOfTheSameActor()
     {
         var time = new ControllableTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         await host
             .Provider.GetRequiredService<IZLinkSpotManager>()

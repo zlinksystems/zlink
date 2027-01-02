@@ -621,7 +621,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         const string prefix = "";
         var fence = new ZLinkAggregateFence(new Guid("01a94ba7-16a8-463a-a651-1b614fa06236"), 1);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var root = ZLinkAggregateInventory.RootKey(prefix, fence);
         var page = ZLinkAggregateInventory.PageKey(prefix, fence, 0, 0);
         var digest = reversed

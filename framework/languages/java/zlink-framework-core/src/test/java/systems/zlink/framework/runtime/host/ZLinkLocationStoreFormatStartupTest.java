@@ -8,13 +8,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFailureException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreFormatResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.testsupport.ZLinkLocationContentionFixture;
 
 import java.nio.charset.StandardCharsets;
@@ -55,7 +55,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         assertEquals(FORMAT.value(), scenario.required("key").asText());
         assertEquals(CURRENT_FORMAT, scenario.required("value").asText());
         var example = scenario.required("cases").required(name);
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         for (var row : example.required("rows")) {
             put(
                     inner,
@@ -114,7 +114,7 @@ final class ZLinkLocationStoreFormatStartupTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "v11", "SINGLE-STORE", "converted "})
     void unrecognizedFormatValueStopsBeforeAnyWrite(String marker) {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         put(store, FORMAT, marker);
         try (var host = start(store)) {
             assertInstanceOf(ZLinkConfigurationException.class, startupFailure(host));
@@ -358,7 +358,7 @@ final class ZLinkLocationStoreFormatStartupTest {
 
     /** Records read/scan/write counts and lets tests intercept writes per key attempt. */
     private static final class CountingFormatStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore inner = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         private final ZLinkStoreId storeId = ZLinkStoreId.random();
         private final AtomicInteger reads = new AtomicInteger();
         private final AtomicInteger scans = new AtomicInteger();
@@ -413,7 +413,7 @@ final class ZLinkLocationStoreFormatStartupTest {
 
     /** Controls the first write of the format key and records every key that a host writes. */
     private static final class FormatWriteStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore inner = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         private final List<ZLinkStoreKey> written = new CopyOnWriteArrayList<>();
         private final AtomicBoolean controlled = new AtomicBoolean();
         private ZLinkStoreKey key;

@@ -12,7 +12,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -47,7 +47,7 @@ final class ZLinkBoundActorReturnTest {
     @RepeatTest(40)
     void existingActorJoinsEntrySpotOnAnotherNode() throws Exception {
         joined = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var sourceHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
@@ -90,7 +90,7 @@ final class ZLinkBoundActorReturnTest {
     @Test
     void boundActorReturnsToItsFirstNodeWithoutSealTimeout() throws Exception {
         joined = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var zoneBHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
@@ -216,7 +216,7 @@ final class ZLinkBoundActorReturnTest {
 
     @Test
     void returnedActorCanDepartAgainWhenActorLeftWasDropped() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var firstLeft = new CompletableFuture<Void>();
         var secondLeft = new CompletableFuture<Void>();
         var dropped = new java.util.concurrent.atomic.AtomicInteger();
@@ -344,7 +344,7 @@ final class ZLinkBoundActorReturnTest {
     void inboundPreparationWaitsForTheDepartingSourceCleanup() throws Exception {
         scopeEntered = new CompletableFuture<>();
         scopeRelease = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var armed = new java.util.concurrent.atomic.AtomicBoolean();
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
@@ -480,7 +480,7 @@ final class ZLinkBoundActorReturnTest {
 
     @Test
     void oldFollowCleanupPreservesTheReturnedActorsAuthority() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var host =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(

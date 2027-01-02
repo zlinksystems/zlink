@@ -32,7 +32,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRecordCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -57,7 +57,7 @@ final class ZLinkFrameworkRuntimePeerOwnerObservationTest {
 
     @Test
     void runtimeWiresObservationForNonPollingReads() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var provider = new GatedLocationStore(backing);
         var remoteWriter = new ZLinkProviderLocationRepository(backing);
         var hostResolverRef = new AtomicReference<PeerAuthorityResolver>();

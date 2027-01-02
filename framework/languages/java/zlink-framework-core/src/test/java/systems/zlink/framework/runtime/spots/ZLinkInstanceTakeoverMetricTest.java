@@ -48,7 +48,7 @@ final class ZLinkInstanceTakeoverMetricTest {
         String mesh = "takeover-metrics";
         var release = new CompletableFuture<Boolean>();
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(mesh)
                 .listen("inproc://takeover-" + UUID.randomUUID())
                 .objects()

@@ -36,7 +36,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 class ZLinkFrameworkLocationRuntimeTest {
-    private static ZLinkLocationRepository repository(ZLinkInMemoryLocationStore store) {
+    private static ZLinkLocationRepository repository(ZLinkInMemoryLocationRepository store) {
         return new ZLinkProviderLocationRepository(store);
     }
 
@@ -72,7 +72,7 @@ class ZLinkFrameworkLocationRuntimeTest {
 
     @Test
     void configuredLocationStoreStartsLeaseAndCloseRemovesOwnerRows() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
 
@@ -92,7 +92,7 @@ class ZLinkFrameworkLocationRuntimeTest {
 
     @Test
     void userSpotCloseRoutesByTheCurrentAuthorityNotTheCallerRouteCopy() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         RoutingId nodeRid = RoutingId.from("route-copy-spot-node");
@@ -138,7 +138,7 @@ class ZLinkFrameworkLocationRuntimeTest {
 
     @Test
     void userSpotCloseRejectsMovingAuthorityBeforeLocalClose() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         RoutingId nodeRid = RoutingId.from("moving-spot-node");
@@ -205,7 +205,7 @@ class ZLinkFrameworkLocationRuntimeTest {
 
     @Test
     void durableActorCreationPublishesReadyAuthorityThroughCommand49() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         RoutingId nodeRid = RoutingId.from("durable-actor-node");
@@ -254,7 +254,7 @@ class ZLinkFrameworkLocationRuntimeTest {
     @Test
     void durableConcurrentGetOrCreateWaitsForCreatingThenReturnsExisting() throws Exception {
         BlockingLocationActorFactory.reset();
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var mesh =
@@ -305,7 +305,7 @@ class ZLinkFrameworkLocationRuntimeTest {
 
     @Test
     void actorJoinAndLeaveRenewLocationRow() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         RoutingId nodeRid = RoutingId.from("join-node");

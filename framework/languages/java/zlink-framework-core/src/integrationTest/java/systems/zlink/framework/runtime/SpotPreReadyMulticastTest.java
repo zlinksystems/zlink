@@ -18,7 +18,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderAuthorityRepositoryTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting;
 import systems.zlink.framework.spots.*;
 
@@ -60,7 +60,7 @@ final class SpotPreReadyMulticastTest {
         HeldSpot.failConfigure = true;
         try (ZLinkFrameworkRuntime runtime =
                 RuntimeTestSupport.startFixedRidFramework(
-                        options(new ZLinkInMemoryLocationStore()),
+                        options(new ZLinkInMemoryLocationRepository()),
                         new ZLinkJavaBackendAdapterFactory())) {
             var creating = runtime.spotManager().create("HeldSpot").submit().toCompletableFuture();
             assertThrows(
@@ -71,7 +71,7 @@ final class SpotPreReadyMulticastTest {
 
     private void exercise(boolean initialize, boolean fail) throws Exception {
         HeldSpot.reset(initialize);
-        var options = options(new ZLinkInMemoryLocationStore());
+        var options = options(new ZLinkInMemoryLocationRepository());
         try (ZLinkFrameworkRuntime runtime =
                 RuntimeTestSupport.startFixedRidFramework(
                         options, new ZLinkJavaBackendAdapterFactory())) {
@@ -228,7 +228,7 @@ final class SpotPreReadyMulticastTest {
     }
 
     private static final class HeldReadyStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore delegate = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore delegate = new ZLinkInMemoryLocationRepository();
         private final AtomicReference<ZLinkStoreKey> key = new AtomicReference<>();
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Boolean> release = new CompletableFuture<>();

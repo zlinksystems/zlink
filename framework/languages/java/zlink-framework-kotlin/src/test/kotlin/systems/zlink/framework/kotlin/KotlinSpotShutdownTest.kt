@@ -24,7 +24,7 @@ import systems.zlink.framework.actors.ZLinkActorContext
 import systems.zlink.framework.actors.ZLinkActorFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext
 import systems.zlink.framework.spots.ZLinkSpotClosingContext
@@ -44,7 +44,7 @@ class KotlinSpotShutdownTest {
     fun deadlineCancelsApplicationBeforeClosing(kind: Kind) {
         val id = UUID.randomUUID().toString()
         val options = DefaultZLinkFrameworkOptions()
-        options.addLocationStore(ZLinkInMemoryLocationStore())
+        options.addLocationStore(ZLinkInMemoryLocationRepository())
         val node = options.addRouteMesh("shutdown")
         node.listen("inproc://shutdown-$id").setRoutingId(RoutingId.from(id))
         node.objects().server().addInstanceSpotFactory("held", HeldSpot::class.java) {

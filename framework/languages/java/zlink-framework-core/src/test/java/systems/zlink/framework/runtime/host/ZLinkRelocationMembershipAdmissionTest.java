@@ -65,7 +65,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
@@ -2236,7 +2236,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
     }
 
     private final class TargetWaitFixture implements AutoCloseable {
-        final ZLinkInMemoryLocationStore sharedStore = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository sharedStore = new ZLinkInMemoryLocationRepository();
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(sharedStore);
         final CompletableFuture<Void> firstTargetScan = new CompletableFuture<>();

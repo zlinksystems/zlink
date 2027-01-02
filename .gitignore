@@ -311,7 +311,7 @@ core/tests/scenario/**/result/
 
 # Refactor execution logs
 
-# Perf Ralph-loop runtime logs and supervisor state
+# Perf Ralph-loop runtime logs and worker state
 doc/plan/perf/logs/
 doc/perf/plan/logs/
 

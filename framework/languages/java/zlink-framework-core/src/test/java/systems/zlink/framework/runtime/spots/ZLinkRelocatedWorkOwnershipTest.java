@@ -23,6 +23,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkOperationCanceledException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
@@ -36,8 +37,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 
@@ -171,7 +171,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @MethodSource("units")
     @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void acceptedWorkRunsOnceOnItsOwner(Moved moved, Authority authority) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SourceStore(locations, OBJECT);
         var sourceDrains = new ZLinkMeshDrainCoordinator(List.of(MESH));
         var sourceTimers = new HeldTimers();
@@ -321,7 +321,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                     stateRestored.complete(null);
                     return CompletableFuture.completedFuture(null);
                 };
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SourceStore(locations, OBJECT);
         var targetCommit = new TargetCommit(() -> {});
         try (var source =
@@ -602,7 +602,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         initializationFailure = InitializationFailure.PENDING;
         failRelocatedHandler = scenario == ShutdownCase.HANDLER_FAILURE;
         restoreState = () -> CompletableFuture.completedFuture(null);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SourceStore(locations, OBJECT);
         var targetCommit = new TargetCommit(() -> {});
         targetCommit.representativeKey = ZLinkAuthorityKeyCodec.spot(OBJECT);
@@ -801,7 +801,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
 
     private void assertPreparationEnd(Moved moved, PreparationEnd end, boolean bounded)
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SourceStore(locations, OBJECT);
         var source =
                 start(
@@ -912,7 +912,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @MethodSource("rejectedUnits")
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void explicitFailureReturnsWorkInQueueOrder(Moved moved, boolean perActor) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SourceStore(locations, OBJECT);
         var sourceTimers = new HeldTimers();
         rejectRoomConfiguration = perActor;
@@ -1013,7 +1013,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 start(
                         options(
                                 SOURCE,
-                                new ZLinkInMemoryLocationStore(),
+                                new ZLinkInMemoryLocationRepository(),
                                 null,
                                 factory -> {
                                     factory.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
@@ -1056,7 +1056,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @Test
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void firstRequestOnRelocatedEmptyUserSpotCanCloseIt() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source =
                 start(
                         options(
@@ -1119,7 +1119,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 "removeAggregateProgress"
             })
     void perActorUserSpotMovesWithItsMembersAcrossHosts(String failOnce) throws Exception {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         Consumer<ZLinkUserSpotFactoryBuilder<Room>> configure =
                 room -> {
                     room.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
@@ -1365,7 +1365,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 start(
                         options(
                                 SOURCE,
-                                new ZLinkInMemoryLocationStore(),
+                                new ZLinkInMemoryLocationRepository(),
                                 null,
                                 room -> {
                                     if (spot == ClosingSpot.PER_ACTOR) {

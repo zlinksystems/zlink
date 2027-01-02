@@ -124,6 +124,24 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                 String invokeRequestFrame = invokerClass + ".invokeRequestHandler";
                 String runtimeClass = ZLinkClientServerClientRuntime.class.getName();
                 String messageClass = systems.zlink.contracts.messaging.Message.class.getName();
+                String channelCallsRequestFrame =
+                        ZLinkChannelCalls.class.getName() + ".requestToChannel";
+                String channelRequestCallInitFrame = ChannelRequestCall.class.getName() + ".<init>";
+                String channelRequestSubmitDirectFrame =
+                        ChannelRequestCall.class.getName() + ".submitClientDirect";
+                String deliveryClass =
+                        systems.zlink.framework.runtime.internal.service
+                                        .ZLinkServiceCompletionDispatcher.class
+                                        .getName()
+                                + "$Delivery";
+                String requestStageClass =
+                        systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages.class
+                                        .getName()
+                                + "$RequestStage";
+                String cancellationFutureClass =
+                        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.class
+                                        .getName()
+                                + "$CancellationFuture";
 
                 long stateAllocs =
                         JfrAllocations.count(
@@ -185,6 +203,48 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                                         e.type().startsWith(invokerClass)
                                                 && e.type().contains("$$Lambda")
                                                 && e.frames().contains(invokeRequestFrame));
+                long deliveryAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        deliveryClass.equals(e.type())
+                                                && e.frames().contains(observeFrame));
+                long requestStageAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        requestStageClass.equals(e.type())
+                                                && e.frames().contains(observeFrame));
+                long extraCancellationFutureAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        cancellationFutureClass.equals(e.type())
+                                                && e.frames().contains(observeFrame));
+                long channelRequestAtomicBooleans =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        AtomicBoolean.class.getName().equals(e.type())
+                                                && e.frames()
+                                                        .contains(channelRequestCallInitFrame));
+                long channelRequestOptionals =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        java.util.Optional.class.getName().equals(e.type())
+                                                && (e.frames().contains(channelCallsRequestFrame)
+                                                        || e.frames()
+                                                                .contains(
+                                                                        channelRequestSubmitDirectFrame)));
+                long decoderLambdas =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        e.type().startsWith(ChannelRequestCall.class.getName())
+                                                && e.type().contains("$$Lambda")
+                                                && e.frames()
+                                                        .contains(channelRequestSubmitDirectFrame));
 
                 System.out.printf(
                         "IMMEDIATE_REQ samples=%d immediateRequestState=%d"
@@ -195,7 +255,13 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                                 + " replyHeaderEncodingAllocs=%d"
                                 + " replyCodecLambdas=%d"
                                 + " invokeRequestCfAllocs=%d"
-                                + " invokeRequestLambdas=%d%n",
+                                + " invokeRequestLambdas=%d"
+                                + " deliveryAllocs=%d"
+                                + " requestStageAllocs=%d"
+                                + " extraCancellationFutureAllocs=%d"
+                                + " channelRequestAtomicBooleans=%d"
+                                + " channelRequestOptionals=%d"
+                                + " decoderLambdas=%d%n",
                         SAMPLES,
                         stateAllocs,
                         atomicBooleanAllocs,
@@ -205,7 +271,13 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                         replyHeaderEncodingAllocs,
                         replyCodecLambdas,
                         invokeRequestCfAllocs,
-                        invokeRequestLambdas);
+                        invokeRequestLambdas,
+                        deliveryAllocs,
+                        requestStageAllocs,
+                        extraCancellationFutureAllocs,
+                        channelRequestAtomicBooleans,
+                        channelRequestOptionals,
+                        decoderLambdas);
                 assertTrue(
                         stateAllocs >= SAMPLES,
                         "expected at least "
@@ -250,6 +322,33 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                         invokeRequestLambdas,
                         "invokeRequestHandler must allocate 0 ZLinkChannelHandlerInvoker lambdas"
                                 + " on sync completed futures");
+                assertEquals(
+                        0,
+                        deliveryAllocs,
+                        "observeImmediateRequest must allocate 0 CompletionDispatcher$Delivery"
+                                + " wrappers");
+                assertEquals(
+                        0,
+                        requestStageAllocs,
+                        "observeImmediateRequest must allocate 0 ZLinkRequestStages$RequestStage"
+                                + " wrappers");
+                assertEquals(
+                        0,
+                        extraCancellationFutureAllocs,
+                        "observeImmediateRequest must allocate 0 extra CancellationFuture"
+                                + " instances");
+                assertEquals(
+                        0,
+                        channelRequestAtomicBooleans,
+                        "ChannelRequestCall must allocate 0 AtomicBoolean instances");
+                assertEquals(
+                        0,
+                        channelRequestOptionals,
+                        "requestToChannel/submitClientDirect must allocate 0 Optional instances");
+                assertEquals(
+                        0,
+                        decoderLambdas,
+                        "ChannelRequestCall.submitClientDirect must allocate 0 decoder lambdas");
             }
         }
     }

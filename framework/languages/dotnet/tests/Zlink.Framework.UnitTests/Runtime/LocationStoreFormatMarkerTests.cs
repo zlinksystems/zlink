@@ -547,7 +547,8 @@ public sealed class LocationStoreFormatMarkerTests
         private int _writes;
         private int _formatWrites;
 
-        public ZLinkInMemoryProviderLocationStore Inner { get; } = new();
+        public ZLinkInMemoryLocationStore Inner { get; } =
+            ZLinkInMemoryLocationStore.CreateEmptyForTesting();
 
         // The marker write reaches the Store and then throws.
         public bool FailAfterMarkerWrite { get; init; }

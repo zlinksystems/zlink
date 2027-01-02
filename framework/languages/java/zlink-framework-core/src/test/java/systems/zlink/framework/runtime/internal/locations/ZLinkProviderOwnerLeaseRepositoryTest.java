@@ -17,10 +17,7 @@ import java.time.Duration;
 final class ZLinkProviderOwnerLeaseRepositoryTest {
     @Test
     void generationsRemainMonotonicAcrossReleaseAndReclaim() throws Exception {
-        var repository =
-                new ZLinkProviderOwnerLeaseRepository(
-                        new systems.zlink.framework.runtime.locations
-                                .ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderOwnerLeaseRepository(new ZLinkInMemoryLocationStore());
 
         var first =
                 assertInstanceOf(
@@ -45,10 +42,7 @@ final class ZLinkProviderOwnerLeaseRepositoryTest {
 
     @Test
     void exactLeaseGenerationFencesRenewAndRelease() throws Exception {
-        var repository =
-                new ZLinkProviderOwnerLeaseRepository(
-                        new systems.zlink.framework.runtime.locations
-                                .ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderOwnerLeaseRepository(new ZLinkInMemoryLocationStore());
         var claimed =
                 assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
@@ -76,8 +70,7 @@ final class ZLinkProviderOwnerLeaseRepositoryTest {
         // "zlink:v11:owner-counter" as a UTF-8 decimal string. The old
         // 8-byte big-endian encoding broke dotnet's decimal parse
         // (FormatException on raw bytes such as 0x0A / "\n").
-        var provider =
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         var repository = new ZLinkProviderOwnerLeaseRepository(provider);
 
         assertInstanceOf(
@@ -99,8 +92,7 @@ final class ZLinkProviderOwnerLeaseRepositoryTest {
         // Mirrors the cpp golden conformance setup: another language
         // pre-seeded the counter with the decimal string "5"; the next
         // java claim must issue leaseGeneration 5 and store "6".
-        var provider =
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         var counterKey = new ZLinkStoreKey("zlink:v11:owner-counter");
         assertInstanceOf(
                 ZLinkStoreWriteApplied.class,
@@ -142,9 +134,7 @@ final class ZLinkProviderOwnerLeaseRepositoryTest {
     @Test
     void claimsRejectNonCanonicalOwnerCounterRecords() throws Exception {
         for (String invalid : java.util.List.of("01", "+1", "0", "", " 1")) {
-            var provider =
-                    new systems.zlink.framework.runtime.locations
-                            .ZLinkInMemoryProviderLocationStore();
+            var provider = new ZLinkInMemoryLocationStore();
             var counterKey = new ZLinkStoreKey("zlink:v11:owner-counter");
             provider.write(
                             new ZLinkStoreWriteRequest(

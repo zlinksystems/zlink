@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
@@ -61,7 +60,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     void removeDeletesDescriptorWhileAdmissionIsClosedAndLeaseIsLive() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var repository = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         try (var runtime =
@@ -92,7 +91,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     void removeWaitsForInFlightRenewSoDescriptorIsNotRecreated() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         var store = new ControlledDescriptorStore(base);
@@ -129,7 +128,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     void removeWaitsForAStartedWriteAtMostTheRenewTimeout() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         var store = new ControlledDescriptorStore(base);
@@ -234,7 +233,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     void renewQueuedAfterRemoveStartsDoesNotRecreateDescriptor() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         var store = new ControlledDescriptorStore(base);
@@ -277,7 +276,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     void drainingWaitsForInFlightRelocatedAndSkipsLaterRelocatedWrites() throws Exception {
         var nanos = new AtomicLong();
         var backing =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
         var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
         var store = new ControlledDescriptorStore(base);

@@ -20,7 +20,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -429,7 +428,7 @@ final class ZLinkChannelSubmitTurnTest {
                     sockets,
                     DEFAULT_TIMEOUT,
                     ZLinkFrameworkMultipartView.owned(Message.from("request")),
-                    Optional.of("packet"),
+                    "packet",
                     null,
                     "application/json",
                     null,

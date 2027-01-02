@@ -20,7 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.*;
 
@@ -365,7 +365,7 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                 systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode mode)
                 throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             var node = options.addRouteMesh("join-admission");
             node.listen("inproc://join-admission-" + UUID.randomUUID()).setRoutingId(NODE);
             node.objects()

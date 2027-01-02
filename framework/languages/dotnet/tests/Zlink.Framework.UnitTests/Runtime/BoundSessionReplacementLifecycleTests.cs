@@ -276,7 +276,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         var actorId = $"rollback-actor-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -2024,7 +2024,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             {
                 // A live host publishes its owner token through the Location Store.
                 var locationTime = new ManualTimeProvider();
-                var locationProvider = new ZLinkInMemoryProviderLocationStore(locationTime);
+                var locationProvider = new ZLinkInMemoryLocationStore(locationTime);
                 var locationStore = new ZLinkProviderLocationRepository(locationProvider);
                 var locationOptions = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
                 var leaseTracker = new ZLinkOwnerLeaseTracker(

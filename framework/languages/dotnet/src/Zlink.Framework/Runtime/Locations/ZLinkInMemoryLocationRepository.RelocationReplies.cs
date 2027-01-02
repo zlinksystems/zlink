@@ -2,7 +2,7 @@ using Zlink.Framework.LocationProvider;
 
 namespace Zlink.Framework.Runtime.Locations;
 
-internal sealed partial class ZLinkInMemoryLocationStore
+internal sealed partial class ZLinkInMemoryLocationRepository
 {
     public ValueTask<ZLinkRelocationReplyRow?> UpdateRelocationReplyAsync(
         ZLinkRelocationReplyRow identity,

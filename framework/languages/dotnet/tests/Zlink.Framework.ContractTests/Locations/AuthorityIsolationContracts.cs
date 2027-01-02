@@ -14,7 +14,7 @@ public sealed class AuthorityIsolationContracts
     public Task InMemory()
     {
         var time = new ControllableTimeProvider();
-        return VerifyAsync(new ZLinkInMemoryProviderLocationStore(time), time);
+        return VerifyAsync(new ZLinkInMemoryLocationStore(time), time);
     }
 
     [SkippableFact]

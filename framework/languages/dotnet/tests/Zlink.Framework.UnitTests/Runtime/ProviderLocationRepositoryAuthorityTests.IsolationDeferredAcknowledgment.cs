@@ -16,7 +16,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task LeaseRenewsWhileAnIsolatedActorIsStillClosing()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -86,7 +86,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task FailedLocalCompletionRunsAgainAndAcknowledgesAfterItEnds()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -140,7 +140,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task PendingCreationPostponesOnlyItsOwnAcknowledgment()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -171,7 +171,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task ClaimIsConfirmedWithoutAPostponedAcknowledgment()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var creating = ZLinkAuthorityKeyCodec.EncodeSpot("creating");
         await IsolateUnreadableAsync(store, creating);
         var interrupted = new ApplyThenThrowLocationStore(store)
@@ -292,7 +292,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private ZLinkProviderLocationRepository _repository = null!;
         private ZLinkStoreKey _raw;
 
-        public ZLinkInMemoryProviderLocationStore Store { get; private set; } = null!;
+        public ZLinkInMemoryLocationStore Store { get; private set; } = null!;
         public ZLinkLocationRuntime Runtime { get; private set; } = null!;
         public ZLinkLocationOwnerToken Owner { get; private set; }
         public ZLinkAuthorityKey Key { get; private set; }
@@ -308,7 +308,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             holder.Interval = interval;
             holder.FloorHeartbeats = (int)(floor / interval);
             Assert.Equal(floor, holder.FloorHeartbeats * interval);
-            holder.Store = new ZLinkInMemoryProviderLocationStore(holder._time);
+            holder.Store = new ZLinkInMemoryLocationStore(holder._time);
             // The fencing margin equals one heartbeat: the release wait is three heartbeats.
             holder._repository = new ZLinkProviderLocationRepository(
                 holder.Store,
