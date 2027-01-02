@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -3659,6 +3661,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         int sessionCount
     )
     {
+        var before = DescribeSocketUsage();
         var probe = new ShutdownSealSessionProbe(sessionCount);
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(probe);
@@ -3723,7 +3726,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     {
                         await connector.Connect.Async();
                     }
-                    catch (ZlinkStreamException) { }
+                    catch (ZlinkStreamException error)
+                        when (error.InnerException is not SocketException socket
+                            || socket.SocketErrorCode is SocketError.ConnectionRefused
+                                or SocketError.ConnectionReset
+                                or SocketError.ConnectionAborted)
+                    { }
                 })
             );
             await Task.WhenAll(
@@ -3739,6 +3747,17 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
             Assert.Equal(sessionCount, probe.ConnectedCount);
         }
+        catch (ZlinkStreamException error) when (error.InnerException is SocketException socket)
+        {
+            var atFailure = DescribeSocketUsage();
+            var ports = OperatingSystem.IsWindows() ? await DescribeDynamicPortsAsync() : "n/a";
+            throw new InvalidOperationException(
+                $"Shutdown seal connect failed (sessions={sessionCount}, connected={probe.ConnectedCount}, "
+                    + $"socket={socket.SocketErrorCode}, before: {before}, at failure: {atFailure}, "
+                    + $"IPv4 dynamic TCP ports={ports}).",
+                error
+            );
+        }
         finally
         {
             if (!release)
@@ -3749,6 +3768,66 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                 );
             await Task.WhenAll(connectors.Select(connector => connector.DisposeAsync().AsTask()));
             await host.StopAsync();
+        }
+    }
+
+    private static string DescribeSocketUsage()
+    {
+        var handles = ReadSocketDiagnostic(() =>
+        {
+            using var process = Process.GetCurrentProcess();
+            return process.HandleCount.ToString();
+        });
+        var states = ReadSocketDiagnostic(() =>
+            string.Join(
+                ", ",
+                IPGlobalProperties.GetIPGlobalProperties()
+                    .GetActiveTcpConnections()
+                    .GroupBy(connection => connection.State)
+                    .OrderBy(group => group.Key)
+                    .Select(group => $"{group.Key}={group.Count()}")
+            )
+        );
+        return $"handles={handles}, TCP states=[{states}]";
+    }
+
+    private static string ReadSocketDiagnostic(Func<string> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception error)
+        {
+            return $"unavailable ({error.Message})";
+        }
+    }
+
+    private static async Task<string> DescribeDynamicPortsAsync()
+    {
+        try
+        {
+            using var netsh = Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "netsh.exe"),
+                Arguments = "interface ipv4 show dynamicport tcp",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            });
+            if (netsh is null)
+                return "netsh failed to start";
+            var output = netsh.StandardOutput.ReadToEndAsync();
+            if (!netsh.WaitForExit(5000))
+            {
+                netsh.Kill();
+                return "netsh timed out";
+            }
+            return (await output).Trim();
+        }
+        catch (Exception error)
+        {
+            return $"unavailable ({error.Message})";
         }
     }
 
