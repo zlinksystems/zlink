@@ -115,6 +115,8 @@ SIZE` and message-size limits exclude the extension.
 
 The ZMP `CONTROL` bit is used only for protocol control frames such as HELLO and READY. A
 request-reply kind cannot be combined with `CONTROL`, `IDENTITY`, `SUBSCRIBE`, or `CANCEL`.
+A peer's routing ID is conveyed only in READY. An `IDENTITY` data frame received after
+READY is discarded without being queued, regardless of socket type.
 
 The receiving decoder rejects a frame with `EPROTO` if any of FLAGS bits 5–7 are set. The
 following FLAGS combinations also produce `EPROTO`.

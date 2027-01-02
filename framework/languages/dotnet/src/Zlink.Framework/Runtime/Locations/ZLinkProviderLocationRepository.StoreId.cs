@@ -6,6 +6,9 @@ internal sealed partial class ZLinkProviderLocationRepository
 {
     internal static readonly ZLinkStoreKey StoreIdKey = Key("store-id");
 
+    private readonly object _joinGate = new();
+    private long _forgetGeneration;
+
     // Values that are valid only for the Store they were read from share one reference.
     private volatile JoinedStore? _joinedStore;
 
@@ -61,21 +64,48 @@ internal sealed partial class ZLinkProviderLocationRepository
         );
     }
 
-    public void ForgetStore()
+    public void ForgetStore(ZLinkStoreMembership? expectedMembership = null)
     {
-        _joinedStore = null;
+        lock (_joinGate)
+        {
+            if (expectedMembership is not null)
+            {
+                var current = _joinedStore;
+                if (current is null || !ReferenceEquals(current.Membership, expectedMembership))
+                    return;
+            }
+            _joinedStore = null;
+            _forgetGeneration++;
+        }
         _ownerLeaseReleaseWait.ForgetStore();
         _leaseScans.Clear();
     }
 
     private async ValueTask<JoinedStore> JoinStoreAsync(CancellationToken cancellationToken)
     {
-        if (_joinedStore is { } joined)
-            return joined;
-        var read = new JoinedStore(
-            await ReadOrCreateStoreIdAsync(cancellationToken).ConfigureAwait(false)
-        );
-        return Interlocked.CompareExchange(ref _joinedStore, read, null) ?? read;
+        while (true)
+        {
+            long generationBeforeRead;
+            lock (_joinGate)
+            {
+                if (_joinedStore is { } joined)
+                    return joined;
+                generationBeforeRead = _forgetGeneration;
+            }
+
+            var storeId = await ReadOrCreateStoreIdAsync(cancellationToken).ConfigureAwait(false);
+
+            lock (_joinGate)
+            {
+                if (_joinedStore is { } joined)
+                    return joined;
+                if (_forgetGeneration != generationBeforeRead)
+                    continue;
+                var created = new JoinedStore(storeId);
+                _joinedStore = created;
+                return created;
+            }
+        }
     }
 
     private async ValueTask<bool> IsStillJoinedAsync(
@@ -104,7 +134,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         private ulong _generationFloor;
         private long _maxOwnerCounter;
 
-        internal ZLinkStoreId Id { get; } = id;
+        internal ZLinkStoreMembership Membership { get; } = new(id);
+
+        internal ZLinkStoreId Id => Membership.StoreId;
 
         // A Store built again can issue the same version, so the condition compares the value.
         internal ZLinkStoreCondition Condition { get; } =
@@ -132,6 +164,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
-    private sealed class StoreChangedException()
-        : Exception("The Location Store no longer holds the Store ID this process joined.");
+    private sealed class StoreChangedException(JoinedStore store)
+        : Exception("The Location Store no longer holds the Store ID this process joined.")
+    {
+        internal JoinedStore Store { get; } = store;
+    }
 }

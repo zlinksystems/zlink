@@ -95,7 +95,7 @@ export type ZLinkCreationSettlementResult<R = unknown> =
       readonly terminalEnvelope: Uint8Array;
       readonly authority: ZLinkAuthorityReadResult;
     }
-  | { readonly kind: 'reservationEnded' }
+  | { readonly kind: 'reservationEnded'; readonly authority?: ZLinkAuthorityReadResult }
   | { readonly kind: 'leaseEnded' };
 
 export interface ZLinkTrackedReservationHandle {
@@ -649,7 +649,7 @@ async function recoverSettlement<R>(
     observed!.authority.kind !== 'snapshot' ||
     !matchesOwnCreating(observed!.authority, reservation, ctx.reservationId)
   ) {
-    return { kind: 'reservationEnded' };
+    return { kind: 'reservationEnded', authority: observed!.authority };
   }
   const refreshed = observed!.authority;
   const stillLive = await delayWhileLive(ctx.ownsLive, delayMs, ctx.leaseLost);

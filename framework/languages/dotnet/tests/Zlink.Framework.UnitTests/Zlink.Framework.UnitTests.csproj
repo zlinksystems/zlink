@@ -512,6 +512,7 @@
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationLifecycleConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
+        <Compile Include="Runtime/RelocationDiscardedObjectTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>
@@ -571,6 +572,8 @@
         <Compile Include="Runtime/SingleProcessContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="Runtime/TestPortReservationTests.cs"/>
+        <Compile Include="../Common/TestPortReservation.cs" Link="Common/TestPortReservation.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Runtime/PublicContractSnapshot.cs"/>
     </ItemGroup>

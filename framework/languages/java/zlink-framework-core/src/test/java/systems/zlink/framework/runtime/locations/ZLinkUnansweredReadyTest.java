@@ -78,28 +78,32 @@ final class ZLinkUnansweredReadyTest {
         }
     }
 
-    /**
-     * The object of an unconfirmed Ready has ended here. This host settles that record before it
-     * uses the ID again, with or without a renewal in between, and hands out no reference to it.
-     */
+    /** The request expires independently of Ready confirmation, including across lease renewal. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void theInstanceSpotIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
+    void theInstanceSpotKeepsItsGenerationAfterTheFirstRequestExpires(boolean renewed) {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
-            var first = askInstance(host, "first");
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
+            var first =
+                    host.route()
+                            .requestToSpot("instance", new Echo("first"))
+                            .instanceSpot("instance")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit(Echo.class);
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failureOf(first));
             store.unavailable = false;
-            assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("instance")));
+            var key = ZLinkAuthorityKeyCodec.spot("instance");
+            var ready = snapshot(store, key);
+            assertTrue(ready.steadyReady());
 
             if (renewed) renew(host);
             assertEquals(new Echo("second"), await(askInstance(host, "second")));
             renew(host);
             assertEquals(new Echo("third"), await(askInstance(host, "third")));
-            // The message of the failed creation is not kept for the next one.
-            assertEquals(List.of("second", "third"), HANDLED);
-            assertEquals(2, CREATED.get());
+            assertTrue(ready.sameIncarnation(snapshot(store, key)));
+            assertEquals(List.of("first", "second", "third"), HANDLED);
+            assertEquals(1, CREATED.get());
         }
     }
 
@@ -271,8 +275,12 @@ final class ZLinkUnansweredReadyTest {
     }
 
     private static boolean isReady(ZLinkReplaceableStore store, String key) {
+        return snapshot(store, key).steadyReady();
+    }
+
+    private static ZLinkAuthoritySnapshot snapshot(ZLinkReplaceableStore store, String key) {
         var read = await(new ZLinkProviderLocationRepository(store).read(key, () -> false));
-        return assertInstanceOf(ZLinkAuthoritySnapshot.class, read).steadyReady();
+        return assertInstanceOf(ZLinkAuthoritySnapshot.class, read);
     }
 
     private static ZLinkFrameworkRuntime start(ZLinkReplaceableStore store) {

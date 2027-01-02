@@ -283,6 +283,7 @@ test('coordinator aggregates sibling stop-starting and void outcomes after every
 
 test('relocateMesh reports committed unit count and preserves target-side evidence on sibling stop', async (t) => {
   const emptyRuntime = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => undefined,
     spotManager: () => undefined,
     actorManager: () => undefined
   });
@@ -292,6 +293,7 @@ test('relocateMesh reports committed unit count and preserves target-side eviden
   const actorB = { actorId: 'actor-b', meshName: MESH_A, actor: {} };
   let states = [actorA];
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => undefined,
     spotManager: () => ({ relocationActivations: () => [] }),
     actorManager: () => ({
       snapshotStates: () => states,
@@ -304,6 +306,7 @@ test('relocateMesh reports committed unit count and preserves target-side eviden
   const skippedActor = { actorId: 'actor-skipped', meshName: MESH_A, actor: {} };
   states = [skippedActor];
   const skippedRuntime = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => undefined,
     spotManager: () => ({ relocationActivations: () => [] }),
     actorManager: () => ({
       snapshotStates: () => [skippedActor],
@@ -325,6 +328,7 @@ test('relocateMesh reports committed unit count and preserves target-side eviden
   const secondStarted = deferred();
   const releaseSecond = deferred();
   const racingRuntime = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => undefined,
     spotManager: () => ({ relocationActivations: () => [] }),
     actorManager: () => ({
       snapshotStates: () => states,
@@ -361,6 +365,7 @@ test('relocateMesh reports committed unit count and preserves target-side eviden
   const lastStarted = deferred();
   const releaseLast = deferred();
   const completedRuntime = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => undefined,
     spotManager: () => ({ relocationActivations: () => [] }),
     actorManager: () => ({
       snapshotStates: () => [actorA],
