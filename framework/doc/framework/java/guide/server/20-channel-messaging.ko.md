@@ -209,7 +209,7 @@ non-wildcard bind host를 광고하고, wildcard `0.0.0.0`·`::`에는 같은 ad
 !!! warning "응답 콜백에서 스레드를 붙잡지 않는다"
 
     `submit(...)`이 돌려주는 `CompletionStage`에 `thenApply`, `thenAccept`, `whenComplete` 같은
-    비동기 없는 콜백을 붙이면 Framework의 완료 전달 스레드에서 실행된다. 이 콜백 안에서
+    이름에 `Async`가 없는 콜백을 붙이면 Framework의 완료 전달 스레드에서 실행된다. 이 콜백 안에서
     `Thread.sleep`, DB 호출, 파일 읽기처럼 스레드를 붙잡는 일을 하면 몇 개만 겹쳐도 다른
     요청의 응답 전달이 늦어진다. 오래 걸리거나 블로킹하는 작업은 `*Async(..., appExecutor)`로
     앱의 실행기에 넘긴다.
