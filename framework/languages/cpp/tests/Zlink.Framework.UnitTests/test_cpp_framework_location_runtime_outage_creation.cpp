@@ -13,6 +13,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
@@ -295,6 +296,13 @@ class reply_holding_store_t final : public fw::location_store_t
             std::lock_guard lock (_mutex);
             if (key.value == _key)
                 ++reads;
+            if (replay && key.value.starts_with ("creation-terminal")) {
+                if (publish_on_authority && reads.load () == 0) {
+                    early_lookup = true;
+                    co_return fw::store_missing_t{std::chrono::system_clock::now ()};
+                }
+                co_return fw::store_found_t{*replay};
+            }
             block = key.value == _key && std::exchange (hold_read, false);
         }
         if (block) {
@@ -370,12 +378,23 @@ class reply_holding_store_t final : public fw::location_store_t
         return _puts;
     }
 
+    void retain_actor_result (std::vector<std::byte> bytes, bool after_authority)
+    {
+        std::lock_guard lock (_mutex);
+        publish_on_authority = after_authority;
+        const auto now = std::chrono::system_clock::now ();
+        replay = fw::store_value_t{std::move (bytes), {"v1"}, now + wait_budget, now};
+    }
+
+    std::atomic_bool early_lookup{false};
     std::atomic_int reads{0};
     std::atomic_int terminals{0};
     fw::task_completion_source_t<void> applied;
     fw::task_completion_source_t<void> reply;
 
   private:
+    std::optional<fw::store_value_t> replay;
+    bool publish_on_authority = false;
     bool hold_read = false;
     std::atomic_bool _hold_removal{false};
     const std::shared_ptr<fw::location_store_t> _inner =
@@ -1255,6 +1274,52 @@ void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
     const auto reply = ask (caller (), object_t::actor);
     ASSERT_TRUE (reply) << reply.error ()->what ();
     EXPECT_EQ (to_entry ? 4 : 5, reply.value ().value);
+}
+
+TEST_F (LocationOutageDuringCreation, ActorReservationReplaysRejection)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    store->watch (key_of (object_t::actor), false);
+    const fw::actor_ref_t actor{fw::actor_id_t (created_actor), 7, creation_mesh,
+                                fw::node_rid_t::from_string (first_rid)};
+    // The rejection becomes visible when the authority disappears.
+    store->retain_actor_result (
+      rt::mesh_node_host_service_detail::actor_terminal_envelope (
+        rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+        rt::protocol::actor_create_result_t::rejected, actor, std::nullopt),
+      true);
+    const auto before = gate->instances.load ();
+    const auto result = caller ().get_required<fw::actor_manager_t> ()
+                          .get_or_create (fw::actor_id_t (created_actor), actor_type)
+                          .timeout (creation_timeout)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (result);
+    EXPECT_TRUE (std::holds_alternative<fw::actor_create_rejected_t> (result.value ()));
+    EXPECT_EQ (before, gate->instances.load ());
+    EXPECT_FALSE (store->early_lookup.load ());
+}
+
+TEST_F (LocationOutageDuringCreation, ActorReplayUsesTargetNode)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const fw::actor_ref_t actor{fw::actor_id_t (created_actor), 7, creation_mesh,
+                                fw::node_rid_t::from_string (first_rid)};
+    store->retain_actor_result (
+      rt::mesh_node_host_service_detail::actor_terminal_envelope (
+        rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+        rt::protocol::actor_create_result_t::created, actor, std::nullopt),
+      false);
+    const auto result = caller ().get_required<fw::actor_manager_t> ()
+                          .get_or_create (fw::actor_id_t (created_actor), actor_type)
+                          .timeout (creation_timeout)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (result);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (result.value ()));
+    const auto &created = std::get<fw::actor_create_created_t> (result.value ()).actor;
+    EXPECT_EQ (actor.node_rid ().value (), created.node_rid ().value ());
+    EXPECT_EQ (7u, created.object_generation ());
 }
 
 TEST_P (LocationOutageDuringCreation, CancellationSectionFive)

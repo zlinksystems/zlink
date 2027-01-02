@@ -172,7 +172,6 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         if (source_attempt.discarded ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
-        const auto terminal = co_await _location_store->read_creation_terminal (operation);
         const auto current = co_await reader.read_authority (authority_key);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
         const auto current_status = native->status ();
@@ -183,13 +182,6 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             || current_status.lifecycle_generation () != operation.source_node_generation)
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
-        if (terminal)
-            co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-              *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{},
-              snapshot ? snapshot->allocation.target.mesh_name : selected_mesh, stable_type,
-              [this] (zlink::message_t raw) {
-                  return message_t::from_raw (std::move (raw), _serializers);
-              }));
         if (snapshot) {
             const bool owner_available = co_await reader.owner_available (snapshot->owner);
             if (owner_available) {
