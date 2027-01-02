@@ -131,7 +131,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 
 - `hotpath_gate`(callgrind, 명령어 수/msg ±5%)는 valgrind가 있고 sanitizer 빌드가 아닐 때만
   등록된다. 등록되지 않으면 "gate 미실행"을 보고에 남기고 green으로 세지 않는다. 기준값 `core/tests/perf/hotpath_reference.json`은
-  워커만 `--update-reference`로 갱신하며, 의도한 비용 증가는 근거와 함께 판정 기록에 남긴다.
+  오케스트레이터가 승인했을 때만 `--update-reference`로 갱신하며, 의도한 비용 증가는 근거와 함께 판정 기록에 남긴다.
 - §7의 release 비교는 release 준비 단계에서 실행한다(변경 단위 의무는 `hotpath_gate` 하나 —
   [`10-hot-path.ko.md` §5](core/doc/spec/core/systems/10-hot-path.ko.md)).
 - 바인딩·framework 전체 범위는 `scripts/gate/{bindings-gate,framework-gate,cross-language-e2e}.sh <tag>`로

@@ -80,7 +80,7 @@
   먼저 **결정 소유 표**를 만든다: 실패에 관여한 결정마다 스펙의 소유 조항, 지금 그 결정을 내리는 곳 전부
   (네 언어 `file:line`), 하나로 모을 소유자. 증상에 가장 가까운 코드에 조건을 더하는 수정은 이 표 없이
   제안하지 않는다. 그다음 원인 `file:line`, 소유 계층과 spec 조항, 교차언어 대조, 변경 분류(A 계약 적응 /
-  B 기존 결함 / C 우회 / D spec gap)를 보고한다. 워커가 A 또는 B로 승인한 뒤에만 2단계 구현을 시작한다.
+  B 기존 결함 / C 우회 / D spec gap)를 보고한다. 오케스트레이터가 A 또는 B로 승인한 뒤에만 2단계 구현을 시작한다.
 - POSDDD 원칙 문서
   [`doc/principal/dev/posddd.ko.md`](./doc/principal/dev/posddd.ko.md)와
   [`doc/principal/dev/zlink-system-design-principles.ko.md`](./doc/principal/dev/zlink-system-design-principles.ko.md)는

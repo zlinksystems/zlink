@@ -137,7 +137,7 @@ The measured cells and their reference values are checked in as
 | `stream_tcp` | STREAM bind ↔ external raw TCP client, one-way, instructions per message |
 
 The reference is the value of a verified release or an approved change; an intended cost increase
-is recorded only by a worker decision with its rationale. Implementation work does not edit
+is recorded only by an orchestrator decision with its rationale. Implementation work does not edit
 the reference. Where valgrind is unavailable the test is not registered; in that case "gate not
 run" must appear in the report and does not count as green.
 
