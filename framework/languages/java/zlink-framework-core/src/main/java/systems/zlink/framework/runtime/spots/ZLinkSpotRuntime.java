@@ -56,6 +56,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -180,6 +181,26 @@ import java.util.stream.Stream;
 
 public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         implements ZLinkSpotManager, AutoCloseable {
+    // Execution loss detaches the activation before relocation can collect it.
+    private volatile AtomicReference<String> relocationDiscardedSpot;
+
+    AtomicReference<String> beginSpotDiscardTracking() {
+        var tracking = new AtomicReference<String>();
+        relocationDiscardedSpot = tracking;
+        return tracking;
+    }
+
+    void endSpotDiscardTracking(AtomicReference<String> tracking) {
+        if (relocationDiscardedSpot == tracking) relocationDiscardedSpot = null;
+    }
+
+    private void recordSpotDiscard(SpotActivationBase<?> activation) {
+        var tracking = relocationDiscardedSpot;
+        if (tracking != null && !activation.hasCommittedClose()) {
+            tracking.compareAndSet(null, activation.context.spotId());
+        }
+    }
+
     private static final java.util.logging.Logger LOGGER =
             java.util.logging.Logger.getLogger(ZLinkSpotRuntime.class.getName());
     private final ZLinkSpotManagerCalls callFactories =
@@ -6943,8 +6964,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 // for member handlers, lane quiescence, or serials.closeAsync() (§5.1). Discard
                 // local members both before and after awaitAllLanes so a late-committing Join is
                 // not left behind on the discarded Spot.
-                markDetached ->
-                        ZLinkHandlerStages.completeAll(
+                markDetached -> {
+                    var current = spotLifecycle.spotActivationFor(context.spotId());
+                    if (relocationDiscardedSpot != null
+                            && current != null
+                            && current.context == context
+                            && !ZLinkSpotCloseCallAccess.relocated(context.serials.spotQueue)) {
+                        recordSpotDiscard(current);
+                    }
+                    return ZLinkHandlerStages.completeAll(
                                 List.of(
                                         () ->
                                                 ZLinkHandlerStages.completeAll(
@@ -6982,7 +7010,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 .discardLocalMembers(
                                                                                         context
                                                                                                 .spot()),
-                                                                context::closeSerialsAsync)))));
+                                                                context::closeSerialsAsync))));
+                });
     }
 
     @Override
@@ -6997,6 +7026,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> false,
                 () -> null,
                 markDetached -> {
+                    var current = instanceSpotActivations.get(context.spotId());
+                    if (relocationDiscardedSpot != null
+                            && current != null
+                            && current.context == context
+                            && !ZLinkSpotCloseCallAccess.relocated(context.ownerQueue())) {
+                        recordSpotDiscard(current);
+                    }
                     context.sealTimerAdmission();
                     return context.ownerQueue()
                             .discardApplications()

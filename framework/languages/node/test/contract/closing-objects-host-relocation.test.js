@@ -1782,3 +1782,48 @@ test('Host relocation §12 User Spot membership at source seal', async () => {
   assert.equal(result.targetCommittedCount, 1);
   assert.deepEqual(events, ['actor:seal:b', 'spot:follow-seal', 'coordinate:user_spot']);
 });
+
+for (const [kind, mode] of [
+  ['instance_spot', undefined],
+  ['user_spot', ZLinkUserSpotExecutionMode.SpotWide]
+]) {
+  for (const phase of ['before inventory', 'during relocation', 'before settlement']) {
+    test(`${kind} discarded ${phase} fails relocation with a valid lease`, async () => {
+      const spotId = 'discarded-instance';
+      const activation = createRealSpotFixture({ spotId, kind, mode });
+      let discardExecution;
+      const manager = createRealSpotManager([], {
+        locationLifecycle: {
+          trackExecution(_owner, _ready, discard) {
+            discardExecution = discard;
+          },
+          bindSpotExecution() {},
+          forgetExecution() {}
+        }
+      });
+      await manager.activationLifecycle.options.registerActivation(activation);
+      const { runtime } = createRuntimeHarness({
+        spotActivations: [],
+        storeRead: async () => spotSnapshot(kind, spotId)
+      });
+      const endTracking = manager.beginRelocationDiscardTracking();
+      runtime.options.spotManager = () => manager;
+      const discard = () => discardExecution(new Error('execution right lost'));
+      try {
+        if (phase === 'before inventory') await discard();
+        runtime.relocateSpotAggregate = async () => {
+          if (phase === 'during relocation') {
+            discard();
+            await runtime.ensureSpotActivationRelocatable(MESH, activation);
+          } else {
+            queueMicrotask(discard);
+          }
+        };
+        await assert.rejects(runtime.relocateMesh(MESH), /discarded after execution right loss/);
+      } finally {
+        endTracking();
+      }
+      assert.equal(manager.hasRelocationDiscard(MESH), false);
+    });
+  }
+}

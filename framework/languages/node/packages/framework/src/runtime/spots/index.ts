@@ -1,3 +1,4 @@
+import { ZLinkUserSpotExecutionMode } from '../../contracts';
 import { type ExplicitCloseDeadlineSpec, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
@@ -347,6 +348,42 @@ interface ZLinkTargetSpotCloseOperation {
 }
 
 export class DefaultZLinkSpotManager {
+  private relocationDiscards?: Map<ZLinkSpotActivation, string[]>;
+
+  beginRelocationDiscardTracking(): () => void {
+    this.relocationDiscards = new Map();
+    return () => {
+      this.relocationDiscards = undefined;
+    };
+  }
+
+  discardedAggregateMembers(meshName: string): Set<string> | undefined {
+    if (this.relocationDiscards === undefined || this.relocationDiscards.size === 0) return undefined;
+    const members = new Set<string>();
+    for (const [activation, ids] of this.relocationDiscards) {
+      if (
+        activation.meshName !== meshName ||
+        activation.domain.kind !== 'user' ||
+        activation.executionMode !== ZLinkUserSpotExecutionMode.SpotWide
+      )
+        continue;
+      for (const id of ids) members.add(id);
+    }
+    return members;
+  }
+
+  hasRelocationDiscard(meshName: string): boolean {
+    if (this.relocationDiscards === undefined) return false;
+    for (const activation of this.relocationDiscards.keys()) {
+      if (activation.meshName === meshName) return true;
+    }
+    return false;
+  }
+
+  wasDiscardedDuringRelocation(activation: ZLinkSpotActivation): boolean {
+    return this.relocationDiscards?.has(activation) === true;
+  }
+
   readonly actorIngressMembership: ZLinkActorIngressMembership;
   [inspectRuntime]() {
     return Object.freeze({
@@ -537,6 +574,9 @@ export class DefaultZLinkSpotManager {
           (error) => {
             // A repeated call resumes a failed disposal.
             if (!discarding && !steadyReady()) return;
+            if (!discarding && this.relocationDiscards !== undefined && !activation.isRelocated) {
+              this.relocationDiscards.set(activation, [...activation.memberActorIds()]);
+            }
             discarding = true;
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);

@@ -985,6 +985,35 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
     }
 
+    private SpotDiscardScope? _spotDiscardScope;
+
+    internal sealed class SpotDiscardScope(ZLinkFrameworkRuntime runtime) : IDisposable
+    {
+        private readonly ZLinkLocationOwnerToken? _owner =
+            runtime.LocationRuntime?.TryGetLiveOwnerToken(out var owner) == true ? owner : null;
+        private int _discarded;
+
+        internal void Record() => Volatile.Write(ref _discarded, 1);
+
+        internal bool HasDiscard => Volatile.Read(ref _discarded) != 0;
+
+        internal bool LeaseLost =>
+            runtime.LocationRuntime is { } locations
+            && (_owner is { } expected
+                ? !locations.IsOwnerLeaseValid(expected)
+                : !locations.HasOwnerLease);
+
+        public void Dispose() =>
+            Interlocked.CompareExchange(ref runtime._spotDiscardScope, null, this);
+    }
+
+    internal SpotDiscardScope BeginSpotDiscardTracking()
+    {
+        var scope = new SpotDiscardScope(this);
+        Volatile.Write(ref _spotDiscardScope, scope);
+        return scope;
+    }
+
     private void DiscardLocationExecutions(IReadOnlySet<object> executions)
     {
         // Publish terminal execution fences before handing resource cleanup to
@@ -996,7 +1025,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 actor.FenceRuntimeGeneration();
             }
             else if (execution is ZLinkSpotActivation spot)
+            {
+                if (Volatile.Read(ref _spotDiscardScope) is { } tracking
+                    && !spot.HasCommittedClose && !spot._serial.IsRelocated)
+                    tracking.Record();
                 spot.FenceLocationExecution();
+            }
     }
 
     internal IDisposable? BeginLocalDiscard(ZLinkAuthorityKey key) =>
