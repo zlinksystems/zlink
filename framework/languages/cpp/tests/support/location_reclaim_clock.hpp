@@ -40,7 +40,7 @@ struct location_reclaim_test_access_t
     void bind (runtime::in_memory_location_store_t &store) const
     {
         // A running host reads the clock on the Store's lane.
-        store._lane.run_sync ([&] { store._store_now = store_clock (); });
+        detail::in_memory_location_store_access_t::set_clock_override (store, store_clock ());
     }
 
     void advance (std::chrono::milliseconds duration) const
