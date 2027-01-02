@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { once } = require('node:events');
+const http2 = require('node:http2');
 const net = require('node:net');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -90,8 +91,10 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
         socket.once('close', () => clearTimeout(partial));
       }
       state.mode = 'forward';
+      state.onConnection?.(peer);
       return;
     }
+    state.onConnection?.(peer);
     const upstream = net.connect(port, '127.0.0.1');
     peer.upstream = upstream;
     upstream.on('error', () => socket.destroy());
@@ -122,6 +125,16 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
 }
 
 test('etcd drains in-flight calls after a NO_ERROR GOAWAY', async (t) => {
+  let markGoaway;
+  const goawayProcessed = new Promise((resolve) => {
+    markGoaway = resolve;
+  });
+  const connectHttp2 = http2.connect;
+  t.mock.method(http2, 'connect', function (...args) {
+    const session = connectHttp2.apply(this, args);
+    session.once('goaway', () => queueMicrotask(markGoaway));
+    return session;
+  });
   const { store, state } = await fixture(t);
   state.holdRead = true;
   const heldRead = store.read(key);
@@ -132,7 +145,7 @@ test('etcd drains in-flight calls after a NO_ERROR GOAWAY', async (t) => {
   drainingPeer.socket.write(
     Buffer.from([0, 0, 8, 7, 0, 0, 0, 0, 0, 127, 255, 255, 255, 0, 0, 0, 0])
   );
-  await delay(100);
+  await goawayProcessed;
   assert.equal(drainingPeer.closed, undefined, 'the draining connection stays open for its call');
 
   const replacementRead = store.read(key);
@@ -280,11 +293,56 @@ for (const serial of [true, false]) {
 for (const mode of ['silent', 'partial']) {
   test(`etcd limits HTTP/2 preparation with ${mode} input`, { timeout: 21000 }, async (t) => {
     const { store, state } = await fixture(t, mode);
-    await recover(store, now() + 16000);
-    const [peer] = state.connections;
-    assert.equal(peer.pings.length, 0);
-    assert.ok(peer.closed - peer.start >= 12900);
-    assert.ok(peer.closed - peer.start < 13500);
+    let acceptPeer;
+    const peerAccepted = new Promise((resolve) => {
+      acceptPeer = resolve;
+    });
+    state.onConnection = (peer) => {
+      state.onConnection = undefined;
+      acceptPeer(peer);
+    };
+    let markConnected;
+    const clientConnected = new Promise((resolve) => {
+      markConnected = resolve;
+    });
+    let markPartial;
+    const partialReceived = new Promise((resolve) => {
+      markPartial = resolve;
+    });
+    const dial = net.Socket.prototype.connect;
+    const dialMock = t.mock.method(net.Socket.prototype, 'connect', function (...args) {
+      dialMock.mock.restore();
+      this.once('connect', () => queueMicrotask(markConnected));
+      if (mode === 'partial') this.once('data', () => queueMicrotask(markPartial));
+      return dial.apply(this, args);
+    });
+    const baseNow = Date.now();
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: baseNow });
+    t.mock.method(performance, 'now', () => Date.now() - baseNow);
+    try {
+      const initial = probe(store);
+      const [peer] = await Promise.all([peerAccepted, clientConnected]);
+      if (mode === 'partial') {
+        t.mock.timers.tick(6000);
+        await partialReceived;
+        t.mock.timers.tick(6999);
+      } else {
+        t.mock.timers.tick(12999);
+      }
+      await new Promise(setImmediate);
+      assert.equal(peer.closed, undefined, 'connection stays open before the 13s setup deadline');
+      const closed = once(peer.socket, 'close');
+      t.mock.timers.tick(1);
+      await closed;
+      await initial;
+      assert.equal(peer.pings.length, 0);
+      assert.ok(peer.closed - peer.start >= 12900);
+      assert.ok(peer.closed - peer.start < 13500);
+      t.mock.timers.tick(1000);
+    } finally {
+      t.mock.timers.reset();
+    }
+    assert.equal((await store.read(key)).kind, 'missing');
   });
 }
 

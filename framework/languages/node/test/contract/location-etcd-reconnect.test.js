@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const net = require('node:net');
 const test = require('node:test');
 const grpc = require('@grpc/grpc-js');
 const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
@@ -47,12 +49,42 @@ test(
       );
       return { server, port: boundPort };
     };
+    // Hold the client-facing listener open across the 60 second outage so no OS ephemeral port
+    // allocation can steal the endpoint before recovery.
+    let upstreamPort;
+    const sockets = new Set();
+    const proxy = net.createServer((clientSocket) => {
+      if (upstreamPort === undefined) {
+        clientSocket.destroy();
+        return;
+      }
+      sockets.add(clientSocket);
+      const upstream = net.connect(upstreamPort, '127.0.0.1');
+      sockets.add(upstream);
+      const drop = () => {
+        sockets.delete(clientSocket);
+        sockets.delete(upstream);
+        clientSocket.destroy();
+        upstream.destroy();
+      };
+      clientSocket.on('error', drop);
+      upstream.on('error', drop);
+      clientSocket.once('close', drop);
+      upstream.once('close', drop);
+      clientSocket.pipe(upstream);
+      upstream.pipe(clientSocket);
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const proxyPort = proxy.address().port;
     let running;
+    let recovered;
     let store;
     try {
       running = await start();
+      upstreamPort = running.port;
       store = new ZLinkEtcdLocationStore({
-        endpoints: [`http://127.0.0.1:${running.port}`],
+        endpoints: [`http://127.0.0.1:${proxyPort}`],
         namespace: 'reconnect',
         operationTimeoutMs: 500
       });
@@ -69,6 +101,9 @@ test(
       };
       assert.equal((await store.read({ value: 'outage' })).kind, 'missing');
       assert.equal((await store.write(write)).kind, 'applied');
+      upstreamPort = undefined;
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
       running.server.forceShutdown();
       const outageEnds = Date.now() + 60000;
       const isStoreFailure = (error) =>
@@ -81,32 +116,33 @@ test(
         await assert.rejects(store.write(write), isStoreFailure);
         await pause(100);
       }
-      const recovered = await start(running.port);
-      try {
-        const deadline = Date.now() + 2000;
-        let result;
-        while (Date.now() < deadline) {
-          try {
-            result = await store.read({ value: 'outage' });
-            break;
-          } catch {
-            await pause(25);
-          }
+      recovered = await start();
+      upstreamPort = recovered.port;
+      const deadline = Date.now() + 2000;
+      let result;
+      while (Date.now() < deadline) {
+        try {
+          result = await store.read({ value: 'outage' });
+          break;
+        } catch {
+          await pause(25);
         }
-        assert.ok(Date.now() <= deadline, 'the first successful read completes within 2 seconds');
-        assert.equal(
-          result?.kind,
-          'missing',
-          'the same Store instance reconnects within 2 seconds'
-        );
-      } finally {
-        recovered.server.forceShutdown();
       }
+      assert.ok(Date.now() <= deadline, 'the first successful read completes within 2 seconds');
+      assert.equal(
+        result?.kind,
+        'missing',
+        'the same Store instance reconnects within 2 seconds'
+      );
     } finally {
       try {
         await store?.dispose();
       } finally {
+        for (const socket of sockets) socket.destroy();
+        sockets.clear();
+        recovered?.server.forceShutdown();
         running?.server.forceShutdown();
+        if (proxy.listening) await new Promise((resolve) => proxy.close(resolve));
       }
     }
   }
