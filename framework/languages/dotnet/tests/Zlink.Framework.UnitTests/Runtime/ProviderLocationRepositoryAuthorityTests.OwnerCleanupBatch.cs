@@ -1,3 +1,4 @@
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -72,7 +73,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerBatchesActiveAuthoritiesWithinBatchLimits()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var recording = new RecordingOwnerCleanupStore(inner);
         var repository = new ZLinkProviderLocationRepository(recording, time);
         var owner = await ClaimAsync(repository, "batch-owner");
@@ -131,7 +132,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerBisectsAroundIsolatedAndConflictingRecords()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var recording = new RecordingOwnerCleanupStore(inner);
         var repository = new ZLinkProviderLocationRepository(recording, time);
         var owner = await ClaimAsync(repository, "bisect-owner");
@@ -218,7 +219,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerLostResponseRetryDoesNotDoubleDecrementCounter()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var recording = new RecordingOwnerCleanupStore(inner);
         var repository = new ZLinkProviderLocationRepository(recording, time);
         var owner = await ClaimAsync(repository, "lost-reply-owner");
@@ -286,7 +287,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerStopsWhenOwnerLeaseBecomesInvalid()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(inner, time);
         var owner = await ClaimAsync(repository, "expired-owner");
         var descriptor = Descriptor("expired-node", owner);
@@ -312,7 +313,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerRechecksCorruptedRecordAndPreservesPendingAbort()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var recording = new RecordingOwnerCleanupStore(inner);
         var repository = new ZLinkProviderLocationRepository(recording, time);
         var owner = await ClaimAsync(repository, "corrupt-owner");
@@ -369,7 +370,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task RemoveAllByOwnerStopsBeforeStartingNewStoreCallWhenCancelled()
     {
         var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var recording = new RecordingOwnerCleanupStore(inner);
         var repository = new ZLinkProviderLocationRepository(recording, time);
         var owner = await ClaimAsync(repository, "cancel-owner");
