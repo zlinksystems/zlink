@@ -1521,7 +1521,11 @@ export class ZLinkFrameworkRuntimeHost
         }
         if (rollbackError instanceof ZLinkRetiringRollbackError) {
           return await this.failRelocationRollback(
-            result,
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.RelocationFailed
+            ),
             remainingDeadlineMs(),
             stopStartingSignal
           );

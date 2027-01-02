@@ -1923,6 +1923,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                 : (remaining.isNegative()
                                                                         ? Duration.ZERO
                                                                         : remaining);
+                                                Throwable callerCause =
+                                                        new RelocationRollbackTeardownException(
+                                                                "Relocation descriptor rollback"
+                                                                        + " failed");
                                                 return beginTermination(
                                                                 teardownBudget,
                                                                 ZLinkTerminationReason
@@ -1931,7 +1935,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                 terminal ->
                                                                         CompletableFuture
                                                                                 .failedFuture(
-                                                                                        cause));
+                                                                                        terminal
+                                                                                                                .reason()
+                                                                                                        == ZLinkTerminationReason
+                                                                                                                .TEARDOWN_FAILED
+                                                                                                ? callerCause
+                                                                                                : cause));
                                             }
                                             return CompletableFuture.failedFuture(cause);
                                         })
@@ -2130,6 +2139,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
                     .log(java.util.logging.Level.WARNING, "Host relocation failed", failure);
         }
+        if (failure instanceof RelocationRollbackTeardownException) {
+            return ZLinkFrameworkRelocationReason.RELOCATION_FAILED;
+        }
         if (activeTermination.get() != null || relocationCancelledByDirectClose()) {
             return ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED;
         }
@@ -2208,6 +2220,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
         boolean matches(ZLinkFrameworkRelocationMode requestedMode, long requestedTargetVersion) {
             return mode == requestedMode && effectiveTargetVersion == requestedTargetVersion;
+        }
+    }
+
+    private static final class RelocationRollbackTeardownException extends RuntimeException {
+        private RelocationRollbackTeardownException(String message) {
+            super(message);
         }
     }
 

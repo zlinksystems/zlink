@@ -139,7 +139,9 @@ final class ZLinkRelocationPublicationFailureTest {
                     store.armed.set(false);
                     store.rollbackReply.completeExceptionally(
                             new IOException("Serving rollback reply lost"));
-                    relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    var result = relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                    assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                    assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
                     var terminal = runtime.status().terminationResult().orElseThrow();
                     assertEquals(
                             ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
@@ -307,7 +309,10 @@ final class ZLinkRelocationPublicationFailureTest {
                         store.failConfiguredRead.set(false);
                         store.rollbackReply.completeExceptionally(
                                 new IOException("Serving rollback reply lost"));
-                        relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                        var result = relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                        assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                        assertEquals(
+                                ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
                         assertTrue(
                                 Room.CLOSING_CALLED.get(),
                                 "spot closing stage after source_relocation must run during rollback failure teardown");

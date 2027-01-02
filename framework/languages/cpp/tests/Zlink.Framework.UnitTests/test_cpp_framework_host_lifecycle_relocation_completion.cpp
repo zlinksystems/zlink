@@ -1041,7 +1041,7 @@ bool verify_relocation_serving_rollback_failure_force_stops_host ()
     const bool passed =
       peers_ready && readiness_accepted && relocating
       && moved.outcome == zlink::framework::relocation_outcome_t::blocked
-      && moved.reason == zlink::framework::relocation_reason_t::store_unavailable
+      && moved.reason == zlink::framework::relocation_reason_t::relocation_failed
       && state_after_relocation == zlink::framework::framework_runtime_state_t::stopped
       && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
       && source_stopped.outcome == zlink::framework::termination_outcome_t::force_stopped
@@ -1240,6 +1240,140 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
                   << " reason=" << static_cast<int> (moved.reason)
                   << " target-stop=" << static_cast<int> (target_stopped.outcome)
                   << " source-stop=" << static_cast<int> (source_stopped.outcome)
+                  << " target-exit=" << target_exit_code << " source-exit=" << source_exit_code
+                  << '\n';
+    }
+    return passed;
+}
+
+bool verify_relocation_publish_and_rollback_failure_returns_relocation_failed ()
+{
+    class fail_all_descriptor_writes_store_t final : public zlink::framework::location_store_t
+    {
+      public:
+        explicit fail_all_descriptor_writes_store_t (
+          std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> inner) :
+            _inner (std::move (inner))
+        {
+        }
+
+        std::atomic_bool fail_writes{false};
+
+        zlink::framework::task_t<zlink::framework::store_read_result_t>
+        read (zlink::framework::store_key_t key) override
+        {
+            return _inner->read (std::move (key));
+        }
+
+        zlink::framework::task_t<zlink::framework::store_write_result_t>
+        write (zlink::framework::store_write_request_t request) override
+        {
+            if (fail_writes.load (std::memory_order_acquire)) {
+                for (const auto &mutation : request.mutations) {
+                    if (const auto *put = std::get_if<zlink::framework::store_put_t> (&mutation);
+                        put && put->key.value.find ("mesh-node") != std::string::npos) {
+                        const std::string payload (
+                          reinterpret_cast<const char *> (put->bytes.data ()), put->bytes.size ());
+                        if (payload.find ("relocating") != std::string::npos
+                            || payload.find ("Relocating") != std::string::npos) {
+                            // Commit to store but drop the reply so the host cannot confirm the
+                            // Relocating write and must roll back to Serving.
+                            (void) _inner->write (std::move (request)).result ();
+                        }
+                        return zlink::framework::task_t<zlink::framework::store_write_result_t> (
+                          zlink::framework::result_t<zlink::framework::store_write_result_t>::
+                            failure (zlink::framework::framework_error_kind_t::unavailable,
+                                     "injected descriptor write failure"));
+                    }
+                }
+            }
+            return _inner->write (std::move (request));
+        }
+
+        zlink::framework::task_t<zlink::framework::store_scan_result_t>
+        scan (zlink::framework::store_scan_request_t request) override
+        {
+            return _inner->scan (std::move (request));
+        }
+
+      private:
+        std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> _inner;
+    };
+
+    constexpr auto ready_timeout = std::chrono::seconds (7);
+    constexpr auto shutdown_timeout = std::chrono::seconds (5);
+    auto inner_store = std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<fail_all_descriptor_writes_store_t> (inner_store);
+
+    auto source = zlink::framework::app_t::create ();
+    configure_relocation_app (source, source_store, "zz-publish-rollback-fail-source");
+    char source_program[] = "relocation-publish-rollback-fail-source";
+    char *source_arguments[] = {source_program, nullptr};
+    int source_exit_code = -1;
+    std::thread source_thread ([&] { source_exit_code = source.run (1, source_arguments); });
+    if (!wait_until ([&] { return source.is_ready (); }, ready_timeout)) {
+        source.request_stop ();
+        source_thread.join ();
+        return false;
+    }
+
+    auto target = zlink::framework::app_t::create ();
+    configure_relocation_app (target, inner_store, "aa-publish-rollback-fail-target");
+    char target_program[] = "relocation-publish-rollback-fail-target";
+    char *target_arguments[] = {target_program, nullptr};
+    int target_exit_code = -1;
+    std::thread target_thread ([&] { target_exit_code = target.run (1, target_arguments); });
+    if (!wait_until ([&] { return target.is_ready (); }, ready_timeout)) {
+        target.request_stop ();
+        source.request_stop ();
+        target_thread.join ();
+        source_thread.join ();
+        return false;
+    }
+
+    auto source_services = source.advanced ().services ().build_provider ();
+    auto &source_repository =
+      source_services.get_required<zlink::framework::location_repository_t> ();
+    const bool peers_ready = wait_until (
+      [&] {
+          const auto listed =
+            source_repository.list_mesh_nodes_core (host_relocation_mesh_name).result ();
+          return listed && listed.value ().items.size () >= 2;
+      },
+      ready_timeout);
+
+    source_store->fail_writes.store (true, std::memory_order_release);
+    const auto moved =
+      source
+        .relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
+                    .deadline = std::chrono::seconds (5)})
+        .result ()
+        .value ();
+    const auto state_after_relocation = source.runtime_state ();
+    source_store->fail_writes.store (false, std::memory_order_release);
+    source_services.close ();
+
+    const auto target_stopped = target.shutdown (shutdown_timeout).result ().value ();
+    const auto source_stopped = source.shutdown (shutdown_timeout).result ().value ();
+    target_thread.join ();
+    source_thread.join ();
+
+    const bool passed =
+      peers_ready && moved.outcome == zlink::framework::relocation_outcome_t::blocked
+      && moved.reason == zlink::framework::relocation_reason_t::relocation_failed
+      && state_after_relocation == zlink::framework::framework_runtime_state_t::stopped
+      && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && source_stopped.outcome == zlink::framework::termination_outcome_t::force_stopped
+      && source_stopped.reason == zlink::framework::termination_reason_t::teardown_failed
+      && target_exit_code == 0 && source_exit_code == 0;
+    if (!passed) {
+        std::cerr << "relocation-publish-rollback-fail peers=" << peers_ready
+                  << " outcome=" << static_cast<int> (moved.outcome)
+                  << " reason=" << static_cast<int> (moved.reason)
+                  << " state-after=" << static_cast<int> (state_after_relocation)
+                  << " target-stop=" << static_cast<int> (target_stopped.outcome)
+                  << " source-stop=" << static_cast<int> (source_stopped.outcome)
+                  << " source-reason=" << static_cast<int> (source_stopped.reason)
                   << " target-exit=" << target_exit_code << " source-exit=" << source_exit_code
                   << '\n';
     }
@@ -1571,7 +1705,7 @@ bool verify_relocation_rollback_failure_external_shutdown_before_post_finish_for
     const bool passed =
       peers_ready && post_finish_entered
       && moved.outcome == zlink::framework::relocation_outcome_t::blocked
-      && moved.reason == zlink::framework::relocation_reason_t::store_unavailable
+      && moved.reason == zlink::framework::relocation_reason_t::relocation_failed
       && external_stopped.outcome == zlink::framework::termination_outcome_t::force_stopped
       && external_stopped.reason == zlink::framework::termination_reason_t::teardown_failed
       && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
