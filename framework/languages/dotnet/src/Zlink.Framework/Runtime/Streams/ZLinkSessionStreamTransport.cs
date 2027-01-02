@@ -6,22 +6,6 @@ internal sealed class ZLinkSessionStreamTransport(
     Action<ZlinkStreamHeader> traceWritten
 )
 {
-    public bool Write(Message payload)
-    {
-        try
-        {
-            if (stream is ZLinkManagedStream managedStream)
-                return managedStream.WriteRaw(payload);
-
-            using (payload)
-                return stream.Write(ZLinkMessage.From(payload.ToArray()));
-        }
-        catch (ZlinkSubmitException failure)
-        {
-            throw ZLinkSubmitFailureMapper.CreateException(failure, "Session write");
-        }
-    }
-
     internal Task SubmitAsync(
         ZlinkStreamHeader? header,
         Message frame,

@@ -413,6 +413,21 @@ template <typename TValue> class route_cache_table_t final
         auto meta = route_cache_policy_t::make_entry (now, max_age, owner_lease_expires_at,
                                                       std::move (store_version),
                                                       current_recovery_generation, read_sequence);
+        if (found != _entries.end ()
+            && route_cache_policy_t::store_versions_equal (found->second.meta.store_version,
+                                                           meta.store_version)
+            && found->second.meta.soft_expires_at > meta.soft_expires_at) {
+            if (read_sequence > found->second.meta.read_sequence)
+                found->second.meta.read_sequence = read_sequence;
+            if (expected_handle) {
+                if (*expected_handle) {
+                    (void) route_cache_policy_t::clear_retry_in_flight (
+                      found->second.meta, expected_handle->attempt_id);
+                }
+                erase_in_flight_attempt (*expected_handle);
+            }
+            return true;
+        }
         _entries.insert_or_assign (std::move (key), entry_t{std::move (value), std::move (meta)});
         if (expected_handle)
             erase_in_flight_attempt (*expected_handle);

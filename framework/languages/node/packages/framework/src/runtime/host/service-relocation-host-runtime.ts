@@ -306,6 +306,13 @@ const RELOCATION_OPERATION_TIMEOUT_MS = 30_000;
 
 const relocationUnitOutcome = new AsyncLocalStorage<{ skipped: boolean }>();
 
+class ServiceRelocationDiscardedObjectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServiceRelocationDiscardedObjectError';
+  }
+}
+
 class ServiceRelocationObjectClosingError extends ZLinkFrameworkException {
   constructor(message: string) {
     super(ZLinkFrameworkErrorKind.Unavailable, message, true);
@@ -1085,6 +1092,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (spotManager === undefined || actorManager === undefined) {
       return { targetCommittedCount: 0 };
     }
+    const sourceOwner = this.options.currentOwner();
     const groupedActorIds = new Set<string>();
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
@@ -1098,6 +1106,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       actors.push({
         id,
         relocate: async (relocationSignal) => {
+          if (state.isExecutionDiscarded) {
+            throw this.createDiscardedActorRelocationError(state, sourceOwner);
+          }
           // An Actor that was removed before this unit started has nothing to relocate.
           if (actorManager.getState(state.actorId) !== state) {
             markCurrentRelocationUnitSkipped();
@@ -1134,6 +1145,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
         for (const state of states) {
           addActor(state, async (relocationSignal) => {
+            if (state.isExecutionDiscarded) {
+              throw this.createDiscardedActorRelocationError(state, sourceOwner);
+            }
             if (await this.shouldSkipClosingActor(state, false, relocationSignal)) {
               markCurrentRelocationUnitSkipped();
               return;
@@ -1189,9 +1203,24 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           state,
           undefined,
           targetApplicationVersion,
-          relocationSignal
+          relocationSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          sourceOwner
         )
       );
+    }
+    if (typeof actorManager.snapshotDiscardedDuringRelocation === 'function') {
+      for (const discardedState of actorManager.snapshotDiscardedDuringRelocation(meshName)) {
+        if (groupedActorIds.has(discardedState.actorId)) continue;
+        groupedActorIds.add(discardedState.actorId);
+        addActor(discardedState, async () => {
+          throw this.createDiscardedActorRelocationError(discardedState, sourceOwner);
+        });
+      }
     }
     const started: Array<{ readonly id: string; readonly run: Promise<void> }> = [];
     const unitCount = shells.length + actors.length + aggregates.length;
@@ -1259,6 +1288,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         value.status === 'rejected' && value.reason instanceof ServiceRelocationAuthorityError
     );
     if (authorityError !== undefined) throw authorityError.reason;
+    const discardedError = settled.find(
+      (value): value is PromiseRejectedResult =>
+        value.status === 'rejected' && value.reason instanceof ServiceRelocationDiscardedObjectError
+    );
+    if (discardedError !== undefined && this.isSourceOwnerLeaseLost(sourceOwner)) {
+      throw new ServiceRelocationAuthorityError(discardedError.reason.message, {
+        cause: discardedError.reason
+      });
+    }
     // A unit that never started also stays on the source.
     if (targetSide > 0 && targetSide < unitCount - skippedUnits.size) {
       throw new ServiceRelocationAuthorityError(
@@ -1331,14 +1369,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<boolean> {
     const command = wire.command;
     if (command === replyRelayCommand) {
-      const relay = projectMaintenanceReplyRelay(wire, payload);
-      const node = this.requireMeshNode(meshName);
-      const reservation = node.takeRelocatedTerminalReservation?.(relay.operation);
+      const reservation = takeReplyRelayReservation(record);
+      let relay: ServiceMaintenanceReplyRelay;
       let accepted: {
         readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
         readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
       };
       try {
+        relay = projectMaintenanceReplyRelay(wire, payload);
         accepted = await this.handleReplyRelay(meshName, relay, record.sourceNodeRid, signal);
       } catch (error) {
         reservation?.release();
@@ -2557,7 +2595,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     profile?: SourceActorJoinProfile,
     /** Target's advertised relocation state chunk cap (Actor Join only; spec 15 §4.2). */
     advertisedReceiveChunkLimitBytes?: number,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    sourceOwner?: ZLinkLocationOwnerToken
   ): Promise<void> {
     if (
       (await this.relocateStandaloneActorUnit(
@@ -2570,7 +2609,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         aggregateIdOverride,
         profile,
         advertisedReceiveChunkLimitBytes,
-        deadlineAtMs
+        deadlineAtMs,
+        sourceOwner
       )) === 'skipped'
     ) {
       markCurrentRelocationUnitSkipped();
@@ -2591,7 +2631,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     profile?: SourceActorJoinProfile,
     /** Target's advertised relocation state chunk cap (Actor Join only; spec 15 §4.2). */
     advertisedReceiveChunkLimitBytes?: number,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    sourceOwner?: ZLinkLocationOwnerToken
   ): Promise<'relocated' | 'skipped'> {
     relocationDebug(
       'standalone_actor.begin',
@@ -2599,6 +2640,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       this.options.diagnosticLease?.()
     );
     const retainSourceForActorJoin = profile !== undefined;
+    const effectiveSourceOwner = sourceOwner ?? this.options.currentOwner();
+    if (!retainSourceForActorJoin && state.isExecutionDiscarded) {
+      throw this.createDiscardedActorRelocationError(state, effectiveSourceOwner);
+    }
     if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
       return 'skipped';
     }
@@ -2607,10 +2652,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const read = await (signal === undefined ? reading : raceAbort(reading, signal));
     signal?.throwIfAborted();
     if (read.kind !== 'snapshot') {
+      if (!retainSourceForActorJoin && state.isExecutionDiscarded) {
+        throw this.createDiscardedActorRelocationError(state, effectiveSourceOwner);
+      }
       if (!retainSourceForActorJoin && (await this.shouldSkipClosingActor(state, false, signal))) {
         return 'skipped';
       }
-      throw new Error(`Authority '${key.value}' is missing.`);
+      throw new ServiceRelocationAuthorityError(`Authority '${key.value}' is missing.`);
+    }
+    if (!retainSourceForActorJoin && state.isExecutionDiscarded) {
+      throw this.createDiscardedActorRelocationError(state, effectiveSourceOwner);
     }
     if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
       return 'skipped';
@@ -2687,6 +2738,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       }
       await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
+      if (!retainSourceForActorJoin && state.isExecutionDiscarded) {
+        throw this.createDiscardedActorRelocationError(state, effectiveSourceOwner);
+      }
       if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
         skipped = true;
         return 'skipped';
@@ -2965,6 +3019,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     profile?: SourceActorJoinProfile
   ): Promise<SourceActorSession | undefined> {
     for (let attempt = 0; ; attempt += 1) {
+      if (profile === undefined && state.isExecutionDiscarded) {
+        throw this.createDiscardedActorRelocationError(state);
+      }
       if (
         profile === undefined &&
         (state.isDestroying || this.isActorClosingOrGone(state)) &&
@@ -3766,7 +3823,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             targetFence,
             () => controlDeadlineAtMs,
             window,
-            relocationMetric
+            relocationMetric,
+            !relayReadyAccepted
           );
           if (settlement !== 'source') break;
           const released = await this.releaseSourceAuthority(
@@ -4132,7 +4190,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     target: ServiceWireRelocationTarget,
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
-    relocationMetric?: ZLinkRelocationMetricOperation
+    relocationMetric?: ZLinkRelocationMetricOperation,
+    preserveImmediately = false
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     return await this.untilStopDeadline((activeStopDeadline) =>
       this.runSourceSettlement(
@@ -4142,7 +4201,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         restoreDeadlineAtMs,
         window,
         activeStopDeadline,
-        relocationMetric
+        relocationMetric,
+        preserveImmediately
       )
     );
   }
@@ -4197,7 +4257,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
     activeStopDeadline: () => AbortSignal | undefined,
-    relocationMetric: ZLinkRelocationMetricOperation | undefined
+    relocationMetric: ZLinkRelocationMetricOperation | undefined,
+    preserveImmediately: boolean
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     const owner = { ownerId: primary.ownerId, leaseGeneration: primary.ownerLeaseGeneration };
     const store = this.requireLocationStore();
@@ -4265,9 +4326,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (now >= evidenceDeadlineMs) return 'lost';
       }
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
-      // Preserve fence. A bare runtime stop authorizes it only once the cutover reached the
-      // target, which may commit; an uncertain PREPARE with no cutover ends as stopped.
+      // Preserve fence. Relocation flow §9 also starts Preserve immediately before cutover
+      // when PREPARE has no matching terminal. A bare runtime stop authorizes it only once
+      // the cutover reached the target, which may commit; an uncertain PREPARE with no
+      // cutover ends as stopped.
       const preserve =
+        (!this.disposed && preserveImmediately) ||
         performance.now() >= restoreDeadlineAtMs() ||
         this.options.shutdownRequested?.().aborted === true ||
         (this.disposed && window !== undefined);
@@ -5923,15 +5987,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         reject: (error) => finish(() => reject(error))
       };
       const isAborted = (): boolean => signal?.aborted === true;
+      let routeGeneration = 0;
       let activeSend: Promise<void> | undefined;
       const send = (): Promise<void> => {
         if (activeSend !== undefined) return activeSend;
-        activeSend = submit().finally(() => {
+        const generation = routeGeneration;
+        activeSend = submit(generation).finally(() => {
           activeSend = undefined;
+          // A replay queued behind an old route needs its own submission.
+          if (generation !== routeGeneration) {
+            if (pending.timer !== undefined) clearTimeout(pending.timer);
+            if (releaseReplay !== undefined) void send();
+          }
         });
         return activeSend;
       };
-      const submit = async (): Promise<void> => {
+      const submit = async (generation: number): Promise<void> => {
         const fail = (error: unknown): void => {
           if (this.pendingReplyRelays.get(key) !== pending) {
             return;
@@ -5985,11 +6056,34 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const order =
           binding === undefined ? undefined : this.requireMeshNode(meshName).sessionOrder;
         if (binding !== undefined && unregister === undefined) {
-          const replay = order?.replayBeforeSubmit(binding);
-          if (replay !== undefined) {
+          let replay = order?.replayBeforeSubmit(binding);
+          while (replay !== undefined) {
             await replay;
+            replay = order?.replayBeforeSubmit(binding);
             if (this.pendingReplyRelays.get(key) !== pending) return;
           }
+        }
+        // The route may have changed during the retained row or lease read.
+        if (generation !== routeGeneration) return;
+        // Reserve the first send before the transport can report route loss.
+        if (binding !== undefined && unregister === undefined) {
+          unregister = order?.retain(
+            binding,
+            key,
+            () => {
+              if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
+              return new Promise<void>((release) => {
+                releaseReplay = release;
+                void send();
+              });
+            },
+            () => {
+              routeGeneration++;
+              if (pending.timer !== undefined) clearTimeout(pending.timer);
+              releaseReplay?.();
+              releaseReplay = undefined;
+            }
+          );
         }
         try {
           const submitted = await this.sendInfrastructureControl(
@@ -5998,21 +6092,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             encodeMaintenanceReplyRelay(request)
           );
           if (submitted === SubmitResult.Ok && this.pendingReplyRelays.get(key) === pending) {
+            if (generation !== routeGeneration) return;
             admitted?.();
             releaseReplay?.();
             releaseReplay = undefined;
-            if (binding !== undefined && unregister === undefined) {
-              unregister = order?.retain(binding, key, () => {
-                if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
-                if (pending.timer !== undefined) clearTimeout(pending.timer);
-                return new Promise<void>((release) => {
-                  releaseReplay = release;
-                  void send();
-                });
-              });
-            }
           }
         } catch (error) {
+          if (generation !== routeGeneration) return;
           handleFailure(error, isTransientReplyRelayDeliveryFailure(error));
           return;
         }
@@ -7817,7 +7903,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
+  private isSourceOwnerLeaseLost(sourceOwner?: ZLinkLocationOwnerToken): boolean {
+    if (this.options.cleanupLeaseUsable?.() === false) return true;
+    if (sourceOwner === undefined) return false;
+    const current = this.options.currentOwner();
+    return (
+      current === undefined ||
+      current.ownerId !== sourceOwner.ownerId ||
+      current.leaseGeneration !== sourceOwner.leaseGeneration
+    );
+  }
+
+  private createDiscardedActorRelocationError(
+    state: ZLinkActorRuntimeState,
+    sourceOwner?: ZLinkLocationOwnerToken
+  ): Error {
+    const message = `Actor '${state.actorId}' was discarded after execution right loss during relocation.`;
+    return this.isSourceOwnerLeaseLost(sourceOwner)
+      ? new ServiceRelocationAuthorityError(message)
+      : new ServiceRelocationDiscardedObjectError(message);
+  }
+
   private isActorClosingOrGone(state: ZLinkActorRuntimeState): boolean {
+    if (state.isExecutionDiscarded) return false;
     const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'actorManager'>>;
     const actorManager = options.actorManager?.() as
       Partial<Pick<DefaultZLinkActorManager, 'getState'>> | undefined;
@@ -7833,7 +7941,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     retainSourceForActorJoin: boolean,
     signal?: AbortSignal
   ): Promise<boolean> {
-    if (retainSourceForActorJoin) return false;
+    if (retainSourceForActorJoin || state.isExecutionDiscarded) return false;
     if (typeof state.awaitClosingDecision === 'function') {
       const decision = state.awaitClosingDecision();
       if (await (signal === undefined ? decision : raceAbort(decision, signal))) return true;
@@ -10313,4 +10421,14 @@ async function notifySourcePreservedActorJoinFailure(
   } finally {
     actorJoinProfile.releaseClaim?.();
   }
+}
+
+function takeReplyRelayReservation(record: ReceiveRecord) {
+  const taken = record.takeBoundSessionReservation?.();
+  if (taken !== undefined) return taken;
+  const pending = record.serviceIngress?.boundSessionReservation;
+  if (record.serviceIngress !== undefined && pending !== undefined) {
+    record.serviceIngress.boundSessionReservation = undefined;
+  }
+  return pending;
 }

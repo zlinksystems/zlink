@@ -1189,7 +1189,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                                         )
                                         : ValueTask.FromResult<TimeSpan?>(null),
                                 registration.TimeProvider
-                            )
+                            ),
+                            preserveImmediately: !relayReady
                         )
                         .ConfigureAwait(false);
                 }

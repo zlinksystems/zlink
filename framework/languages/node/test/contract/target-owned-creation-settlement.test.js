@@ -641,6 +641,100 @@ test('target conflict on capacity retries terminal settlement without re-running
   assert.equal(tracker.size, 0);
 });
 
+async function actorAfterLostReserveReply(onComplete) {
+  const { repo, owner } = await createRepoFixture();
+  const ownerRef = { value: owner };
+  const stateRef = { value: ZLinkFrameworkRuntimeState.Serving };
+  const nodeGenRef = { value: TARGET_GEN };
+  const host = makeTargetHost(ownerRef, stateRef, nodeGenRef);
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const origReserve = repo.reserve.bind(repo);
+  const wrappedStore = Object.assign(Object.create(repo), repo, {
+    async reserve(...args) {
+      await origReserve(...args);
+      throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'lost Reserve reply');
+    },
+    completeCreation: onComplete ?? repo.completeCreation.bind(repo)
+  });
+  const coord = new ZLinkActorPlacementCoordinator({
+    store: wrappedStore,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host,
+    reservationTracker: tracker,
+    target: async () => undefined,
+    remoteCreate: async () => assert.fail('unused')
+  });
+  return { repo, owner, tracker, coord, stateRef };
+}
+
+test('failed Actor creation releases a continued reservation for same-lease renewal', async () => {
+  const { repo, owner, tracker, coord, stateRef } = await actorAfterLostReserveReply();
+  const key = encodeAuthorityKey('actor', 'actor-unsettled');
+  let invoked = false;
+  await assert.rejects(
+    coord.handleRemoteCreate(
+      makeActorRecord('actor-unsettled', 'Player', makeOp(11n)),
+      Buffer.from('req'),
+      async () => {
+        invoked = true;
+        stateRef.value = ZLinkFrameworkRuntimeState.Error;
+        throw new Error('target stopped serving');
+      },
+      new AbortController().signal,
+      MESH
+    )
+  );
+  assert.equal(invoked, true);
+  assert.equal((await repo.readAuthority(key)).allocation.state, 'reserved');
+  stateRef.value = ZLinkFrameworkRuntimeState.Serving;
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 0);
+});
+
+test('caller cancellation during settlement cannot release a continued Actor reservation', async () => {
+  const caller = new AbortController();
+  let attempts = 0;
+  let duringRetry;
+  const { repo, owner, tracker, coord } = await actorAfterLostReserveReply(async (req, signal) => {
+    if (++attempts === 1) {
+      caller.abort(new Error('caller deadline expired'));
+      await tracker.settleOnRenewal(repo, () => owner);
+      duringRetry = await repo.readAuthority(encodeAuthorityKey('actor', 'actor-retry'));
+      throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'retry');
+    }
+    return repo.completeCreation(req, signal);
+  });
+  const op = makeOp(10n);
+  const res = await coord.handleRemoteCreate(
+    makeActorRecord('actor-retry', 'Player', op),
+    Buffer.from('req'),
+    async (_payload, authority) => {
+      return {
+        result: 'created',
+        actor: {
+          actorId: 'actor-retry',
+          objectGeneration: authority.objectGeneration,
+          meshName: MESH,
+          nodeRid: TARGET_RID
+        },
+        entrySpotId: ENTRY_SPOT_ID,
+        entrySpotGeneration: TARGET_GEN
+      };
+    },
+    caller.signal,
+    MESH
+  );
+  assert.equal(duringRetry.allocation.state, 'reserved');
+  assert.equal(attempts, 2);
+  assert.equal(res.tail.createResult, 'created');
+  assert.equal(tracker.size, 0);
+});
+
 test('terminal write after retention expiry omits creation-terminal and updates authority', async () => {
   const startNow = Date.now();
   const { repo, owner, advanceTime } = await createRepoFixture({
@@ -979,7 +1073,7 @@ test('readback finishing after owner lease or lifecycle end returns leaseEnded i
   assert.equal(result.kind, 'leaseEnded');
 });
 
-test('earlier indeterminate Reserve write stays tracked for renewal cleanup after a retry conflict', async () => {
+async function continueAfterLostReserveReply() {
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
   let calls = 0;
@@ -1032,6 +1126,11 @@ test('earlier indeterminate Reserve write stays tracked for renewal cleanup afte
   });
   assert.equal(reserved.kind, 'reserved');
   assert.equal(tracker.size, 1);
+  return { repo, owner, tracker, reserved };
+}
+
+test('earlier indeterminate Reserve write stays tracked for renewal cleanup after a retry conflict', async () => {
+  const { repo, owner, tracker, reserved } = await continueAfterLostReserveReply();
   // Confirmed Ready ends tracking so subsequent renewal leaves authority intact.
   tracker.finishReservation(reserved.reservationId);
   assert.equal(tracker.size, 0);
@@ -1040,6 +1139,255 @@ test('earlier indeterminate Reserve write stays tracked for renewal cleanup afte
     (await repo.readAuthority(encodeAuthorityKey('actor', 'actor-late-apply'))).kind,
     'snapshot'
   );
+});
+
+test('renewal removes a continued reservation only after creation ends', async () => {
+  const { repo, owner, tracker, reserved } = await continueAfterLostReserveReply();
+  const key = encodeAuthorityKey('actor', 'actor-late-apply');
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'snapshot');
+  tracker.releaseUnconfirmedReservation(reserved.reservationId);
+  let attempts = 0;
+  const store = {
+    readAuthority: repo.readAuthority.bind(repo),
+    async abort(request) {
+      assert.equal(request.reservationId, reserved.reservationId);
+      if (++attempts === 1) return { kind: 'stale' };
+      return repo.abort(request);
+    }
+  };
+  await tracker.settleOnRenewal(store, () => owner);
+  assert.equal(tracker.size, 1);
+  await tracker.settleOnRenewal(store, () => owner);
+  assert.equal(attempts, 2);
+  assert.equal(tracker.size, 0);
+  assert.notEqual((await repo.readAuthority(key)).kind, 'snapshot');
+});
+
+test('renewal forgets a continued reservation whose Ready response was lost', async () => {
+  const { repo, owner, tracker, reserved } = await continueAfterLostReserveReply();
+  const key = encodeAuthorityKey('actor', 'actor-late-apply');
+  const snapshot = await repo.readAuthority(key);
+  assert.equal(snapshot.kind, 'snapshot');
+  const ready = {
+    ...snapshot,
+    allocation: { ...snapshot.allocation, state: 'active' },
+    pendingCreation: undefined
+  };
+  tracker.releaseUnconfirmedReservation(reserved.reservationId);
+  await tracker.settleOnRenewal(
+    {
+      readAuthority: async (requested) => {
+        assert.equal(requested.value, key.value);
+        return ready;
+      },
+      abort: async () => assert.fail('Ready must survive renewal')
+    },
+    () => owner
+  );
+  assert.equal(tracker.size, 0);
+});
+
+async function reserveInstanceReady(store, owner, options = {}) {
+  const authority = new ZLinkInstanceActivationAuthority({
+    store,
+    meshName: MESH,
+    owner: () => owner,
+    ...options
+  });
+  const target = {
+    targetNodeRid: TARGET_RID,
+    targetNodeGeneration: TARGET_GEN,
+    targetSpotId: 'inst-1',
+    stableType: 'Lobby',
+    descriptorVersion: '1'
+  };
+  const reserved = await authority.reserve(target, BigInt(Date.now() + 5_000));
+  assert.equal(reserved.kind, 'reserved');
+  const commit = () =>
+    authority.commit(target, reserved.reservation, {
+      kind: 'instance',
+      stableType: 'Lobby',
+      ref: { spotId: 'inst-1', generation: reserved.reservation.attempt },
+      authorityOwnerGeneration: reserved.reservation.authorityOwnerGeneration
+    });
+  return { authority, target, commit };
+}
+
+test('Instance Spot Ready recovery', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  let writes = 0;
+  let failRead = false;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit(...args) {
+      if (++writes === 1) {
+        failRead = true;
+        throw new Error('commit unavailable');
+      }
+      return repo.commit(...args);
+    },
+    async readAuthority(...args) {
+      if (failRead) {
+        failRead = false;
+        throw new Error('read unavailable');
+      }
+      return repo.readAuthority(...args);
+    }
+  });
+  const { authority, target, commit } = await reserveInstanceReady(store, owner, { tracker });
+  const result = await commit();
+  assert.equal(result.kind, 'committed');
+  assert.equal((await authority.read(target)).kind, 'ready');
+  assert.equal(writes, 2);
+  assert.equal(failRead, false);
+  assert.equal(tracker.size, 0);
+});
+
+test('Instance Ready stops at generation exhaustion', async () => {
+  const { repo, owner } = await createRepoFixture();
+  let writes = 0;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit() {
+      assert.equal(++writes, 1);
+      return { kind: 'generationExhausted' };
+    }
+  });
+  const { commit } = await reserveInstanceReady(store, owner);
+  await assert.rejects(commit(), /generationExhausted/);
+  assert.equal(writes, 1);
+});
+
+test('Instance Ready recovers a committed generation without repeating the write', async () => {
+  const { repo, owner } = await createRepoFixture();
+  let writes = 0;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit(...args) {
+      writes++;
+      await repo.commit(...args);
+      throw new Error('lost reply');
+    }
+  });
+  const { commit } = await reserveInstanceReady(store, owner);
+  assert.equal((await commit()).kind, 'committed');
+  assert.equal(writes, 1);
+});
+
+for (const end of ['missing', 'replacement']) {
+  test(`Instance Ready fences a delayed write after ${end}`, async () => {
+    const { repo, owner } = await createRepoFixture();
+    let late;
+    let writes = 0;
+    const store = Object.assign(Object.create(repo), repo, {
+      async commit(request) {
+        writes++;
+        late = () => repo.commit(request);
+        const { key, reservationId, expectedStoreVersion, target } = request;
+        await repo.abort({ key, reservationId, expectedStoreVersion, target });
+        if (end === 'replacement') await reserveInstanceReady(repo, owner);
+        throw new Error('reply lost');
+      }
+    });
+    const { commit } = await reserveInstanceReady(store, owner);
+    await assert.rejects(commit(), /Ready commit Store operation failed/);
+    const key = encodeAuthorityKey('instance_spot', 'inst-1');
+    const before = await repo.readAuthority(key);
+    assert.equal(before.kind, end === 'missing' ? 'missing' : 'snapshot');
+    const result = await late();
+    assert.ok(!['committed', 'alreadyCommitted'].includes(result.kind));
+    const after = await repo.readAuthority(key);
+    assert.equal(after.kind, before.kind);
+    assert.equal(after.pendingCreation?.reservationId, before.pendingCreation?.reservationId);
+    assert.equal(writes, 1);
+  });
+}
+
+for (const end of ['shutdown', 'lease']) {
+  test(`Instance Ready stops on ${end} while reading back`, async () => {
+    const { repo, owner } = await createRepoFixture();
+    const shutdown = new AbortController();
+    let writes = 0;
+    let reads = 0;
+    let lose;
+    const store = Object.assign(Object.create(repo), repo, {
+      async commit() {
+        writes++;
+        throw new Error('unavailable');
+      },
+      async readAuthority(...args) {
+        if (!writes) return repo.readAuthority(...args);
+        reads++;
+        if (end === 'shutdown') shutdown.abort();
+        else lose();
+        throw new Error('unavailable');
+      }
+    });
+    let held = true;
+    const { commit } = await reserveInstanceReady(store, owner, {
+      owner: () => (held ? owner : undefined),
+      shutdownSignal: shutdown.signal,
+      subscribeLeaseEnded: (callback) => {
+        lose = () => {
+          held = false;
+          callback();
+        };
+        return () => {};
+      }
+    });
+    await assert.rejects(commit());
+    assert.equal(writes, 1);
+    assert.equal(reads, 1);
+  });
+}
+
+test('Instance Spot renewal waits for local discard after an unconfirmed Ready write', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const shutdown = new AbortController();
+  const store = Object.assign(Object.create(repo), repo, {
+    async reserve(...args) {
+      await repo.reserve(...args);
+      throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'lost Reserve reply');
+    },
+    async commit() {
+      shutdown.abort();
+      throw new Error('commit unavailable');
+    },
+    async abort() {
+      return { kind: 'stale' };
+    }
+  });
+  const authority = new ZLinkInstanceActivationAuthority({
+    store,
+    tracker,
+    shutdownSignal: shutdown.signal,
+    meshName: MESH,
+    owner: () => owner
+  });
+  const target = {
+    targetNodeRid: TARGET_RID,
+    targetNodeGeneration: TARGET_GEN,
+    targetSpotId: 'inst-1',
+    stableType: 'Lobby',
+    descriptorVersion: '1'
+  };
+  const reserved = await authority.reserve(target, BigInt(Date.now() + 5_000));
+  assert.equal(reserved.kind, 'reserved');
+  await assert.rejects(
+    authority.commit(target, reserved.reservation, {
+      kind: 'instance',
+      stableType: 'Lobby',
+      ref: { spotId: 'inst-1', generation: reserved.reservation.attempt },
+      authorityOwnerGeneration: reserved.reservation.authorityOwnerGeneration
+    })
+  );
+  const key = encodeAuthorityKey('instance_spot', 'inst-1');
+  await authority.settleReservations();
+  assert.equal((await repo.readAuthority(key)).kind, 'snapshot');
+  await authority.abort(target, reserved.reservation);
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 0);
 });
 
 test('Instance Spot renewal leaves confirmed Ready untouched and cleans up late reservations', async () => {
@@ -1336,7 +1684,7 @@ test('isTargetOutcomeUnconfirmedError recognizes TargetOutcomeUnconfirmedError o
   );
 });
 
-test('late-applied Reserve after deadline and missing read is removed on renewal so next creation succeeds', async () => {
+async function loseReserveBeforeApply() {
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
   let expired = false;
@@ -1406,11 +1754,18 @@ test('late-applied Reserve after deadline and missing read is removed on renewal
       err instanceof ZLinkFrameworkException &&
       err.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
   );
+  return { repo, owner, tracker, savedReq, origReserve };
+}
+
+test('late-applied Reserve after deadline and missing read is removed on renewal so next creation succeeds', async () => {
+  const { repo, owner, tracker, savedReq, origReserve } = await loseReserveBeforeApply();
   // Simulate one Missing read followed by the late write arriving in the Store.
   assert.equal(
     (await repo.readAuthority(encodeAuthorityKey('actor', 'actor-late-deadline'))).kind,
     'missing'
   );
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal(tracker.size, 1);
   const late = await origReserve({ ...savedReq, onReserving: undefined });
   assert.equal(late.kind, 'reserved');
   assert.equal(tracker.size, 1);
@@ -1439,6 +1794,39 @@ test('late-applied Reserve after deadline and missing read is removed on renewal
     ownsLive: () => true
   });
   assert.equal(second.kind, 'reserved');
+});
+
+test('renewal keeps an unanswered Reserve across another reservation, Missing and late apply', async () => {
+  const { repo, owner, tracker, savedReq, origReserve } = await loseReserveBeforeApply();
+  const key = encodeAuthorityKey(savedReq.key.kind, savedReq.key.globalId);
+  const other = await origReserve({
+    ...savedReq,
+    reservationId: '00000000-0000-4000-8000-000000000103',
+    operation: { ...savedReq.operation, operationId: makeOp(103n) }
+  });
+  assert.equal(other.kind, 'reserved');
+  await tracker.settleOnRenewal(repo, () => owner);
+  const current = await repo.readAuthority(key);
+  assert.equal(current.pendingCreation.reservationId, other.reservationId);
+  assert.equal(tracker.size, 1);
+
+  const removed = await repo.abort({
+    key: savedReq.key,
+    reservationId: other.reservationId,
+    expectedStoreVersion: current.storeVersion.value,
+    target: savedReq.target
+  });
+  assert.notEqual(removed.kind, 'stale');
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 1);
+
+  const late = await origReserve(savedReq);
+  assert.equal(late.kind, 'reserved');
+  assert.equal(late.reservationId, savedReq.reservationId);
+  await tracker.settleOnRenewal(repo, () => owner);
+  assert.equal((await repo.readAuthority(key)).kind, 'missing');
+  assert.equal(tracker.size, 0);
 });
 
 test('User Spot Rejected returns identical SpotRef generation across direct, replay, and Store readback', async () => {

@@ -319,6 +319,7 @@ context는 `ETERM`으로 실패한다. 성공하면 caller 크기와 Core v1 크
 Physical queue accounting 규칙은 다음과 같다.
 
 - payload와 각 frame의 `sizeof(zlink_msg_t)`를 합산한다.
+- 연결을 맺을 때 Core가 스스로 넣는 routing ID frame과 pipe의 끝을 알리는 delimiter는 application message가 아니므로 더하지 않는다. 이 frame만 남은 queue는 빈 queue로 본다.
 - 끝나지 않은 multipart frame은 `provisional_accounted_bytes`에 포함하고, final frame에서 같은 byte를 중복 증가시키지 않고 committed 상태로 전환한다.
 - Record 전체의 charge가 HWM 안에 들면 모든 part를 한 번에 받아들일 수 있고, 아니면 frame마다 판정하고 더한다. 한 번에 받아들인 record는 끝나지 않은 multipart가 아니다. 그 frame은 `provisional_accounted_bytes`에 나타나지 않으며, 마지막 frame까지 queue에 넣은 뒤 record 전체의 charge를 committed 상태에 한 번에 더한다.
 - Read, rollback, hiccup, termination과 conflate replacement는 실제 제거한 frame의 charge를 반환한다.

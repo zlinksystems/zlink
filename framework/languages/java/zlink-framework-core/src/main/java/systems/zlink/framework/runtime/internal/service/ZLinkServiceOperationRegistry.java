@@ -1205,6 +1205,19 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             if (SENT.compareAndSet(this, requests, null)) requests.end();
         }
 
+        /** Takes back any active {@link #beginSent}: the request still waits to be sent. */
+        public void retractSent() {
+            if (application != null) {
+                application.retractSent();
+                return;
+            }
+            var current = sent;
+            if (current instanceof ZLinkSentRequests requests
+                    && SENT.compareAndSet(this, requests, null)) {
+                requests.end();
+            }
+        }
+
         /**
          * Claims a terminal only while this operation has not crossed the send admission boundary.
          * A concurrent {@link #beginSent(ZLinkSentRequests)} either wins first and preserves the

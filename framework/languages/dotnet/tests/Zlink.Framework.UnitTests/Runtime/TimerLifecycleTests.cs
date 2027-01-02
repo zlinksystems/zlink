@@ -354,19 +354,27 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
     [Fact]
     public async Task Timer_freeze_preserves_logical_cursor_and_resume_dispatches_due_tick()
     {
-        await using var scheduler = new ZLinkTimerScheduler();
+        var clock = new ControllableTimeProvider();
+        await using var scheduler = new ZLinkTimerScheduler(clock);
         var tick = new TaskCompletionSource<ZLinkTimerTick>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var timer = new ZLinkTimer(
-            "relocatable",
-            TimeSpan.FromMilliseconds(30),
-            new ZLinkTimerOptions(),
+            new ZLinkTimerLogicalSnapshot(
+                "relocatable",
+                TimeSpan.FromMilliseconds(30),
+                new ZLinkTimerOptions(),
+                clock.GetUtcNow(),
+                0,
+                0,
+                null,
+                null
+            ),
             CancellationToken.None,
-            (value, _) =>
+            (value, _, _) =>
             {
                 tick.TrySetResult(value);
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(true);
             },
             static (_, _, _, _) => ValueTask.CompletedTask,
             scheduler: scheduler
@@ -376,7 +384,8 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal("relocatable", frozen.Name);
         Assert.Equal<ulong>(0, frozen.DeliveryIndex);
         Assert.Null(frozen.PendingTick);
-        await Task.Delay(80);
+        clock.Advance(TimeSpan.FromMilliseconds(80));
+        Assert.Null(timer.Snapshot().PendingTick);
         Assert.False(tick.Task.IsCompleted);
 
         timer.Resume();

@@ -95,7 +95,7 @@ export type ZLinkCreationSettlementResult<R = unknown> =
       readonly terminalEnvelope: Uint8Array;
       readonly authority: ZLinkAuthorityReadResult;
     }
-  | { readonly kind: 'reservationEnded' }
+  | { readonly kind: 'reservationEnded'; readonly authority?: ZLinkAuthorityReadResult }
   | { readonly kind: 'leaseEnded' };
 
 export interface ZLinkTrackedReservationHandle {
@@ -122,6 +122,7 @@ interface TrackedReservationEntry {
   inFlightWrites: number;
   unansweredWrites: number;
   processingEnded: boolean;
+  continued: boolean;
 }
 
 /**
@@ -149,6 +150,7 @@ export class ZLinkUnconfirmedReservationTracker {
       state: 'processing',
       inFlightWrites: 0,
       unansweredWrites: 0,
+      continued: false,
       processingEnded: false
     };
     const entries = this.entries;
@@ -187,6 +189,7 @@ export class ZLinkUnconfirmedReservationTracker {
           entry.state = 'resolved';
           entries.delete(reservationId);
         } else {
+          entry.continued = true;
           entry.state = 'continued';
         }
         return true;
@@ -217,6 +220,13 @@ export class ZLinkUnconfirmedReservationTracker {
     if (entry === undefined) return;
     entry.state = 'resolved';
     this.entries.delete(reservationId);
+  }
+
+  releaseUnconfirmedReservation(reservationId: string): boolean {
+    const entry = this.entries.get(reservationId);
+    if (entry?.state !== 'continued') return false;
+    entry.state = 'awaitingCleanup';
+    return true;
   }
 
   settleOnRenewal(
@@ -260,7 +270,7 @@ export class ZLinkUnconfirmedReservationTracker {
     currentOwner: ZLinkLocationOwnerToken | undefined
   ): boolean {
     if (entry.inFlightWrites > 0) return false;
-    if (entry.state === 'awaitingCleanup' && entry.unansweredWrites > 0) {
+    if (entry.state === 'awaitingCleanup') {
       entry.state = 'cleaning';
       return true;
     }
@@ -286,12 +296,13 @@ export class ZLinkUnconfirmedReservationTracker {
     entry: TrackedReservationEntry
   ): Promise<boolean> {
     const current = await store.readAuthority(entry.authorityKey);
-    if (current.kind !== 'snapshot') {
-      // An unanswered write may still arrive later; keep tracking until deleted or replaced (§7.1).
-      return entry.unansweredWrites === 0;
-    }
-    if (current.pendingCreation?.reservationId !== entry.reservationId) {
-      return true;
+    if (
+      current.kind !== 'snapshot' ||
+      current.pendingCreation?.reservationId !== entry.reservationId
+    ) {
+      // A competing reservation can disappear before our unanswered Reserve arrives (§7.1).
+      // Only a continued creation has already confirmed that its Reserve applied.
+      return entry.continued || entry.unansweredWrites === 0;
     }
     const result = await store.abort({
       key: entry.key,
@@ -638,7 +649,7 @@ async function recoverSettlement<R>(
     observed!.authority.kind !== 'snapshot' ||
     !matchesOwnCreating(observed!.authority, reservation, ctx.reservationId)
   ) {
-    return { kind: 'reservationEnded' };
+    return { kind: 'reservationEnded', authority: observed!.authority };
   }
   const refreshed = observed!.authority;
   const stillLive = await delayWhileLive(ctx.ownsLive, delayMs, ctx.leaseLost);
