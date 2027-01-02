@@ -860,19 +860,6 @@ TEST (ChannelMailboxBatchEnqueueTest, ChannelHostServiceZeroRecordMovesOnInbound
       channel_name, "request", &blocking_and_fast_handler_t::handle,
       {.packet_name = batch_request_t::packet_name});
 
-    rt::channel_host_service_t host (std::make_shared<rt::runtime_failure_collector_t> (),
-                                     builder.message_bus (), runtime.channel_snapshots (), handlers,
-                                     serializers, {});
-    host.start (provider);
-
-    zlink::dealer_socket_t client (*context);
-    client.options ().linger (0ms);
-    fw::test::completion_poller_driver_t completions (client);
-    auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
-    client.connect (endpoint);
-    ASSERT_TRUE (
-      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
-
     constexpr int kCount = 16;
     std::atomic<std::size_t> record_moves{0};
     struct probe_guard_t
@@ -887,6 +874,20 @@ TEST (ChannelMailboxBatchEnqueueTest, ChannelHostServiceZeroRecordMovesOnInbound
         }
     } guard (record_moves);
 
+    rt::channel_host_service_t host (std::make_shared<rt::runtime_failure_collector_t> (),
+                                     builder.message_bus (), runtime.channel_snapshots (), handlers,
+                                     serializers, {});
+    host.start (provider);
+
+    zlink::dealer_socket_t client (*context);
+    client.options ().linger (0ms);
+    fw::test::completion_poller_driver_t completions (client);
+    auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
+    client.connect (endpoint);
+    ASSERT_TRUE (
+      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
+
+    record_moves.store (0, std::memory_order_release);
     std::vector<pending_reply_t> pending;
     pending.reserve (kCount);
     for (int value = 1; value <= kCount; ++value) {
