@@ -30,8 +30,10 @@ class ProfileApiHandler {
   }
 }
 
-test('one host connects a player, joins a room, calls the API, leaves and stops',
-  { timeout: 60_000 }, async (t) => {
+test(
+  'one host connects a player, joins a room, calls the API, leaves and stops',
+  { timeout: 60_000 },
+  async (t) => {
     const roomLeft = deferred();
     const actorDisconnected = deferred();
     const sessionDisconnected = deferred();
@@ -58,8 +60,11 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
           async onDispatch(dispatch, payload) {
             if (dispatch.packetName !== 'ConnectRequest') return dispatch.actor.relay(payload);
             const { playerId } = payload.decode();
-            const created = await app.get(nest.ZLINK_ACTOR_MANAGER)
-              .getOrCreate(playerId, 'player').inMesh('game').submit();
+            const created = await app
+              .get(nest.ZLINK_ACTOR_MANAGER)
+              .getOrCreate(playerId, 'player')
+              .inMesh('game')
+              .submit();
             await context.actors.bind(created.actor);
             await context.client.reply({ playerId }).submit();
           },
@@ -116,9 +121,11 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
     }
     class FetchProfile {
       handle(room, _actor, _context, { playerId }) {
-        return app.get(nest.ZLINK_CHANNEL_CLIENT)
+        return app
+          .get(nest.ZLINK_CHANNEL_CLIENT)
           .requestToChannel('api', new ProfileApiRequest(playerId, String(room.context.spotId)))
-          .timeout(timeout).submit();
+          .timeout(timeout)
+          .submit();
       }
     }
     class LeaveRoom {
@@ -128,37 +135,65 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
       }
     }
     nest.zlinkEntrySpotActorRequestHandler({
-      entrySpot: () => Lobby, actor: () => Player, packetName: 'JoinRoomRequest'
+      entrySpot: () => Lobby,
+      actor: () => Player,
+      packetName: 'JoinRoomRequest'
     })(JoinRoom);
     nest.zlinkSpotActorRequestHandler({
-      spot: () => Room, actor: () => Player, packetName: 'FetchProfileRequest'
+      spot: () => Room,
+      actor: () => Player,
+      packetName: 'FetchProfileRequest'
     })(FetchProfile);
     nest.zlinkSpotActorRequestHandler({
-      spot: () => Room, actor: () => Player, packetName: 'LeaveRoomRequest'
+      spot: () => Room,
+      actor: () => Player,
+      packetName: 'LeaveRoomRequest'
     })(LeaveRoom);
-    const providers = [PlayerFactory, PlayerSessionFactory, Lobby, JoinRoom, Room,
-      FetchProfile, LeaveRoom, ProfileApiHandler];
+    const providers = [
+      PlayerFactory,
+      PlayerSessionFactory,
+      Lobby,
+      JoinRoom,
+      Room,
+      FetchProfile,
+      LeaveRoom,
+      ProfileApiHandler
+    ];
     for (const type of providers) Injectable()(type);
 
-    const builder = nest.zlinkFramework().addLocationStore(new framework.ZLinkInMemoryLocationStore());
-    builder.addRouteMesh('game').listen('tcp://127.0.0.1:0').objects().server()
+    const builder = nest
+      .zlinkFramework()
+      .addLocationStore(new framework.ZLinkInMemoryLocationStore());
+    builder
+      .addRouteMesh('game')
+      .listen('tcp://127.0.0.1:0')
+      .objects()
+      .server()
       .addEntrySpot(Lobby, 'player')
-      .addActorFactory('player', PlayerFactory, factory => factory.disableRelocation())
-      .addSpotFactory('room', Room, factory => {
+      .addActorFactory('player', PlayerFactory, (factory) => factory.disableRelocation())
+      .addSpotFactory('room', Room, (factory) => {
         factory.executionMode(framework.ZLinkUserSpotExecutionMode.SpotWide);
         factory.disableRelocation();
       });
     const api = builder.addClientServerChannel('api');
     api.server().listen().setWeight(100).addRequestHandler('ProfileApiRequest', ProfileApiHandler);
     api.client();
-    builder.addStreamNode('players').bind('ws://127.0.0.1:0')
-      .enableActorDispatch().registerSession(PlayerSessionFactory);
+    builder
+      .addStreamNode('players')
+      .bind('ws://127.0.0.1:0')
+      .enableActorDispatch()
+      .registerSession(PlayerSessionFactory);
     class Host {}
     Module({ imports: [nest.ZLinkModule.forRoot(builder.build())], providers })(Host);
     app = await NestFactory.createApplicationContext(Host, { logger: false, abortOnError: false });
     t.after(() => app.close());
     const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
-    await waitForClientServerStatus(app.get(nest.ZLINK_CLIENT_SERVER_RUNTIME), 'api', (status) => status.readyTargetCount === 1, timeout);
+    await waitForClientServerStatus(
+      app.get(nest.ZLINK_CLIENT_SERVER_RUNTIME),
+      'api',
+      (status) => status.readyTargetCount === 1,
+      timeout
+    );
     const client = connector.zlinkStreamConnectorFactory.create({
       endpoint: runtime.getListenerStatus('stream', 'players').endpoint,
       dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
@@ -167,20 +202,32 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
     const roomId = 'room-1';
     try {
       await client.connect();
-      assert.deepEqual(await client.request({ playerId }).packetName('ConnectRequest')
-        .timeout(timeout).submit(), { playerId });
+      assert.deepEqual(
+        await client.request({ playerId }).packetName('ConnectRequest').timeout(timeout).submit(),
+        { playerId }
+      );
       const actor = client.actor(playerId);
       const joined = deferred();
       const left = deferred();
       actor.on(RoomJoinedNotice, ({ payload }) => joined.resolve(payload));
       actor.on(RoomLeftNotice, ({ payload }) => left.resolve(payload));
-      assert.deepEqual(await actor.request({ roomId }).packetName('JoinRoomRequest')
-        .timeout(timeout).submit(), { roomId });
+      assert.deepEqual(
+        await actor.request({ roomId }).packetName('JoinRoomRequest').timeout(timeout).submit(),
+        { roomId }
+      );
       assert.deepEqual(await joined.promise, { roomId, memberCount: 1 });
-      assert.deepEqual(await actor.request({ playerId }).packetName('FetchProfileRequest')
-        .timeout(timeout).submit(), { playerId, roomId, greeting: 'hello:player-1@room-1' });
-      assert.deepEqual(await actor.request({ roomId }).packetName('LeaveRoomRequest')
-        .timeout(timeout).submit(), { roomId });
+      assert.deepEqual(
+        await actor
+          .request({ playerId })
+          .packetName('FetchProfileRequest')
+          .timeout(timeout)
+          .submit(),
+        { playerId, roomId, greeting: 'hello:player-1@room-1' }
+      );
+      assert.deepEqual(
+        await actor.request({ roomId }).packetName('LeaveRoomRequest').timeout(timeout).submit(),
+        { roomId }
+      );
       assert.deepEqual(await left.promise, { roomId });
       assert.equal(await roomLeft.promise, 0);
     } finally {
@@ -191,4 +238,5 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
       outcome: framework.ZLinkFrameworkTerminationOutcome.Stopped,
       reason: framework.ZLinkFrameworkTerminationReason.None
     });
-  });
+  }
+);
