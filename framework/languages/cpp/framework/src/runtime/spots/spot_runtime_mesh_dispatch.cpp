@@ -660,6 +660,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         const bool session_disconnected =
           record.kind == runtime::host::record_kind_t::actor_request
           && decoded_header->message_name == runtime::protocol::session_disconnected_packet_name;
+        if (session_disconnected && record.application_record)
+            record.application_record->request_deadline.reset ();
         const auto project_actor_mesh_dispatch_state =
           [&] (std::optional<std::string_view> resolved_type) {
               return _state->lane

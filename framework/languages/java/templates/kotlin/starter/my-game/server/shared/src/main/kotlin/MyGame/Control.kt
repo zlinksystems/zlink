@@ -3,6 +3,8 @@ package MyGame
 import java.time.Duration
 
 object Control {
+    const val PING = "ping"
+    const val PONG = "PONG "
     const val DRAIN = "drain"
     const val SHUTDOWN = "shutdown"
     const val READY = "READY "

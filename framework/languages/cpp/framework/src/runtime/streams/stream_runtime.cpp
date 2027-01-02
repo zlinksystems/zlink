@@ -974,16 +974,38 @@ std::optional<disconnect_reason_t> stream_error_t::disconnect_reason () const no
     return _disconnect_reason;
 }
 
+stream_metadata_t::stream_metadata_t (const stream_metadata_t &other) :
+    _values (other._values && !other._values->empty ()
+               ? std::make_unique<std::map<std::string, std::string>> (*other._values)
+               : nullptr)
+{
+}
+
+stream_metadata_t &stream_metadata_t::operator= (const stream_metadata_t &other)
+{
+    if (this != &other) {
+        if (other._values && !other._values->empty ()) {
+            if (_values)
+                *_values = *other._values;
+            else
+                _values = std::make_unique<std::map<std::string, std::string>> (*other._values);
+        } else {
+            _values.reset ();
+        }
+    }
+    return *this;
+}
+
 stream_metadata_t::stream_metadata_t (std::map<std::string, std::string> values)
 {
     if (!values.empty ())
-        _values.emplace (std::move (values));
+        _values = std::make_unique<std::map<std::string, std::string>> (std::move (values));
 }
 
 stream_metadata_t &stream_metadata_t::with (std::string key, std::string value)
 {
     if (!_values)
-        _values.emplace ();
+        _values = std::make_unique<std::map<std::string, std::string>> ();
     (*_values)[std::move (key)] = std::move (value);
     return *this;
 }

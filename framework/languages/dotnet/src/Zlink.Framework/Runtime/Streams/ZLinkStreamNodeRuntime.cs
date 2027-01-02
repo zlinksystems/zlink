@@ -968,12 +968,20 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         new ZLinkStreamError(
                             ZLinkStreamSessionError.TransportError,
                             monitorEvent.NativeEvent.ToString(),
-                            (ZLinkDisconnectReason)monitorEvent.Value
+                            NormalizeDisconnectReason(monitorEvent.Value)
                         )
                     );
                 }
                 break;
         }
+    }
+
+    internal static ZLinkDisconnectReason NormalizeDisconnectReason(ulong rawValue)
+    {
+        if (rawValue > int.MaxValue)
+            return ZLinkDisconnectReason.Unknown;
+        var candidate = (ZLinkDisconnectReason)(int)rawValue;
+        return Enum.IsDefined(candidate) ? candidate : ZLinkDisconnectReason.Unknown;
     }
 
     private async Task ReportControlAdmissionAsync(

@@ -3,12 +3,13 @@ package MyGame;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 
+import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.*;
-import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.host.*;
 
 import java.io.*;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.concurrent.*;
 import java.util.concurrent.Flow;
@@ -17,12 +18,11 @@ import java.util.function.Consumer;
 public final class Hosting {
     private Hosting() {}
 
-    public static void configure(ZLinkFrameworkOptions options, ZLinkEtcdLocationStore locations) {
+    public static void configure(ZLinkFrameworkOptions options) {
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         if (System.getProperty("MyGame.flowFile") != null)
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW);
-        options.addLocationStore(locations);
     }
 
     private static <T> Flow.Subscription observe(
@@ -54,15 +54,21 @@ public final class Hosting {
     }
 
     public static void run(Class<?> application, String[] args) throws Exception {
-        if (args.length != 1)
-            throw new IllegalArgumentException("Supply a node configuration path");
-        System.setProperty("MyGame.config", new File(args[0]).getAbsolutePath());
-        try (var app =
-                new SpringApplicationBuilder(application, Stores.class)
-                        .web(WebApplicationType.NONE)
-                        .properties("spring.main.banner-mode=off")
-                        .run()) {
-            var config = app.getBean(NodeConfig.class);
+        if (args.length > 1)
+            throw new IllegalArgumentException("Usage: my-game [single|session|room|api]");
+        String layout = args.length == 0 ? "single" : args[0];
+        var startup = new StartupSummary(layout);
+        try (startup;
+                var app =
+                        new SpringApplicationBuilder(application)
+                                .web(WebApplicationType.NONE)
+                                .properties("spring.main.banner-mode=off")
+                                .initializers(
+                                        ctx ->
+                                                ctx.getBeanFactory()
+                                                        .registerSingleton(
+                                                                "startupSummary", startup))
+                                .run()) {
             var runtime = app.getBean(ZLinkFrameworkRuntime.class);
             var ready = new CompletableFuture<Void>();
             var safe = new CompletableFuture<Void>();
@@ -100,18 +106,43 @@ public final class Hosting {
             try {
                 ready.get(Control.HOST_DEADLINE.toSeconds(), TimeUnit.SECONDS);
                 var endpoints = new LinkedHashMap<String, Object>();
-                endpoints.put("id", config.id());
-                endpoints.put(
-                        "meshEndpoint",
-                        runtime.listenerStatus(ZLinkListenerKind.ROUTE_MESH, Names.MESH)
-                                .endpoint());
-                endpoints.put(
-                        "streamEndpoint",
-                        runtime.listenerStatus(ZLinkListenerKind.STREAM, Names.STREAM).endpoint());
+                endpoints.put("id", startup.layout());
+                var listenerEntries = new ArrayList<String>();
+                for (var ref : startup.listeners()) {
+                    String endpoint = runtime.listenerStatus(ref.kind(), ref.name()).endpoint();
+                    listenerEntries.add(ref.name() + "=" + endpoint);
+                    switch (ref.kind()) {
+                        case ROUTE_MESH -> endpoints.put("meshEndpoint", endpoint);
+                        case CLIENT_SERVER -> endpoints.put("apiEndpoint", endpoint);
+                        case STREAM -> endpoints.put("streamEndpoint", endpoint);
+                        default -> {}
+                    }
+                }
+                System.err.println(
+                        "Started layout="
+                                + startup.layout()
+                                + " store="
+                                + startup.storeKind()
+                                + " roles="
+                                + String.join(",", startup.roles())
+                                + " listeners="
+                                + String.join(",", listenerEntries));
                 System.out.println(Control.READY + Json.MAPPER.writeValueAsString(endpoints));
                 var input = new BufferedReader(new InputStreamReader(System.in));
                 for (String command; (command = input.readLine()) != null; ) {
                     switch (command) {
+                        case Control.PING -> {
+                            var reply =
+                                    app.getBean(ZLinkRouteClient.class)
+                                            .requestToChannel(
+                                                    Names.API_CHANNEL, new PingRequest("ping"))
+                                            .submit(PingResponse.class)
+                                            .toCompletableFuture()
+                                            .get(
+                                                    Control.HOST_DEADLINE.toSeconds(),
+                                                    TimeUnit.SECONDS);
+                            System.out.println(Control.PONG + reply.message());
+                        }
                         case Control.DRAIN -> {
                             System.out.println(Control.RELOCATION_REQUESTED);
                             var result =

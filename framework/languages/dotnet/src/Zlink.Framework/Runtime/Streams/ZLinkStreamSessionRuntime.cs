@@ -1187,6 +1187,12 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     internal ZLinkMessageFlowReason? EgressStopReason =>
         Volatile.Read(ref _terminalClose)?.EgressStopReason;
 
+    internal ZlinkStreamCloseReason? TerminalCloseReason =>
+        Volatile.Read(ref _terminalClose)?.Reason;
+
+    internal bool TerminalDisposeOwnsClose =>
+        Volatile.Read(ref _terminalClose)?.DisposeOwnsClose ?? false;
+
     private static ZLinkMessageFlowReason GetEgressStopReason(
         ZlinkStreamCloseReason reason,
         bool socketClose = false

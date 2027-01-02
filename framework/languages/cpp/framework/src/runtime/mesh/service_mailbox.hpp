@@ -219,6 +219,7 @@ struct service_application_route_t
     std::variant<protocol::spot_message_header_t, protocol::actor_message_header_t> route;
     std::string packet_name;
     std::string content_type;
+    std::optional<std::chrono::steady_clock::time_point> received_request_deadline;
 
     static service_application_route_t read (const service::v1::ServiceRecord &record);
 };
@@ -416,6 +417,7 @@ class service_mailbox_reply_view_t
 struct service_mailbox_record_node_t
 {
     service_mailbox_record_t value;
+    std::size_t bytes = 0;
     service_mailbox_record_node_t *prev = nullptr;
     service_mailbox_record_node_t *next = nullptr;
 };
@@ -539,6 +541,26 @@ class service_mailbox_record_list_t
         return push_back (std::move (node));
     }
 
+    iterator splice_back (service_mailbox_record_list_t &other) noexcept
+    {
+        if (this == &other || other.empty ())
+            return end ();
+        node_t *first = other._head;
+        node_t *last = other._tail;
+        const std::size_t added = other._size;
+        other._head = nullptr;
+        other._tail = nullptr;
+        other._size = 0;
+        first->prev = _tail;
+        if (_tail)
+            _tail->next = first;
+        else
+            _head = first;
+        _tail = last;
+        _size += added;
+        return iterator (first);
+    }
+
     std::unique_ptr<node_t> unlink (iterator pos) noexcept
     {
         node_t *raw = pos._node;
@@ -630,6 +652,15 @@ class service_mailbox_t
     bool try_enqueue_for_owner (const std::string &owner,
                                 service_mailbox_record_t &&record,
                                 const std::function<void ()> &admitted = {});
+    // Batch variant of try_enqueue_for_owner for application records: allocates all list nodes
+    // outside the lock, enters the mailbox lock once for the whole batch, runs
+    // admitted(record, index) for each record under that lock, and splices the nodes in O(1).
+    // Clears records immediately once spliced into the queue, so anything left in records on
+    // return or exception is always strictly the records that were not enqueued.
+    bool try_enqueue_batch_for_owner (
+      const std::string &owner,
+      std::vector<service_mailbox_record_t> &records,
+      const std::function<void (service_mailbox_record_t &, std::size_t)> &admitted = {});
     // The consumer may move ordinary originals into its batch before the claim lock
     // is released. It must not reenter the mailbox. Relocation originals
     // stay in their slots until their individual producer take.
@@ -760,6 +791,15 @@ class service_mailbox_t
                                       domain_t &domain,
                                       const std::string &owner,
                                       ready_step_t step = ready_step_t::changed);
+    void prepare_enqueue_record_locked (
+      service_mailbox_record_t &record,
+      std::optional<std::chrono::system_clock::time_point> &cached_app_now) const;
+    application_ready_batch_t commit_enqueued_locked (domain_t &target,
+                                                      owner_queue_t &queue,
+                                                      const std::string &owner,
+                                                      records_t::iterator inserted,
+                                                      std::size_t count,
+                                                      std::size_t bytes);
     domain_t &domain (service_mailbox_domain_t value);
     const domain_t &domain (service_mailbox_domain_t value) const;
     std::shared_ptr<service_mailbox_claim_t>
