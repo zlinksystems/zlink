@@ -30,7 +30,7 @@ final class ZLinkPlacementDiscoveryFactoryTest {
     void actualFactoriesRunOnceAfterDiscoveryAndReadyObjectsBypassPlacement() throws Exception {
         ACTORS.set(0);
         SPOTS.set(0);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var state = new AtomicReference<ZLinkFrameworkRuntimeState>();
         var weight = new AtomicInteger(100);
         var lists = new AtomicInteger();
@@ -187,7 +187,7 @@ final class ZLinkPlacementDiscoveryFactoryTest {
     void publicCreatesAreRefusedBeforeThePublicationAndWaitForTheFirstDiscovery() throws Exception {
         ACTORS.set(0);
         SPOTS.set(0);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var publication = new CompletableFuture<Void>();
         var listed = new CompletableFuture<Void>();
         var polling = new CompletableFuture<Void>();
@@ -279,7 +279,7 @@ final class ZLinkPlacementDiscoveryFactoryTest {
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
     }
 
-    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore store) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationRepository store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofSeconds(30));

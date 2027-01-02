@@ -78,7 +78,7 @@ final class InstanceSpotColdActivationTest {
 
     private void checkAuthorityReadDeadline(boolean creating) throws Exception {
         String spotId = "resolve-deadline-" + UUID.randomUUID();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var gate = new AuthorityReadGate(store, spotId, creating);
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -179,7 +179,7 @@ final class InstanceSpotColdActivationTest {
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         final ZLinkLocationRepository repository;
 
-        AuthorityReadGate(ZLinkInMemoryLocationStore store, String spotId, boolean creating) {
+        AuthorityReadGate(ZLinkInMemoryLocationRepository store, String spotId, boolean creating) {
             var delegate = new ZLinkProviderLocationRepository(store);
             String authorityKey = ZLinkAuthorityKeyCodec.spot(spotId);
             int heldReadNumber = creating ? 2 : 1;
@@ -467,7 +467,8 @@ final class InstanceSpotColdActivationTest {
     /** Holds placement at the descriptor scan. */
     private static final class ActivationDeadlineStore
             implements systems.zlink.framework.locationprovider.ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository delegate =
+                new ZLinkInMemoryLocationRepository();
         private final String authorityKey;
         private final DeadlinePhase phase;
         private final java.util.concurrent.atomic.AtomicBoolean placementHeld =
@@ -623,7 +624,7 @@ final class InstanceSpotColdActivationTest {
         initialized = new AtomicInteger();
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         targetOptions
@@ -832,7 +833,7 @@ final class InstanceSpotColdActivationTest {
     void firstRequestReturnsTheHandlerFailureOnce() throws Exception {
         handled = new AtomicInteger();
         initialized = new AtomicInteger();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
@@ -893,7 +894,7 @@ final class InstanceSpotColdActivationTest {
         entered = new CompletableFuture<>();
         release = new CompletableFuture<>();
         initialized = new AtomicInteger();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);

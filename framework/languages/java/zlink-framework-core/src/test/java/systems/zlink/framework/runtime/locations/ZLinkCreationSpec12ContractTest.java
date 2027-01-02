@@ -88,7 +88,7 @@ final class ZLinkCreationSpec12ContractTest {
 
     @Test
     void rejectedUserSpotRefAndReplyMatchAcrossFirstReplayAndStoredRead() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var wire = new ZLinkServiceM6BWireCodec();
         var reservedGen = new AtomicLong();
         var observedOp = new AtomicReference<ZLinkCreationOperationIdentity>();
@@ -220,7 +220,7 @@ final class ZLinkCreationSpec12ContractTest {
     @CsvSource({"true,false", "true,true", "false,false", "false,true"})
     void aReplyLostWithTheConnectionEndsWithTheStoredResult(boolean actor, boolean rejected)
             throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var stored = new CompletableFuture<Void>();
         var reservedGen = new AtomicLong();
         var name = "lost-" + (actor ? "actor-" : "spot-") + (rejected ? "rejected" : "created");
@@ -282,7 +282,7 @@ final class ZLinkCreationSpec12ContractTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aFullCandidateIsFollowedByTheNextOne(boolean actor) throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var name = "full-" + (actor ? "actor" : "spot");
         var full = new AtomicReference<FixtureHost>();
         var storedResultReads = new AtomicInteger();
@@ -328,7 +328,7 @@ final class ZLinkCreationSpec12ContractTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aStoredResultThatCannotBeDecodedIsDataLost(boolean actor) throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var stored = new CompletableFuture<Void>();
         var name = "damaged-" + (actor ? "actor" : "spot");
         try (var target = new FixtureHost(name + "-target", 100, null, backing, null);
@@ -403,7 +403,7 @@ final class ZLinkCreationSpec12ContractTest {
 
     @Test
     void rejectedActorStoredTerminalAndReplyMatch() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var wire = new ZLinkServiceM6BWireCodec();
         var reservedGen = new AtomicLong();
         var observedOp = new AtomicReference<ZLinkCreationOperationIdentity>();
@@ -514,7 +514,7 @@ final class ZLinkCreationSpec12ContractTest {
     @ValueSource(booleans = {true, false})
     void ownerLeaseEndAfterFinalWriteDoesNotReplyOrTryOtherCandidates(boolean stored)
             throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var commitSubmitted = new CompletableFuture<Void>();
         var releaseCommit = new CompletableFuture<Void>();
         var otherReserveCount = new AtomicInteger();
@@ -627,7 +627,7 @@ final class ZLinkCreationSpec12ContractTest {
     @Test
     void targetLifecycleEndWithValidLeaseAfterFinalWriteDoesNotReplyOrTryOtherCandidates()
             throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var commitSubmitted = new CompletableFuture<Void>();
         var releaseCommit = new CompletableFuture<Void>();
         var otherReserveCount = new AtomicInteger();
@@ -715,7 +715,7 @@ final class ZLinkCreationSpec12ContractTest {
 
     @Test
     void storedTerminalReplayedAtOtherTargetAfterDeleteSkipsFactory() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var backing = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var wire = new ZLinkServiceM6BWireCodec();
         var observedOp = new AtomicReference<ZLinkCreationOperationIdentity>();
         var authorityDeleted = new CompletableFuture<Void>();
@@ -1015,7 +1015,7 @@ final class ZLinkCreationSpec12ContractTest {
                 String name,
                 int placementWeight,
                 String peer,
-                ZLinkInMemoryLocationStore backing,
+                ZLinkInMemoryLocationRepository backing,
                 AtomicReference<ZLinkSpotCreateResponse> spotResponse)
                 throws Exception {
             this(name, placementWeight, peer, backing, spotResponse, null);
@@ -1025,7 +1025,7 @@ final class ZLinkCreationSpec12ContractTest {
                 String name,
                 int placementWeight,
                 String peer,
-                ZLinkInMemoryLocationStore backing,
+                ZLinkInMemoryLocationRepository backing,
                 AtomicReference<ZLinkSpotCreateResponse> spotResponse,
                 AtomicReference<ZLinkActorCreateResponse> actorResponse)
                 throws Exception {

@@ -23,7 +23,7 @@ public sealed class InstanceSpotCreatingFollowTests
         const string spotId = "instance-spot-send-creating-deadline";
         const string marker = "after-activation-deadline";
         var time = new ManualTimeProvider();
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore(time));
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore(time));
         await using var host = await SpotCloseHost.StartAsync(store, timeProvider: time);
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var timeout = TimeSpan.FromMilliseconds(150);

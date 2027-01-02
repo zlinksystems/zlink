@@ -38,7 +38,7 @@ class ZLinkOwnerAdmissionListenerFencingTest {
             throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         Clock fixedClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
-        ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore(fixedClock);
+        ZLinkInMemoryLocationRepository backing = new ZLinkInMemoryLocationRepository(fixedClock);
         CompletableFuture<ZLinkOwnerLeaseRenewResult> hungRenew = new CompletableFuture<>();
         AtomicReference<CompletionStage<ZLinkOwnerLeaseRenewResult>> renewOverride =
                 new AtomicReference<>(null);
@@ -136,7 +136,7 @@ class ZLinkOwnerAdmissionListenerFencingTest {
     void subscribingAfterFencingDeliversInitialClosedStateAtomically() throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         Clock fixedClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
-        ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore(fixedClock);
+        ZLinkInMemoryLocationRepository backing = new ZLinkInMemoryLocationRepository(fixedClock);
         ZLinkLocationRuntime runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(
@@ -169,7 +169,8 @@ class ZLinkOwnerAdmissionListenerFencingTest {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkLocationRuntime runtime =
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
-                        ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                        ZLinkRegisteredLocationStores.fromUnified(
+                                new ZLinkInMemoryLocationRepository()),
                         Duration.ofSeconds(30),
                         ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
                         ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,

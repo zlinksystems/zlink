@@ -40,7 +40,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -128,7 +128,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
             boolean preserved,
             StageOutcome stageOutcome)
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations);
         var sourceOptions = options(SOURCE_RID, "inproc://ledger-source", locations);
         try (ZLinkFrameworkRuntime targetHost =
@@ -533,7 +533,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, String endpoint, ZLinkInMemoryLocationStore locations) {
+            RoutingId rid, String endpoint, ZLinkInMemoryLocationRepository locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.registration().locations().options().setRouteCacheMaxAge(Duration.ZERO);

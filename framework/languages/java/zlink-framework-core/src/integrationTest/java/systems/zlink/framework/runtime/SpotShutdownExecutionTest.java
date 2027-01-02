@@ -9,7 +9,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.time.Duration;
@@ -31,7 +31,7 @@ final class SpotShutdownExecutionTest {
     private void exercise(boolean complete) throws Exception {
         probe = new Probe();
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("shutdown-execution")
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from("shutdown-node"))

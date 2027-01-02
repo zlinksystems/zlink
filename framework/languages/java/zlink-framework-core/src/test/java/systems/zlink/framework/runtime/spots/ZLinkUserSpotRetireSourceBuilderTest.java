@@ -34,7 +34,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocati
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.LiveSpot;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.SnapshotAdapter;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -81,7 +81,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void pendingUserSpotStateLaneReturnsSealAndAbortStagesWithoutWaiting() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         try (ZLinkFrameworkRuntime host =
                 ZLinkFrameworkRuntimeTestAccess.start(options(locations))) {
             host.spotManager()
@@ -131,7 +131,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void applicationSignaledTurnWithoutRelocationCompletesBeforeNextJob() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         LiveSpot.events.clear();
         try (ZLinkFrameworkRuntime host =
                 ZLinkFrameworkRuntimeTestAccess.start(options(locations, true))) {
@@ -166,7 +166,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     @Test
     void readinessBoundaryYieldsBusyOwnerAndCancellationWinsBeforeGateReacquisition()
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var releaseOwner = new CompletableFuture<Void>();
         var ownerEntered = new CompletableFuture<Void>();
         var releaseGate = new CompletableFuture<Void>();
@@ -231,7 +231,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void completionAfterWaiterDetachesStillPreventsReadinessClaim() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var boundaryReading = new CompletableFuture<Void>();
         var releaseRead = new CompletableFuture<Void>();
         var reads = new java.util.concurrent.atomic.AtomicInteger();
@@ -291,7 +291,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     @Test
     void applicationSignaledReadinessObservesCancellationNotificationWithoutPolling()
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (ZLinkFrameworkRuntime host =
                 ZLinkFrameworkRuntimeTestAccess.start(options(locations, true))) {
             host.spotManager()
@@ -320,7 +320,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void applicationSignaledPrecommitAbortContinuesBeforeHeldJob() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         LiveSpot.events.clear();
         try (ZLinkFrameworkRuntime host =
                 ZLinkFrameworkRuntimeTestAccess.start(options(locations, true))) {
@@ -369,7 +369,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void anyTurnBoundaryRejectsApplicationDefer() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         try (ZLinkFrameworkRuntime host =
                 ZLinkFrameworkRuntimeTestAccess.start(options(locations))) {
             host.spotManager()
@@ -457,7 +457,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     private void exercisePreparedSource(
             boolean failingPostCommitCleanup, AbortReplyCheck abortReplyCheck) throws Exception {
         SnapshotAdapter.captured.set(null);
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -833,7 +833,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void abortPrecommitRestoresQueueOrderAndResumesLanesLast() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -952,7 +952,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void sourceCanReleaseTheActiveSealAfterARejectedResumeStep() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(locations))) {
             host.spotManager()
                     .getOrCreate(SPOT_ID, STABLE_TYPE)
@@ -990,7 +990,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void nextPreparationClearsTheRecordOfAResumedSource() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations, true);
         var registration = options.registration();
@@ -1104,7 +1104,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void hostRelocationPlanPreflightsAndRecoversUnresolvedPreparation() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations, true);
         var registration = options.registration();
@@ -1264,7 +1264,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
         String secondKey =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(secondSpotId);
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository baseRepository = new ZLinkProviderLocationRepository(locations);
         var pauseFirstRecovery = new AtomicBoolean();
         var firstEntered = new CompletableFuture<Void>();
@@ -1484,7 +1484,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void directPayloadPreparationDoesNotStageLocationStoreRoot() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -1572,7 +1572,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     @Test
     void restoreSourceAndLeaseExpiryClearStagedSpotForward() throws Exception {
         for (boolean leaseExpiry : new boolean[] {false, true}) {
-            ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+            ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
             ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
             DefaultZLinkFrameworkOptions options = options(locations);
             var registration = options.registration();
@@ -1694,7 +1694,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
     @Test
     void selectingARelocationTargetReplacesItsRememberedOwner() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         ZLinkLocationRepository targetHost = new ZLinkProviderLocationRepository(locations);
         var peerOwners =
@@ -1794,7 +1794,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     void restoreSourceClearsActorRouteBeforeQueueRestoreAndSpotRouteAfter() throws Exception {
         // Keeps the staged Spot route while queue restoration is pending, clears the Actor route
         // before restoration starts, and clears the Spot route after restoration finishes.
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = optionsWithJoinedActor(locations);
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -1847,7 +1847,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     void restoreSourceClearsSpotRouteWhenQueueRestoreFailsAndPropagatesFailure() throws Exception {
         // Clears the staged Spot route and propagates the original failure when queue restoration
         // fails.
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = optionsWithJoinedActor(locations);
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -2033,7 +2033,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     }
 
     private static DefaultZLinkFrameworkOptions optionsWithJoinedActor(
-            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore locations) {
+            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository locations) {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         var mesh =
@@ -2057,12 +2057,12 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore locations) {
+            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository locations) {
         return options(locations, false);
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore locations,
+            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository locations,
             boolean applicationSignaled) {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);

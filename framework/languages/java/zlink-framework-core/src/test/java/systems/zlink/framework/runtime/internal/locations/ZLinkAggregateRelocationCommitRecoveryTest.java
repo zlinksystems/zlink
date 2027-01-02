@@ -17,10 +17,10 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateR
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.Fixture;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.PausedCommitProvider;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.util.List;
 import java.util.UUID;
@@ -36,7 +36,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     @Test
     void inMemoryCommitAfterRepresentativeCleanup() {
-        commitAfterRepresentativeCleanup(new ZLinkInMemoryLocationStore());
+        commitAfterRepresentativeCleanup(new ZLinkInMemoryLocationRepository());
     }
 
     @Test
@@ -46,7 +46,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     @Test
     void inMemoryLostCommitReplyAfterCleanup() {
-        lostCommitReplyAfterCleanup(new ZLinkInMemoryLocationStore());
+        lostCommitReplyAfterCleanup(new ZLinkInMemoryLocationRepository());
     }
 
     @Test
@@ -56,7 +56,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     @Test
     void inMemoryCommitRequiresTheRepresentativeFence() {
-        requiresTheRepresentativeFence(new ZLinkInMemoryLocationStore());
+        requiresTheRepresentativeFence(new ZLinkInMemoryLocationRepository());
     }
 
     @Test
@@ -66,7 +66,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     @Test
     void inMemoryLostReplyConfirmsTheRecordedAttempt() {
-        confirmsTheRecordedAttempt(new ZLinkInMemoryLocationStore());
+        confirmsTheRecordedAttempt(new ZLinkInMemoryLocationRepository());
     }
 
     @Test
@@ -140,7 +140,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
     }
 
     private static ZLinkLocationRepository provider() {
-        return new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        return new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
     }
 
     private static void requiresTheRepresentativeFence(ZLinkLocationRepository store) {

@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
@@ -197,7 +198,7 @@ final class ZLinkUnansweredDescriptorPublicationTest {
     }
 
     private static final class PendingStore implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore inner;
+        final ZLinkInMemoryLocationStore inner;
         final CompletableFuture<ZLinkStoreWriteResult> claim = new CompletableFuture<>();
         final CompletableFuture<Void> claimRequested = new CompletableFuture<>();
         final CompletableFuture<Void> descriptorReadObserved = new CompletableFuture<>();
@@ -220,7 +221,7 @@ final class ZLinkUnansweredDescriptorPublicationTest {
         PendingStore(Phase phase, LongSupplier storeNanos) {
             this.phase = phase;
             inner =
-                    new ZLinkInMemoryProviderLocationStore(
+                    systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                             new ZLinkMonotonicClock(
                                     Instant.parse("2026-11-06T00:00:00Z"), storeNanos));
         }

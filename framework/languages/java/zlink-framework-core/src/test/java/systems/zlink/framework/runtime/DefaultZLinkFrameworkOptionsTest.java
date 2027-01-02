@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopology;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -312,7 +312,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     @Test
     void locationStoreConfigurationMutatesRegistrationModel() {
         DefaultZLinkFrameworkOptions instance = new DefaultZLinkFrameworkOptions();
-        ZLinkLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkLocationStore store = new ZLinkInMemoryLocationRepository();
         instance.addLocationStore(store);
         assertEquals(store, instance.registration().locations().storeInstance());
     }
@@ -402,7 +402,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     void clientServerChannelClientWithoutManualConnectionUsesLocationAutoConnect() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addClientServerChannel("profile").client();
 
         assertDoesNotThrow(options::validate);
@@ -411,7 +411,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     @Test
     void clientServerChannelAllowsClientAndServerRolesTogether() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
 
         options.addClientServerChannel("orders").client();
         var server = options.addClientServerChannel("orders").server().listen();
@@ -797,7 +797,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     void fanoutChannelSubscriberWithoutManualConnectionUsesLocationAutoConnect() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var channel = options.addFanoutChannel("events");
             channel.enableSubscriber();
@@ -826,7 +826,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     void fanoutManualSubscriberRemainsManualWhenLocationStoreIsRegistered() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var channel = options.addFanoutChannel("events");
             channel.connect("inproc://events");
@@ -841,7 +841,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     void fanoutRejectsAutomaticAndManualSubscriberConfiguration() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var channel = options.addFanoutChannel("events");
             channel.enableSubscriber();
@@ -858,7 +858,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     @Test
     void fanoutRejectsManualThenAutomaticSubscriberConfiguration() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var channel = options.addFanoutChannel("events");
         channel.connect("inproc://events");
         channel.enableSubscriber();
@@ -945,7 +945,7 @@ final class DefaultZLinkFrameworkOptionsTest {
     void routeMeshChannelClientWithoutManualConnectionUsesLocationAutoConnect() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var channel = ZLinkLegacyTopology.addRouteMeshChannel(options, "route");
             channel.enableClient();

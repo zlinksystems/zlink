@@ -13,7 +13,7 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -131,7 +131,7 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,

@@ -172,7 +172,7 @@ public sealed class RelocationCompletionStoreTests
         await using var host = await RelocationBehaviorHost.StartAsync(
             "reply-row-ack",
             new RelocationBehaviorTrace(),
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             false
         );
         var node = host.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName);
@@ -483,7 +483,7 @@ public sealed class RelocationCompletionStoreTests
         MeshOperationId? operationId = null
     )
     {
-        var provider = new LossyProvider(new ZLinkInMemoryProviderLocationStore(clock));
+        var provider = new LossyProvider(new ZLinkInMemoryLocationStore(clock));
         var repository = new ZLinkProviderLocationRepository(provider);
         var writer = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(

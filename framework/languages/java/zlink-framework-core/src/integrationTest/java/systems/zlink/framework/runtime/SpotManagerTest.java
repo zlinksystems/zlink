@@ -20,7 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -51,7 +51,7 @@ final class SpotManagerTest {
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         RoutingId targetRid = RoutingId.from("entry-direct-" + suffix);
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("game")
                 .listen("inproc://entry-direct-" + suffix)
                 .setRoutingId(targetRid)
@@ -111,7 +111,7 @@ final class SpotManagerTest {
         RemoteCreateSpot.reset();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         RoutingId targetRid = RoutingId.from("remote-create-target-" + suffix);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
@@ -168,7 +168,7 @@ final class SpotManagerTest {
         Zlink.version();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://spot-manager-router-" + suffix)
@@ -199,7 +199,7 @@ final class SpotManagerTest {
     void userCloseReleaseFailureRetainsClosingAndResumesOnReentry() throws Exception {
         Zlink.version();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var closingSpotId = new AtomicReference<String>();
         var deleteFailures = new AtomicInteger();
         var secondFailure = new CompletableFuture<Void>();
@@ -313,7 +313,7 @@ final class SpotManagerTest {
         Zlink.version();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://spot-once-router-" + suffix)
@@ -354,7 +354,7 @@ final class SpotManagerTest {
         SlowCreateSpot.reset();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://spot-concurrent-router-" + suffix)
@@ -403,7 +403,7 @@ final class SpotManagerTest {
         PublishingSpot.reset();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://spot-timer-router-" + suffix)
@@ -446,7 +446,7 @@ final class SpotManagerTest {
         DiagnosticPublishingSpot.createdContext.set(null);
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         RoutingId targetRid = RoutingId.from("multicast-target-" + suffix);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
 
         DefaultZLinkFrameworkOptions targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
@@ -508,7 +508,7 @@ final class SpotManagerTest {
         Zlink.version();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://spot-reject-router-" + suffix)

@@ -84,7 +84,7 @@ public sealed class SameNodeDuplicateBindTests(ITestOutputHelper output)
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var objects = options
                 .AddRouteMesh("binding")
                 .Listen("tcp://127.0.0.1:0")

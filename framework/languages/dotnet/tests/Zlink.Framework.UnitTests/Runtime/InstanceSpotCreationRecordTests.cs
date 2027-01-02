@@ -28,7 +28,7 @@ public sealed class InstanceSpotCreationRecordTests
     public async Task A_request_that_ends_before_its_reservation_is_written_leaves_nothing_to_settle()
     {
         using var ended = new CancellationTokenSource();
-        var records = new ZLinkInMemoryProviderLocationStore();
+        var records = new ZLinkInMemoryLocationStore();
         var store = new ReadyCommitStore(records)
         {
             // Reserve reads this counter last.
@@ -58,7 +58,7 @@ public sealed class InstanceSpotCreationRecordTests
     [Fact]
     public async Task An_unconfirmed_reservation_is_watched_only_during_its_owner_generation()
     {
-        var store = new ReadyCommitStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new ReadyCommitStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(store);
         var reservation = await ReserveAsync(repository, "spot", "node", 1, "owner");
         var owner = reservation.TargetOwner;
@@ -93,7 +93,7 @@ public sealed class InstanceSpotCreationRecordTests
     [Fact]
     public async Task A_renewal_during_a_settlement_starts_no_other()
     {
-        var store = new ReadyCommitStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new ReadyCommitStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(store);
         var reservation = await ReserveAsync(repository, "spot", "node", 1, "owner");
         var reservations = new ZLinkInstanceSpotReservations(
@@ -150,7 +150,7 @@ public sealed class InstanceSpotCreationRecordTests
     [Fact]
     public async Task The_same_creation_writes_the_records_of_the_java_framework()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var reservation = await ReserveAsync(
             repository,
@@ -195,7 +195,7 @@ public sealed class InstanceSpotCreationRecordTests
     [InlineData("numeric reservation ID")]
     public async Task A_reservation_with_anything_but_its_id_is_lost_data(string scenario)
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var reservation = await ReserveAsync(repository, "spot", "node", 1, "owner");
         var raw = Assert.IsType<ZLinkStoreReadResult.Found>(
@@ -271,7 +271,7 @@ public sealed class InstanceSpotCreationRecordTests
     [Fact]
     public async Task A_reservation_rebuilt_from_its_authority_commits_ready()
     {
-        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var reservation = await ReserveAsync(store, "spot", "node", 1, "owner");
         var found = await ReadAsync(store, reservation.Key);
         var rebuilt = new ZLinkObjectReservation(
@@ -302,10 +302,7 @@ public sealed class InstanceSpotCreationRecordTests
     public async Task A_starting_node_releases_the_creations_of_ended_runs_only()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore(time),
-            time
-        );
+        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time);
         var other = await ReserveAsync(store, "other", "ended-node", 1, "ended-owner");
         time.Advance(TimeSpan.FromHours(1));
         var own = await ReserveAsync(store, "own", "starting-node", 1, "starting-owner");
@@ -382,7 +379,7 @@ public sealed class InstanceSpotCreationRecordTests
 
     private static async Task<ZLinkAuthoritySnapshot> ReadJavaAsync(string record)
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("java-spot");
         await PutAsync(provider, key, Encoding.UTF8.GetBytes(record));
         return await ReadAsync(new ZLinkProviderLocationRepository(provider), key);
@@ -415,7 +412,7 @@ public sealed class InstanceSpotCreationRecordTests
         Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key)).Snapshot;
 
     private static async Task PutAsync(
-        ZLinkInMemoryProviderLocationStore provider,
+        ZLinkInMemoryLocationStore provider,
         ZLinkAuthorityKey key,
         byte[] record
     ) =>

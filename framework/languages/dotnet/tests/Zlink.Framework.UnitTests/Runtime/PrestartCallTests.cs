@@ -447,7 +447,7 @@ public sealed class PrestartCallTests : RegistrationValidationSupport
 
     private sealed class CountingStore : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
         public int Calls { get; private set; }
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(

@@ -68,8 +68,8 @@ class ZLinkOwnerLeaseTrackerTest {
 
     @Test
     void ownerLivenessUsesStoreTimePlusMonotonicElapsedTime() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         ManualTicker ticker = new ManualTicker();
         ZLinkOwnerLeaseTracker tracker =
                 new ZLinkOwnerLeaseTracker(store, Duration.ofSeconds(30), ticker::nanos);
@@ -84,8 +84,8 @@ class ZLinkOwnerLeaseTrackerTest {
 
     @Test
     void newlyStartedOwnerIsVisibleBeforePollingIntervalExpires() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         ManualTicker ticker = new ManualTicker();
         ZLinkOwnerLeaseTracker tracker =
                 new ZLinkOwnerLeaseTracker(store, Duration.ofSeconds(30), ticker::nanos);

@@ -16,7 +16,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.testfixtures.subscriptionmissing.MissingTopicSubscription;
@@ -39,7 +39,7 @@ final class ZLinkSpotContextActivationTest {
 
     private static <T extends ZLinkSpot<?>> void assertInvalidActivation(Class<T> spotType) {
         var options = new DefaultZLinkFrameworkOptions();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(store);
         var node = options.addRouteMesh("context-mesh");
         node.listen("inproc://context-activation-" + UUID.randomUUID());

@@ -47,7 +47,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.StoredReply;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -149,7 +149,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
             var relay = mesh.relay(request.id(), ROUTE + 1, mesh.coordinator());
             var source = mesh.fence();
             var coordinator = relay.coordinator();
-            var store = new ZLinkInMemoryLocationStore();
+            var store = new ZLinkInMemoryLocationRepository();
             var repository = new ZLinkProviderLocationRepository(store);
             var writer =
                     assertInstanceOf(

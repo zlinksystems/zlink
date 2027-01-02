@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
@@ -42,7 +43,7 @@ final class ZLinkExecutionRightCostTest {
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(
                                 new ZLinkProviderLocationRepository(
-                                        new ZLinkInMemoryProviderLocationStore())),
+                                        new ZLinkInMemoryLocationStore())),
                         new ZLinkLocationOptions(),
                         true)) {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();

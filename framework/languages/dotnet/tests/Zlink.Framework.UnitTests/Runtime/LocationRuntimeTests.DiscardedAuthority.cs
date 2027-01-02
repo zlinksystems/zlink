@@ -24,7 +24,7 @@ public sealed partial class LocationRuntimeTests
         var timeout = TimeSpan.FromSeconds(10);
         var time = new ControllableTimeProvider();
         await using var host = await DiscardedAuthorityHost.Start(
-            new ZLinkInMemoryLocationStore(time),
+            new ZLinkInMemoryLocationRepository(time),
             time
         );
         var runtime = host.Runtime;
@@ -72,7 +72,7 @@ public sealed partial class LocationRuntimeTests
     {
         const string actorId = "shutdown-discard";
         var time = new ControllableTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         var runtime = host.Runtime;
         var locations = host.Locations;
@@ -163,7 +163,7 @@ public sealed partial class LocationRuntimeTests
             ? new TestHostMessageFlowListener($"{path}.late-discard-{force}.log")
             : null;
         var time = new ControllableTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var host = await DiscardedAuthorityHost.Start(
             store,
             time,
@@ -297,7 +297,7 @@ public sealed partial class LocationRuntimeTests
             ? new TestHostMessageFlowListener($"{path}.late-spot-discard.log")
             : null;
         var time = new ControllableTimeProvider();
-        var repository = new ZLinkInMemoryLocationStore(time);
+        var repository = new ZLinkInMemoryLocationRepository(time);
         var store = new OutageLeaseStore(repository);
         await using var host = await DiscardedAuthorityHost.Start(
             store,
@@ -441,7 +441,7 @@ public sealed partial class LocationRuntimeTests
             ? new TestHostMessageFlowListener($"{path}.running-spot-discard.log")
             : null;
         var time = new ControllableTimeProvider();
-        var repository = new ZLinkInMemoryLocationStore(time);
+        var repository = new ZLinkInMemoryLocationRepository(time);
         var store = new OutageLeaseStore(repository);
         await using var host = await DiscardedAuthorityHost.Start(
             store,
@@ -557,7 +557,7 @@ public sealed partial class LocationRuntimeTests
     {
         const string actorId = "running-discard";
         var time = new ControllableTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var host = await DiscardedAuthorityHost.Start(store, time, spots: false);
         var runtime = host.Runtime;
         await host
@@ -608,10 +608,7 @@ public sealed partial class LocationRuntimeTests
     )
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore(time),
-            time
-        );
+        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time);
         var flaky = new OutageLeaseStore(store);
         await using var first = await DiscardedAuthorityHost.Start(flaky, time);
         var locations = first.Locations;
@@ -754,11 +751,8 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ControllableTimeProvider();
         IZLinkLocationRepository store = provider
-            ? new ZLinkProviderLocationRepository(
-                new ZLinkInMemoryProviderLocationStore(time),
-                time
-            )
-            : new ZLinkInMemoryLocationStore(time);
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time)
+            : new ZLinkInMemoryLocationRepository(time);
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         await host
             .Provider.GetRequiredService<IZLinkSpotManager>()
@@ -810,11 +804,8 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ControllableTimeProvider();
         IZLinkLocationRepository store = provider
-            ? new ZLinkProviderLocationRepository(
-                new ZLinkInMemoryProviderLocationStore(time),
-                time
-            )
-            : new ZLinkInMemoryLocationStore(time);
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time)
+            : new ZLinkInMemoryLocationRepository(time);
         await using var remote = await DiscardedAuthorityHost.Start(store, time, spots: false);
         await remote
             .Provider.GetRequiredService<IZLinkActorManager>()
@@ -882,7 +873,7 @@ public sealed partial class LocationRuntimeTests
     public async Task DiscardedAuthority_Spot_Membership_Snapshot_Reads_Only_Actor_Authorities()
     {
         var time = new ControllableTimeProvider();
-        var raw = new DiscardedAuthorityProvider(new ZLinkInMemoryProviderLocationStore(time));
+        var raw = new DiscardedAuthorityProvider(new ZLinkInMemoryLocationStore(time));
         var store = new ZLinkProviderLocationRepository(raw, time);
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         var spots = host.Provider.GetRequiredService<IZLinkSpotManager>();
@@ -909,7 +900,7 @@ public sealed partial class LocationRuntimeTests
     public async Task DiscardedAuthority_Spot_ScanFailure_And_Expired_Snapshot_Do_Not_Mean_Empty()
     {
         var time = new ControllableTimeProvider();
-        var raw = new DiscardedAuthorityProvider(new ZLinkInMemoryProviderLocationStore(time));
+        var raw = new DiscardedAuthorityProvider(new ZLinkInMemoryLocationStore(time));
         var store = new ZLinkProviderLocationRepository(raw, time);
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         await host
@@ -940,7 +931,7 @@ public sealed partial class LocationRuntimeTests
     public async Task FailedIsolatedSpotRetryPreservesNonisolatedMemberSnapshot()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var store = new ZLinkProviderLocationRepository(backing, time);
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         var locations = host.Locations;
@@ -1033,11 +1024,8 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ControllableTimeProvider();
         IZLinkLocationRepository store = provider
-            ? new ZLinkProviderLocationRepository(
-                new ZLinkInMemoryProviderLocationStore(time),
-                time
-            )
-            : new ZLinkInMemoryLocationStore(time);
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time)
+            : new ZLinkInMemoryLocationRepository(time);
         await using var host = await DiscardedAuthorityHost.Start(store, time);
         await host
             .Provider.GetRequiredService<IZLinkActorManager>()
@@ -1088,10 +1076,7 @@ public sealed partial class LocationRuntimeTests
     public async Task DiscardedAuthority_Same_Node_Join_Settles_Before_Spot_Cleanup()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore(time),
-            time
-        );
+        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time);
         var controlled = new OutageLeaseStore(store);
         await using var host = await DiscardedAuthorityHost.Start(controlled, time);
         await host
@@ -1171,10 +1156,7 @@ public sealed partial class LocationRuntimeTests
     public async Task DiscardedAuthority_Same_Node_Join_Lost_Reply_Settles_After_Recovery()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore(time),
-            time
-        );
+        var store = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time), time);
         var controlled = new OutageLeaseStore(store);
         await using var host = await DiscardedAuthorityHost.Start(controlled, time);
         await host
@@ -1280,7 +1262,7 @@ public sealed partial class LocationRuntimeTests
     {
         var trace = new RelocationBehaviorTrace { ExpectedJoinAccepted = false };
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
-        var provider = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var provider = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"discarded-joining-{Guid.NewGuid():N}";
         var spotId = $"discarded-target-{Guid.NewGuid():N}";
         trace.ActorId = actorId;

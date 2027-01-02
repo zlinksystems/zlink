@@ -19,9 +19,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(1600)]
     public async Task AggregateCommitPublishesAcceptedReplyRowsInTheCommitBatch(int requestCount)
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "reply-row-source");
         var targetOwner = await ClaimAsync(repository, "reply-row-target");
@@ -181,9 +179,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task PreparedRelocationPreserveAndTargetCommitCompete(bool sourceWins)
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source");
         var targetOwner = await ClaimAsync(repository, "target");
@@ -393,7 +389,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task AggregatePreparedBatchRevalidatesChangedTargetDescriptor(bool newOwner)
     {
         var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
+            ZLinkInMemoryLocationStore.CreateEmptyForTesting()
         );
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "aggregate-source");

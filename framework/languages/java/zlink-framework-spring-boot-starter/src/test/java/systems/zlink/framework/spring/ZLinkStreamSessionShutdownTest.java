@@ -17,7 +17,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationResult;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
@@ -253,7 +253,8 @@ final class ZLinkStreamSessionShutdownTest {
                                     }
                                     node.registerSession(Session.class);
                                     if (registerSpot) {
-                                        options.addLocationStore(new ZLinkInMemoryLocationStore());
+                                        options.addLocationStore(
+                                                new ZLinkInMemoryLocationRepository());
                                         var mesh = options.addRouteMesh("probe-mesh");
                                         mesh.listen("tcp://127.0.0.1:0");
                                         mesh.objects().server().addEntrySpot(EntrySpot.class);

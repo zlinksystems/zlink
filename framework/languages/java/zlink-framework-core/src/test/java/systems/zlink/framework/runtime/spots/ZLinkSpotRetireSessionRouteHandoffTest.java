@@ -37,7 +37,7 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapte
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.StagingBackend;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -115,7 +115,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
     }
 
     private void exerciseSessionRoutes(boolean abort, int droppedSealCommand) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var gate = new ZLinkProgressClearGate(locations, ZLinkAuthorityKeyCodec.spot(SPOT_ID));
         var repository = new ZLinkProviderLocationRepository(abort ? gate : locations);
         var options = options(abort ? gate : locations);
