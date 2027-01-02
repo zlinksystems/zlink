@@ -1,4 +1,4 @@
-"""llms.txt 생성, 본문 Markdown 스니펫 펼침, 빌드 산출물 링크 검사를 확인한다."""
+"""llms.txt 생성, 본문 Markdown 스니펫 펼침·링크 변환, 빌드 산출물 검사를 확인한다."""
 
 import sys
 import tempfile
@@ -49,7 +49,7 @@ class LlmsTxtTests(unittest.TestCase):
                         "Guide home",
                         f"{slug}/guide/server/README.en.md",
                         f"{p}{slug}/guide/server/",
-                        f"# {title} Guide\n\nRoom and player tutorial.\n",
+                        f"# {title} Guide\n\nServer guide.\n",
                     ),
                     self._page(
                         "Quickstart",
@@ -93,6 +93,8 @@ class LlmsTxtTests(unittest.TestCase):
             self.assertIn(marker, first_40)
         for lang in ("cpp", "dotnet", "java", "node"):
             self.assertIn(f"https://docs.example.test/{lang}/quickstart/index.md", first_40)
+            self.assertIn(f"[Server Guide](https://docs.example.test/{lang}/guide/server/index.md)", first_40)
+            self.assertIn(f"framework/languages/{lang}/tutorial/", first_40)
             self.assertIn(f"framework/languages/{lang}/templates/", first_40)
             self.assertIn(f"https://github.com/zlinksystems/zlink-{lang}-examples", first_40)
             self.assertIn(f"https://docs.example.test/llms-{lang}.txt", root)
@@ -100,8 +102,11 @@ class LlmsTxtTests(unittest.TestCase):
             self.assertIn(f"llms-{lang}.txt", files)
             self.assertIn(f"ko/llms-{lang}.txt", files)
 
-        self.assertIn("ko/llms.txt", files)
-        self.assertLessEqual(len(files["ko/llms.txt"].splitlines()), 200)
+        ko_lines = files["ko/llms.txt"].splitlines()
+        self.assertLessEqual(len(ko_lines), 200)
+        ko_first_40 = "\n".join(ko_lines[:40])
+        self.assertIn("[서버 안내](https://docs.example.test/ko/dotnet/guide/server/index.md)", ko_first_40)
+        self.assertIn("[방과 플레이어 튜토리얼](https://github.com/zlinksystems/zlink/tree/main/framework/languages/dotnet/tutorial/)", ko_first_40)
         self.assertIn("https://docs.example.test/dotnet/quickstart/index.md", files["llms-dotnet.txt"])
         self.assertIn("https://docs.example.test/ko/dotnet/quickstart/index.md", files["ko/llms-dotnet.txt"])
         self.assertNotIn("Private contract", files["llms-dotnet.txt"])
@@ -123,12 +128,72 @@ class LlmsTxtTests(unittest.TestCase):
             self.assertIn('Console.WriteLine("hi");', expanded)
             self.assertNotIn("--8<--", expanded)
 
-    def test_validate_site_checks_markdown_targets_per_lang_files_and_snippets(self):
+    def test_markdown_twin_rewrites_doc_asset_and_locale_links_and_skips_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site_root = Path(directory).resolve()
+            doc_file = SimpleNamespace(
+                src_uri="dotnet/guide/server/25-location.en.md",
+                abs_dest_path=str(site_root / "dotnet/guide/server/25-location/index.html"),
+                is_documentation_page=lambda: True,
+            )
+            img_file = SimpleNamespace(
+                src_uri="assets/diagram.png",
+                abs_dest_path=str(site_root / "assets/diagram.png"),
+                is_documentation_page=lambda: False,
+            )
+            (site_root / "assets").mkdir(parents=True)
+            (site_root / "assets/diagram.png").write_bytes(b"png")
+            ko_twin = (site_root / "ko/dotnet/guide/server/03-concepts/index.md").resolve()
+
+            source = (
+                "See [Location](25-location.en.md#store-setup), "
+                "![Diagram](../../../assets/diagram.png), "
+                "[한국어](/ko/dotnet/guide/server/03-concepts/#intro), "
+                "`[inline](25-location.en.md)`.\n"
+                "```markdown\n"
+                "[fenced](25-location.en.md)\n"
+                "```\n"
+            )
+            step1 = markdown_twin.rewrite_relative_links(
+                source,
+                "dotnet/guide/server/03-concepts.en.md",
+                [doc_file, img_file],
+                "https://docs.example.test/",
+                site_root,
+            )
+            step2 = markdown_twin.rewrite_root_relative_links(
+                step1,
+                "https://docs.example.test/",
+                site_root,
+                {ko_twin},
+            )
+            self.assertIn(
+                "[Location](https://docs.example.test/dotnet/guide/server/25-location/index.md#store-setup)",
+                step2,
+            )
+            self.assertIn("![Diagram](https://docs.example.test/assets/diagram.png)", step2)
+            self.assertIn(
+                "[한국어](https://docs.example.test/ko/dotnet/guide/server/03-concepts/index.md#intro)",
+                step2,
+            )
+            self.assertIn("`[inline](25-location.en.md)`", step2)
+            self.assertIn("[fenced](25-location.en.md)", step2)
+
+    def test_validate_site_checks_markdown_targets_twin_links_and_snippets(self):
         with tempfile.TemporaryDirectory() as directory:
             site_dir = Path(directory)
-            md_file = site_dir / "dotnet" / "quickstart" / "index.md"
-            md_file.parent.mkdir(parents=True)
-            md_file.write_text("# Quickstart\n\n```csharp\nvar x = 1;\n```\n", encoding="utf-8")
+            qs_md = site_dir / "dotnet" / "quickstart" / "index.md"
+            loc_md = site_dir / "dotnet" / "guide" / "server" / "25-location" / "index.md"
+            qs_md.parent.mkdir(parents=True)
+            loc_md.parent.mkdir(parents=True)
+            loc_md.write_text("# Location\n", encoding="utf-8")
+            qs_md.write_text(
+                "# Quickstart\n\n"
+                "See [Location](https://docs.example.test/dotnet/guide/server/25-location/index.md#setup).\n"
+                "Inline `[broken](missing.en.md)` is ignored.\n"
+                "```markdown\n[fenced](missing.en.md)\n```\n",
+                encoding="utf-8",
+            )
 
             (site_dir / "llms-dotnet.txt").write_text(
                 "# ZLink — .NET\n\n- [Quickstart](https://docs.example.test/dotnet/quickstart/index.md): Quickstart.\n",
@@ -137,6 +202,7 @@ class LlmsTxtTests(unittest.TestCase):
             (site_dir / "llms.txt").write_text(
                 "# ZLink\n\n> Documentation.\n\n"
                 "- [.NET](https://docs.example.test/llms-dotnet.txt): Full .NET index.\n"
+                "- [Tutorial](https://github.com/zlinksystems/zlink/tree/main/framework/languages/dotnet/tutorial/): Tutorial.\n"
                 "- [Templates](https://github.com/zlinksystems/zlink/tree/main/framework/languages/dotnet/templates/): Templates.\n"
                 "- [Examples](https://github.com/zlinksystems/zlink-dotnet-examples): Examples.\n",
                 encoding="utf-8",
@@ -147,13 +213,18 @@ class LlmsTxtTests(unittest.TestCase):
                 [],
             )
 
+            # Broken relative link inside a Markdown twin must fail.
+            qs_md.write_text("# Quickstart\n\nSee [Location](25-location.en.md).\n", encoding="utf-8")
+            errors = check_llms_txt.validate_site(site_dir, "https://docs.example.test/")
+            self.assertTrue(any("target does not exist" in error for error in errors))
+
             # Unexpanded snippet inside a linked Markdown page must fail.
-            md_file.write_text('# Quickstart\n\n--8<-- "missing.cs"\n', encoding="utf-8")
+            qs_md.write_text('# Quickstart\n\n--8<-- "missing.cs"\n', encoding="utf-8")
             errors = check_llms_txt.validate_site(site_dir, "https://docs.example.test/")
             self.assertTrue(any("unexpanded --8<--" in error for error in errors))
 
             # Missing target inside per-language file must fail.
-            md_file.unlink()
+            qs_md.unlink()
             errors = check_llms_txt.validate_site(site_dir, "https://docs.example.test/")
             self.assertTrue(any("built page does not exist" in error for error in errors))
 

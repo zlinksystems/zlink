@@ -33,6 +33,7 @@ _QUICKSTART_LANGUAGES = (
     {
         "slug": "cpp",
         "title": "C++",
+        "tutorial_rel": "framework/languages/cpp/tutorial/",
         "template_rel": "framework/languages/cpp/templates/",
         "examples_url": "https://github.com/zlinksystems/zlink-cpp-examples",
         "install_desc": {
@@ -43,9 +44,13 @@ _QUICKSTART_LANGUAGES = (
             "en": "Minimal two-process request/reply project in C++.",
             "ko": "두 프로세스가 요청/응답을 주고받는 최소 C++ 프로젝트.",
         },
+        "guide_desc": {
+            "en": "C++ server guide home covering channel, Spot, Actor, STREAM, and Location.",
+            "ko": "채널·Spot·Actor·STREAM·Location을 다루는 C++ 서버 안내 첫 쪽.",
+        },
         "tutorial_desc": {
-            "en": "Room (Spot) and player (Actor) tutorial overview and server guide in C++.",
-            "ko": "방(Spot)과 플레이어(Actor) 튜토리얼 개요 및 C++ 서버 가이드.",
+            "en": "Runnable room (Spot) and player (Actor) tutorial in framework/languages/cpp/tutorial/.",
+            "ko": "처음부터 돌려 볼 수 있는 방·플레이어 튜토리얼 (framework/languages/cpp/tutorial/).",
         },
         "templates_desc": {
             "en": "Game server templates in framework/languages/cpp/templates/.",
@@ -59,6 +64,7 @@ _QUICKSTART_LANGUAGES = (
     {
         "slug": "dotnet",
         "title": ".NET",
+        "tutorial_rel": "framework/languages/dotnet/tutorial/",
         "template_rel": "framework/languages/dotnet/templates/",
         "examples_url": "https://github.com/zlinksystems/zlink-dotnet-examples",
         "install_desc": {
@@ -69,9 +75,13 @@ _QUICKSTART_LANGUAGES = (
             "en": "Minimal two-process request/reply project in C#/.NET.",
             "ko": "두 프로세스가 요청/응답을 주고받는 최소 C#/.NET 프로젝트.",
         },
+        "guide_desc": {
+            "en": ".NET server guide home covering channel, Spot, Actor, STREAM, and Location.",
+            "ko": "채널·Spot·Actor·STREAM·Location을 다루는 .NET 서버 안내 첫 쪽.",
+        },
         "tutorial_desc": {
-            "en": "Room (Spot) and player (Actor) tutorial overview and server guide in .NET.",
-            "ko": "방(Spot)과 플레이어(Actor) 튜토리얼 개요 및 .NET 서버 가이드.",
+            "en": "Runnable room (Spot) and player (Actor) tutorial in framework/languages/dotnet/tutorial/.",
+            "ko": "처음부터 돌려 볼 수 있는 방·플레이어 튜토리얼 (framework/languages/dotnet/tutorial/).",
         },
         "templates_desc": {
             "en": "Game server templates in framework/languages/dotnet/templates/.",
@@ -85,6 +95,7 @@ _QUICKSTART_LANGUAGES = (
     {
         "slug": "java",
         "title": "Java",
+        "tutorial_rel": "framework/languages/java/tutorial/",
         "template_rel": "framework/languages/java/templates/",
         "examples_url": "https://github.com/zlinksystems/zlink-java-examples",
         "install_desc": {
@@ -95,9 +106,13 @@ _QUICKSTART_LANGUAGES = (
             "en": "Minimal two-process request/reply project in Java.",
             "ko": "두 프로세스가 요청/응답을 주고받는 최소 Java 프로젝트.",
         },
+        "guide_desc": {
+            "en": "Java server guide home covering channel, Spot, Actor, STREAM, and Location.",
+            "ko": "채널·Spot·Actor·STREAM·Location을 다루는 Java 서버 안내 첫 쪽.",
+        },
         "tutorial_desc": {
-            "en": "Room (Spot) and player (Actor) tutorial overview and server guide in Java.",
-            "ko": "방(Spot)과 플레이어(Actor) 튜토리얼 개요 및 Java 서버 가이드.",
+            "en": "Runnable room (Spot) and player (Actor) tutorial in framework/languages/java/tutorial/.",
+            "ko": "처음부터 돌려 볼 수 있는 방·플레이어 튜토리얼 (framework/languages/java/tutorial/).",
         },
         "templates_desc": {
             "en": "Game server templates in framework/languages/java/templates/.",
@@ -111,6 +126,7 @@ _QUICKSTART_LANGUAGES = (
     {
         "slug": "node",
         "title": "Node.js",
+        "tutorial_rel": "framework/languages/node/tutorial/",
         "template_rel": "framework/languages/node/templates/",
         "examples_url": "https://github.com/zlinksystems/zlink-node-examples",
         "install_desc": {
@@ -121,9 +137,13 @@ _QUICKSTART_LANGUAGES = (
             "en": "Minimal two-process request/reply project in Node.js/TypeScript.",
             "ko": "두 프로세스가 요청/응답을 주고받는 최소 Node.js/TypeScript 프로젝트.",
         },
+        "guide_desc": {
+            "en": "Node.js server guide home covering channel, Spot, Actor, STREAM, and Location.",
+            "ko": "채널·Spot·Actor·STREAM·Location을 다루는 Node.js 서버 안내 첫 쪽.",
+        },
         "tutorial_desc": {
-            "en": "Room (Spot) and player (Actor) tutorial overview and server guide in Node.js.",
-            "ko": "방(Spot)과 플레이어(Actor) 튜토리얼 개요 및 Node.js 서버 가이드.",
+            "en": "Runnable room (Spot) and player (Actor) tutorial in framework/languages/node/tutorial/.",
+            "ko": "처음부터 돌려 볼 수 있는 방·플레이어 튜토리얼 (framework/languages/node/tutorial/).",
         },
         "templates_desc": {
             "en": "Game server templates in framework/languages/node/templates/.",
@@ -357,11 +377,16 @@ def _render_quick_start(locale: str, pages, site_url: str) -> list[str]:
                 f"{spec['quickstart_desc'][lang_key]}"
             )
         if tutorial_page is not None:
-            label = "방과 플레이어 튜토리얼" if is_ko else "Room & Player Tutorial"
+            guide_label = "서버 안내" if is_ko else "Server Guide"
             block.append(
-                f"- [{label}]({_markdown_url(site_url, tutorial_page)}): "
-                f"{spec['tutorial_desc'][lang_key]}"
+                f"- [{guide_label}]({_markdown_url(site_url, tutorial_page)}): "
+                f"{spec['guide_desc'][lang_key]}"
             )
+        tutorial_label = "방과 플레이어 튜토리얼" if is_ko else "Room & Player Tutorial"
+        block.append(
+            f"- [{tutorial_label}]({_GITHUB_TEMPLATES_BASE}{spec['tutorial_rel']}): "
+            f"{spec['tutorial_desc'][lang_key]}"
+        )
         templates_label = "게임 틀" if is_ko else "Game Server Templates"
         block.append(
             f"- [{templates_label}]({_GITHUB_TEMPLATES_BASE}{spec['template_rel']}): "
