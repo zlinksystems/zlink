@@ -16,6 +16,34 @@ internal static class ZLinkClientCallCodec
         IReadOnlyDictionary<string, string>? metadata = null,
         ZLinkEnvelopeCodec.PreparedEncoding? encoding = null,
         string? correlationId = null
+    ) =>
+        CreateEnvelopeWrite(
+                timeProvider,
+                kind,
+                channelName,
+                messageName,
+                timeout,
+                topic,
+                source,
+                includeDeadline,
+                metadata,
+                encoding,
+                correlationId
+            )
+            .ToHeader();
+
+    internal static ZLinkEnvelopeHeaderWrite CreateEnvelopeWrite(
+        TimeProvider timeProvider,
+        ZLinkMessageKind kind,
+        string channelName,
+        string messageName,
+        TimeSpan? timeout = null,
+        string? topic = null,
+        string? source = null,
+        bool includeDeadline = true,
+        IReadOnlyDictionary<string, string>? metadata = null,
+        ZLinkEnvelopeCodec.PreparedEncoding? encoding = null,
+        string? correlationId = null
     )
     {
         if (kind is ZLinkMessageKind.Response or ZLinkMessageKind.Error)
@@ -27,19 +55,21 @@ internal static class ZLinkClientCallCodec
 
         var flow = ZLinkFlowContext.Current;
         var correlationRequired = kind == ZLinkMessageKind.Request;
-        return new ZLinkEnvelopeHeader(
-            kind,
-            channelName,
-            messageName,
-            ZLinkEnvelopeCodec.DefaultContentType,
-            correlationRequired ? correlationId ?? ZlinkStreamCorrelation.Next() : null,
-            includeDeadline && timeout is { } value ? timeProvider.GetUtcNow().Add(value) : null,
-            topic,
-            null,
-            null,
-            source
-        )
+        return new ZLinkEnvelopeHeaderWrite
         {
+            Kind = kind,
+            ChannelName = channelName,
+            MessageName = messageName,
+            ContentType = ZLinkEnvelopeCodec.DefaultContentType,
+            CorrelationId = correlationRequired
+                ? correlationId ?? ZlinkStreamCorrelation.Next()
+                : null,
+            Deadline =
+                includeDeadline && timeout is { } value
+                    ? timeProvider.GetUtcNow().Add(value)
+                    : null,
+            Topic = topic,
+            Source = source,
             Metadata = metadata,
             Encoding = encoding,
             FlowId = flow?.FlowId,
@@ -53,8 +83,18 @@ internal static class ZLinkClientCallCodec
         ZLinkCodecRegistryBuilder? codecs
     )
     {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeEnvelopeParts(in write, message, codecs);
+    }
+
+    internal static IReadOnlyList<Message> EncodeEnvelopeParts<TMessage>(
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder? codecs
+    )
+    {
         return ZLinkEnvelopeCodec.EncodeParts(
-            header,
+            in header,
             message,
             ZLinkClientCallTypeCache<TMessage>.Resolve(message),
             codecs
@@ -76,13 +116,37 @@ internal static class ZLinkClientCallCodec
             static state => EncodeEnvelopeParts(state.header, state.message, state.codecs)
         );
 
+    internal static IReadOnlyList<Message> EncodeOutboundParts<TMessage>(
+        ZLinkMessageFlowTracer flow,
+        in ZLinkOutboundMessage outbound,
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder codecs
+    ) =>
+        ZLinkOutboundEncoding.Encode(
+            flow,
+            outbound,
+            (header, message, codecs),
+            static state => EncodeEnvelopeParts(in state.header, state.message, state.codecs)
+        );
+
     internal static IReadOnlyList<Message> EncodeClientServerRecord<TMessage>(
         ZLinkEnvelopeHeader header,
         TMessage message,
         ZLinkCodecRegistryBuilder? codecs
+    )
+    {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeClientServerRecord(in write, message, codecs);
+    }
+
+    internal static IReadOnlyList<Message> EncodeClientServerRecord<TMessage>(
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder? codecs
     ) =>
         ZLinkEnvelopeCodec.EncodeChannelRecord(
-            header,
+            in header,
             message,
             ZLinkClientCallTypeCache<TMessage>.Resolve(message),
             codecs
@@ -92,9 +156,19 @@ internal static class ZLinkClientCallCodec
         ZLinkEnvelopeHeader header,
         TMessage message,
         ZLinkCodecRegistryBuilder? codecs
+    )
+    {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeClientServerRecordMessage(in write, message, codecs);
+    }
+
+    internal static Message EncodeClientServerRecordMessage<TMessage>(
+        in ZLinkEnvelopeHeaderWrite header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder? codecs
     ) =>
         ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
-            header,
+            in header,
             message,
             ZLinkClientCallTypeCache<TMessage>.Resolve(message),
             codecs
@@ -202,12 +276,25 @@ internal static class ZLinkEnvelopeReplyDecoder
         if (partCount == 0)
             throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ProtocolError, emptyMessage);
 
-        ZLinkEnvelopeHeader replyHeader;
+        ZLinkMessageKind replyKind;
+        string replyContentType;
+        ZLinkEnvelopeHeader? errorHeader = null;
         try
         {
-            replyHeader = applicationPayloadView is { } view
-                ? ZLinkEnvelopeCodec.DecodeHeader(view, validateFlow)
-                : ZLinkEnvelopeCodec.DecodeHeader(reply, validateFlow);
+            var headerSpan = applicationPayloadView is { } view
+                ? view.GetSpan(0)
+                : reply[0].AsReadOnlySpan();
+            var headerView = ZLinkEnvelopeCodec.DecodeHeaderView(headerSpan, validateFlow);
+            replyKind = headerView.Kind;
+            if (replyKind == ZLinkMessageKind.Error)
+            {
+                errorHeader = headerView.ToHeader(validateFlow);
+                replyContentType = string.Empty;
+            }
+            else
+            {
+                replyContentType = headerView.GetContentType();
+            }
         }
         catch (ZLinkFrameworkException)
         {
@@ -221,16 +308,16 @@ internal static class ZLinkEnvelopeReplyDecoder
                 innerException: exception
             );
         }
-        if (replyHeader.Kind == ZLinkMessageKind.Error)
+        if (errorHeader is not null)
             throw ZLinkEnvelopeErrorMapper.CreateException(
-                replyHeader,
+                errorHeader,
                 errorMessage,
                 errorMessageArgument
             );
-        if (replyHeader.Kind != ZLinkMessageKind.Response)
+        if (replyKind != ZLinkMessageKind.Response)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
-                $"Reply envelope kind '{replyHeader.Kind}' is not a response."
+                $"Reply envelope kind '{replyKind}' is not a response."
             );
         if (partCount < 2)
             throw new ZLinkFrameworkException(
@@ -241,18 +328,8 @@ internal static class ZLinkEnvelopeReplyDecoder
         try
         {
             var body = applicationPayloadView is { } view
-                ? ZLinkEnvelopeCodec.DecodeBody(
-                    view,
-                    typeof(TReply),
-                    replyHeader.ContentType,
-                    codecs
-                )
-                : ZLinkEnvelopeCodec.DecodeBody(
-                    reply,
-                    typeof(TReply),
-                    replyHeader.ContentType,
-                    codecs
-                );
+                ? ZLinkEnvelopeCodec.DecodeBody(view, typeof(TReply), replyContentType, codecs)
+                : ZLinkEnvelopeCodec.DecodeBody(reply, typeof(TReply), replyContentType, codecs);
             return (TReply?)body
                 ?? throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,

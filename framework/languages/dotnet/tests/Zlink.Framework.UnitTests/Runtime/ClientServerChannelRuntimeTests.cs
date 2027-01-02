@@ -1384,6 +1384,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.False(waiting.IsCompleted);
 
         admitted.SetException(expected);
+        // Match CompletionOwner.Settle, which observes Admitted.Exception when faulting it.
+        _ = admitted.Task.Exception;
         reply.SetException(expected);
 
         var observed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => waiting);

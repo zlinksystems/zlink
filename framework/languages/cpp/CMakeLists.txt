@@ -3955,6 +3955,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_publication.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_execution_right.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_heartbeat.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_isolation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_startup.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_worker.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_shutdown.cpp
@@ -4958,6 +4959,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp
     "framework-unit;framework-regression;messaging" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_mailbox_fifo_cost PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_channel_mailbox_batch_enqueue
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_mailbox_batch_enqueue.cpp
+    "framework-unit;framework-regression;channel;messaging" COUNT_ALLOCATIONS)
+  target_use_zlink_gtest_main(test_cpp_framework_channel_mailbox_batch_enqueue)
+  target_include_directories(test_cpp_framework_channel_mailbox_batch_enqueue PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_local_enqueue_allocations

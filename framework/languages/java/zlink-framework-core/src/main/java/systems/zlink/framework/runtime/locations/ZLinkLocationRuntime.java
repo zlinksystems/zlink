@@ -71,6 +71,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -174,7 +175,22 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         localGenerations.values().forEach(row -> row.completeExceptionally(ownerStopped()));
     }
 
+    private void failPendingDeadlineCompletions() {
+        var failure = runtimeClosed();
+        for (CompletableFuture<?> completion : List.copyOf(pendingDeadlineCompletions)) {
+            if (pendingDeadlineCompletions.remove(completion)) {
+                completion.completeExceptionally(failure);
+            }
+        }
+    }
+
+    int pendingDeadlineCompletionCount() {
+        return pendingDeadlineCompletions.size();
+    }
+
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
+    private final Set<CompletableFuture<?>> pendingDeadlineCompletions =
+            ConcurrentHashMap.newKeySet();
 
     // Reservations of ended creations, until a renewal has removed them from the Store.
     private final Set<ZLinkObjectReservation> endedReservations = ConcurrentHashMap.newKeySet();
@@ -891,6 +907,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private static ZLinkFrameworkException ownerStopped() {
         return new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Owner admission is closed");
+    }
+
+    private static ZLinkFrameworkException runtimeClosed() {
+        return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is closed.");
     }
 
     /** Failure raised when the owner lease that created an object ended before registration. */
@@ -3175,12 +3196,41 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             completion.completeExceptionally(new OwnerLeaseDeadlineExceeded());
             return completion;
         }
-        ScheduledFuture<?> timeout =
-                heartbeatExecutor.schedule(
-                        () -> completion.completeExceptionally(new OwnerLeaseDeadlineExceeded()),
-                        remainingNanos,
-                        TimeUnit.NANOSECONDS);
-        completion.whenComplete((result, failure) -> timeout.cancel(false));
+        pendingDeadlineCompletions.add(completion);
+        if (closed.get()) {
+            pendingDeadlineCompletions.remove(completion);
+            completion.completeExceptionally(runtimeClosed());
+            return completion;
+        }
+        ScheduledFuture<?> timeout;
+        try {
+            timeout =
+                    heartbeatExecutor.schedule(
+                            () ->
+                                    completion.completeExceptionally(
+                                            new OwnerLeaseDeadlineExceeded()),
+                            remainingNanos,
+                            TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException rejected) {
+            pendingDeadlineCompletions.remove(completion);
+            if (!closed.get() && !heartbeatExecutor.isShutdown()) {
+                throw rejected;
+            }
+            completion.completeExceptionally(runtimeClosed());
+            return completion;
+        } catch (Throwable failure) {
+            pendingDeadlineCompletions.remove(completion);
+            throw failure;
+        }
+        completion.whenComplete(
+                (result, failure) -> {
+                    pendingDeadlineCompletions.remove(completion);
+                    timeout.cancel(false);
+                });
+        if (closed.get()) {
+            pendingDeadlineCompletions.remove(completion);
+            completion.completeExceptionally(runtimeClosed());
+        }
         return completion;
     }
 
@@ -3586,6 +3636,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         state.isolationCleanup().join();
         heartbeatExecutor.shutdownNow();
         heartbeatExecutor.close();
+        failPendingDeadlineCompletions();
         if (stateLaneExecutor != null) {
             stateLane.closeAsync().toCompletableFuture().join();
             stateLaneExecutor.shutdown();

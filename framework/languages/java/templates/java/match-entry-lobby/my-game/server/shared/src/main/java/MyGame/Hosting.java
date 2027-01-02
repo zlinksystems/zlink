@@ -4,11 +4,13 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 
 import systems.zlink.framework.configuration.*;
-import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.host.*;
+import systems.zlink.framework.spots.ZLinkSpotCreateState;
+import systems.zlink.framework.spots.ZLinkSpotManager;
 
 import java.io.*;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.concurrent.*;
 import java.util.concurrent.Flow;
@@ -17,15 +19,12 @@ import java.util.function.Consumer;
 public final class Hosting {
     private Hosting() {}
 
-    public static void configure(ZLinkFrameworkOptions options, ZLinkEtcdLocationStore locations) {
+    public static void configure(ZLinkFrameworkOptions options) {
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-        if (System.getProperty("MyGame.flowFile") != null)
-            options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW);
-        options.addLocationStore(locations);
     }
 
-    public static <T> Flow.Subscription observe(
+    private static <T> Flow.Subscription observe(
             Flow.Publisher<T> publisher, CompletableFuture<Void> ready, Consumer<T> action) {
         var subscribed = new CompletableFuture<Flow.Subscription>();
         publisher.subscribe(
@@ -54,15 +53,24 @@ public final class Hosting {
     }
 
     public static void run(Class<?> application, String[] args) throws Exception {
-        if (args.length != 1)
-            throw new IllegalArgumentException("Supply a node configuration path");
-        System.setProperty("MyGame.config", new File(args[0]).getAbsolutePath());
-        try (var app =
-                new SpringApplicationBuilder(application, Stores.class)
-                        .web(WebApplicationType.NONE)
-                        .properties("spring.main.banner-mode=off")
-                        .run()) {
-            var config = app.getBean(NodeConfig.class);
+        if (args.length > 1) {
+            throw new IllegalArgumentException("Usage: my-game [single|session|match]");
+        }
+        String layout = args.length == 0 ? "single" : args[0];
+        String envNodeId = System.getenv("NODE_ID");
+        String nodeId = (envNodeId != null && !envNodeId.isBlank()) ? envNodeId : layout;
+        var startup = new StartupSummary(layout, nodeId);
+        try (startup;
+                var app =
+                        new SpringApplicationBuilder(application)
+                                .web(WebApplicationType.NONE)
+                                .properties("spring.main.banner-mode=off")
+                                .initializers(
+                                        ctx ->
+                                                ctx.getBeanFactory()
+                                                        .registerSingleton(
+                                                                "startupSummary", startup))
+                                .run()) {
             var runtime = app.getBean(ZLinkFrameworkRuntime.class);
             var ready = new CompletableFuture<Void>();
             var safe = new CompletableFuture<Void>();
@@ -99,30 +107,38 @@ public final class Hosting {
                             });
             try {
                 ready.get(Control.HOST_DEADLINE.toSeconds(), TimeUnit.SECONDS);
-                if (config.bootstrap()) {
+                if (startup.bootstrapMatchmaking()) {
                     var result =
-                            app.getBean(systems.zlink.framework.spots.ZLinkSpotManager.class)
+                            app.getBean(ZLinkSpotManager.class)
                                     .getOrCreate(Names.MATCHMAKING_ID, Names.MATCHMAKING)
                                     .inMesh(Names.MESH)
                                     .submit()
                                     .toCompletableFuture()
                                     .join();
-                    if (result.state()
-                            == systems.zlink.framework.spots.ZLinkSpotCreateState.REJECTED)
+                    if (result.state() == ZLinkSpotCreateState.REJECTED)
                         throw new IllegalStateException("Matchmaking bootstrap rejected");
                 }
                 var endpoints = new LinkedHashMap<String, Object>();
-                endpoints.put("id", config.id());
-                endpoints.put(
-                        "meshEndpoint",
-                        runtime.listenerStatus(ZLinkListenerKind.ROUTE_MESH, Names.MESH)
-                                .endpoint());
-                endpoints.put(
-                        "streamEndpoint",
-                        config.streamEndpoint() == null
-                                ? null
-                                : runtime.listenerStatus(ZLinkListenerKind.STREAM, Names.STREAM)
-                                        .endpoint());
+                endpoints.put("id", startup.nodeId());
+                var listenerEntries = new ArrayList<String>();
+                for (var ref : startup.listeners()) {
+                    String endpoint = runtime.listenerStatus(ref.kind(), ref.name()).endpoint();
+                    listenerEntries.add(ref.name() + "=" + endpoint);
+                    switch (ref.kind()) {
+                        case ROUTE_MESH -> endpoints.put("meshEndpoint", endpoint);
+                        case STREAM -> endpoints.put("streamEndpoint", endpoint);
+                        default -> {}
+                    }
+                }
+                System.err.println(
+                        "Started layout="
+                                + startup.layout()
+                                + " store="
+                                + startup.storeKind()
+                                + " roles="
+                                + String.join(",", startup.roles())
+                                + " listeners="
+                                + String.join(",", listenerEntries));
                 System.out.println(Control.READY + Json.MAPPER.writeValueAsString(endpoints));
                 var input = new BufferedReader(new InputStreamReader(System.in));
                 for (String command; (command = input.readLine()) != null; ) {
