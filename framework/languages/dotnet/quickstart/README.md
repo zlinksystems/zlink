@@ -157,3 +157,13 @@ order. Stop with the IDE's Stop button.
   `PeerConnections.Connect`, and `RequestToChannel(...).Async<Greeting>()`.
 - A production service normally replaces the manual peer connection with a location store,
   through a Location server backed by etcd. This quickstart omits that service dependency.
+
+## Adding rooms and players
+
+The quickstart connects directly to an endpoint and needs no Location Store.
+
+When connections, rooms and APIs run in one process, register the in-memory Location Store from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID.
+
+When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.

@@ -1,5 +1,7 @@
 # Java Tutorial — Channel 메시징과 Spot
 
+이 튜토리얼은 `Server`와 `Client`가 서로 다른 프로세스에서 같은 메시를 사용합니다. 두 프로세스가 Spot과 Actor의 위치를 공유하려면 etcd가 필요합니다. 모든 역할을 한 프로세스에서 실행하면 메모리 저장소로 충분합니다. 외부 서비스 없이 첫 요청을 보내려면 [시작 안내](../../quickstart/README.ko.md)를 따라 하세요.
+
 `framework/languages/dotnet/tutorial/`의 Channel 메시징 부분과 id로 부르는 Spot 하나를
 Java로 옮긴 것이다. Actor·STREAM은 담지 않았다. 문서가 읽는 `--8<--` 마커 이름은 .NET
 쪽과 같게 두었다.

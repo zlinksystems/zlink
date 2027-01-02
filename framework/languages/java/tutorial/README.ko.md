@@ -213,3 +213,5 @@ README에 있다.
 <!-- zlink-lang: kotlin -->
 [`kotlin/README.ko.md`](./kotlin/README.ko.md#문제-해결)
 <!-- zlink-lang: end -->
+
+이 튜토리얼은 `Server`와 `Client`가 서로 다른 프로세스에서 같은 메시를 사용합니다. 두 프로세스가 Spot과 Actor의 위치를 공유하려면 etcd가 필요합니다. 모든 역할을 한 프로세스에서 실행하면 메모리 저장소로 충분합니다. 외부 서비스 없이 첫 요청을 보내려면 [시작 안내](../quickstart/README.ko.md)를 따라 하세요.

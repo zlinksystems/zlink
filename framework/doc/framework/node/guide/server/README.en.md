@@ -195,3 +195,11 @@ where it is magnified.
 - Public contract: [Node.js public contract](../../../common/spec/server/languages/node/README.en.md)
 - Language-neutral meaning: [Common spec](../../../common/README.en.md)
 - Client library: [HTTP client](../http-client/README.en.md) · [Stream connector](../stream-connector/README.en.md)
+
+## Running one process or several
+
+When connections, rooms and APIs run in one process, register the in-memory Location Store from the base package. Its records disappear on shutdown. Two processes with separate memory stores run independent games.
+
+To share one game, split the roles across processes and configure each to use the same etcd cluster and namespace. Each process can then locate rooms and players by ID.
+
+When combining a game that calls APIs over a RouteMesh channel into one process, register the API handlers in that process and replace the client registration for the remote API with a server registration on the same channel.

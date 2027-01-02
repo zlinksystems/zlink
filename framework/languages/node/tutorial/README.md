@@ -1,5 +1,7 @@
 # Node/TypeScript Tutorial
 
+This tutorial runs `Server` and `Client` in separate processes on the same mesh. They need etcd to share Spot and Actor locations. An in-memory store suffices when one process hosts all roles. Follow the [quickstart](../quickstart/README.md) to send your first request without external services.
+
 A program that the feature guides read through, chapter by chapter. This directory carries over
 **Channel messaging and one id-addressed Spot** from
 [`../../dotnet/tutorial/`](../../dotnet/tutorial/). It does not cover Actor or STREAM.

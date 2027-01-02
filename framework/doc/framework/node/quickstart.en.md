@@ -9,6 +9,8 @@ The project lives at
 blocks below are read from those files when the site is built. Without a location store, two
 processes name each other's endpoint directly and exchange one request/reply.
 
+When adding rooms and players, see the [server guide](guide/server/README.en.md) to choose a store for your deployment.
+
 ## 0. Clone the examples repository
 
 This chapter's project is `quickstart/` in the `zlink-node-examples` repository; `tutorial/`,

@@ -13,10 +13,12 @@ title: "가이드 홈 · C#/.NET"
 애플리케이션 프레임워크다. `ASP.NET Core` 위에 그대로 들어가므로 별도 런타임으로 옮겨갈
 필요가 없다.
 
-설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
-기본 제공 in-memory Location Store는 내부 시험 전용이며 앱에서는 등록할 수 없다.
-개발 환경과 설치형 단일 노드에는 Location 서버 `zlink-location` 하나를 함께 실행한다.
-자동 장애 전환이 필요하면 서로 다른 컴퓨터에 띄운 Location 서버 세 대를 cluster 하나로 묶고, 앱에 세 주소를 모두 등록한다.
+접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 Location Store를 등록합니다. 종료하면 위치 기록이 사라집니다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 됩니다.
+
+여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정합니다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있습니다.
+
+RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꿉니다.
+
 크기 상한, 필요한 저장소와 앱이 직접 하는 일은 [기능별 상한과 보장 범위](04-capabilities.ko.md)에 모아 두었다.
 [Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
 
@@ -145,11 +147,7 @@ ASP.NET Core는 같은 host에서 HTTP endpoint를 제공한다.
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddZLinkFramework(options =>
 {
-    options.AddLocationStore(new ZLinkEtcdLocationStore(o =>
-    {
-        o.Endpoints.Add("http://127.0.0.1:2379");
-        o.Namespace = "zlink";
-    }));
+    options.AddLocationStore(new ZLinkInMemoryLocationStore());
 
     var objects = options.AddRouteMesh("chat")
         .Listen("tcp://127.0.0.1:7201")

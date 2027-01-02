@@ -185,3 +185,5 @@ Docker, Location server, JDK, and tutorial data troubleshooting:
 <!-- zlink-lang: kotlin -->
 [`kotlin/README.md`](./kotlin/README.md#troubleshooting)
 <!-- zlink-lang: end -->
+
+This tutorial runs `Server` and `Client` in separate processes on the same mesh. They need etcd to share Spot and Actor locations. An in-memory store suffices when one process hosts all roles. Follow the [quickstart](../quickstart/README.md) to send your first request without external services.

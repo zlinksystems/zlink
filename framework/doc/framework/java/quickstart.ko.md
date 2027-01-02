@@ -9,6 +9,8 @@
 Gradle 빌드 안에 있다. location store 없이 process 둘이 서로의 endpoint를 직접 지정해
 request/reply 한 번을 주고받는다.
 
+방과 플레이어를 추가할 때는 [서버 안내서](guide/server/README.ko.md)에서 프로세스 구성에 맞는 저장소를 확인하세요.
+
 ## 0. 예제 저장소 clone
 
 이 장의 project는 `zlink-java-examples` 저장소의 `quickstart/`이며, 기능 가이드가 읽는

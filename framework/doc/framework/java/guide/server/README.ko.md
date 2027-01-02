@@ -185,3 +185,11 @@ endpoint와 실시간 연결이 함께 동작한다.
 - 공개 계약: [Java 공개 계약](../../../common/spec/server/languages/java/README.ko.md)
 - 언어 중립 의미: [공통 스펙](../../../common/README.ko.md)
 - client library: [HTTP client](../http-client/README.ko.md) · [Stream connector](../stream-connector/README.ko.md)
+
+## 한 프로세스에서 여러 대로 확장하기
+
+접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 Location Store를 등록합니다. 종료하면 위치 기록이 사라집니다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 됩니다.
+
+여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정합니다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있습니다.
+
+RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꿉니다.

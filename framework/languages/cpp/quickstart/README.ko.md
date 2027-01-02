@@ -19,7 +19,7 @@ server endpoint를 직접 지정한다. 사이트의 `framework/doc/framework/cp
 
 bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
 
-tutorial과 같지만 Docker는 필요 없다(이 프로젝트는 etcd를 쓰지 않는다).
+다음 도구를 준비합니다.
 
 | 도구 | Windows | Linux / WSL |
 |---|---|---|
@@ -182,3 +182,13 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
   블록 — channel만 쓰는 node에도 모두 필요하다.
 - `Client/main.cpp`의 `peer_connections().connect(...)`와 HTTP handler 구성. 실제 서비스는 수동
   연결 대신 Location Store(etcd)를 사용하며, tutorial의 Location 단계가 그 구성을 보인다.
+
+## 방과 플레이어를 추가할 때
+
+이 예제는 주소를 직접 지정하므로 위치 저장소가 필요 없습니다.
+
+접속, 방, API를 한 프로세스에서 실행할 때는 기본 패키지의 메모리 Location Store를 등록합니다. 종료하면 위치 기록이 사라집니다. 이 구성으로 두 대를 실행하면 각자 다른 게임 서버가 됩니다.
+
+여러 대가 같은 게임을 처리하려면 역할별로 프로세스를 나누고 각 프로세스에 같은 etcd 클러스터와 같은 네임스페이스를 지정합니다. 그래야 어느 프로세스에서든 같은 ID로 방과 플레이어의 현재 위치를 찾을 수 있습니다.
+
+RouteMesh 채널로 API를 호출하는 게임을 한 프로세스로 합칠 때는 API 처리기를 같은 프로세스에 등록하고 기존 원격 API용 클라이언트 등록을 같은 채널의 서버 등록으로 바꿉니다.
