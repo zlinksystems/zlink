@@ -365,11 +365,38 @@ non-wildcard bind host를 광고하고, wildcard `0.0.0.0`·`::`에는 같은 ad
     --8<-- "framework/languages/java/tutorial/java/Client/src/main/java/systems/zlink/tutorial/client/ClientApplication.java:channel-request-call"
     ```
 
+    !!! warning "응답 콜백에서 스레드를 붙잡지 않는다"
+
+        `submit(...)`이 돌려주는 `CompletionStage`에 `thenApply`, `thenAccept`, `whenComplete` 같은
+        비동기 없는 콜백을 붙이면 Framework의 완료 전달 스레드에서 실행된다. 이 콜백 안에서
+        `Thread.sleep`, DB 호출, 파일 읽기처럼 스레드를 붙잡는 일을 하면 몇 개만 겹쳐도 다른
+        요청의 응답 전달이 늦어진다. 오래 걸리거나 블로킹하는 작업은 `*Async(..., appExecutor)`로
+        앱의 실행기에 넘긴다.
+
+        ```java
+        route.requestToChannel("profile", profileReq)
+                .submit(Contracts.PlayerProfile.class)
+                .thenAcceptAsync(profile -> saveToDatabase(profile), appExecutor);
+        ```
+
 === "Kotlin"
 
     ```kotlin
     --8<-- "framework/languages/java/tutorial/kotlin/Client/src/main/kotlin/systems/zlink/tutorial/client/PlayerEndpoints.kt:channel-request-call"
     ```
+
+    !!! warning "응답 콜백에서 스레드를 붙잡지 않는다"
+
+        `submit()`으로 얻은 `CompletionStage`에 `thenApply`, `thenAccept`, `whenComplete` 같은
+        비동기 없는 콜백을 붙이면 Framework의 완료 전달 스레드에서 실행된다. 이 콜백 안에서
+        `Thread.sleep`, DB 호출, 파일 읽기처럼 스레드를 붙잡는 일을 하면 몇 개만 겹쳐도 다른
+        요청의 응답 전달이 늦어진다. 블로킹 작업은 앱의 실행기(`*Async(..., appExecutor)`)나
+        `withContext(Dispatchers.IO)`로 넘긴다.
+
+        ```kotlin
+        val profile = route.requestToChannel<PlayerProfile>("profile", request).await()
+        withContext(Dispatchers.IO) { saveToDatabase(profile) }
+        ```
 
 === "Node/TypeScript"
 

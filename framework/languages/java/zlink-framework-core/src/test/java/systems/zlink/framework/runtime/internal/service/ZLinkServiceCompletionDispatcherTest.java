@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -37,7 +38,8 @@ final class ZLinkServiceCompletionDispatcherTest {
     }
 
     @Test
-    void defaultWorkerCountMatchesS1BudgetHalfWithMinimumTwo() {
+    void defaultWorkerCountAllocatesHalfOfBudgetWithMinimumTwo() {
+        // Matches C++ available_processor_count.hpp: half of max(2, cpus - 4), minimum 2.
         assertEquals(2, ZLinkServiceCompletionDispatcher.defaultWorkerCount(1));
         assertEquals(2, ZLinkServiceCompletionDispatcher.defaultWorkerCount(4));
         assertEquals(2, ZLinkServiceCompletionDispatcher.defaultWorkerCount(8));
@@ -204,30 +206,60 @@ final class ZLinkServiceCompletionDispatcherTest {
                     public void close() {}
                 };
         logger.addHandler(listener);
+        var blockerEntered = new CountDownLatch(1);
+        var releaseBlocker = new CountDownLatch(1);
         try {
-            var expectedFailure = new IllegalStateException("execute failure");
-            var seenOnSuccess = new CompletableFuture<Boolean>();
-            dispatcher.executeTask(
-                    () ->
-                            seenOnSuccess.complete(
-                                    ZLinkServiceCompletionDispatcher.isCurrentCompletion()));
-            assertTrue(seenOnSuccess.get(5, TimeUnit.SECONDS));
-
+            // Pin one of the two workers so every subsequent task and raw probe runs on the same
+            // worker thread and observes whether inCompletion was restored between turns.
             dispatcher.executeTask(
                     () -> {
+                        blockerEntered.countDown();
+                        awaitLatch(releaseBlocker);
+                    });
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS));
+
+            var workerThread = new AtomicReference<Thread>();
+            var seenOnSuccess = new CompletableFuture<Boolean>();
+            dispatcher.executeTask(
+                    () -> {
+                        workerThread.set(Thread.currentThread());
+                        seenOnSuccess.complete(
+                                ZLinkServiceCompletionDispatcher.isCurrentCompletion());
+                    });
+            assertTrue(seenOnSuccess.get(5, TimeUnit.SECONDS));
+
+            var afterSuccess = new CompletableFuture<Boolean>();
+            dispatcher.executeRawForTest(
+                    () -> {
+                        assertSame(workerThread.get(), Thread.currentThread());
+                        afterSuccess.complete(
+                                ZLinkServiceCompletionDispatcher.isCurrentCompletion());
+                    });
+            assertFalse(
+                    afterSuccess.get(5, TimeUnit.SECONDS),
+                    "isCurrentCompletion must be restored to false after a normal task");
+
+            var expectedFailure = new IllegalStateException("execute failure");
+            dispatcher.executeTask(
+                    () -> {
+                        assertSame(workerThread.get(), Thread.currentThread());
                         assertTrue(ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                         throw expectedFailure;
                     });
             assertSame(expectedFailure, logged.get(5, TimeUnit.SECONDS));
 
-            // Next task still runs and sees clean isCurrentCompletion state.
             var afterFailure = new CompletableFuture<Boolean>();
-            dispatcher.executeTask(
-                    () ->
-                            afterFailure.complete(
-                                    ZLinkServiceCompletionDispatcher.isCurrentCompletion()));
-            assertTrue(afterFailure.get(5, TimeUnit.SECONDS));
+            dispatcher.executeRawForTest(
+                    () -> {
+                        assertSame(workerThread.get(), Thread.currentThread());
+                        afterFailure.complete(
+                                ZLinkServiceCompletionDispatcher.isCurrentCompletion());
+                    });
+            assertFalse(
+                    afterFailure.get(5, TimeUnit.SECONDS),
+                    "isCurrentCompletion must be restored to false after a failing task");
         } finally {
+            releaseBlocker.countDown();
             logger.removeHandler(listener);
             assertTrue(dispatcher.shutdownAndAwait(5, TimeUnit.SECONDS));
         }
@@ -235,53 +267,77 @@ final class ZLinkServiceCompletionDispatcherTest {
     }
 
     @Test
+    void executeForwardsLoggingFailureToUncaughtExceptionHandler() throws Exception {
+        var uncaught = new CompletableFuture<Throwable>();
+        var taskFailure = new IllegalStateException("task failure");
+        var loggingFailure = new RuntimeException("logging failure");
+        Logger throwingLogger =
+                new Logger("test.completion.throwing", null) {
+                    @Override
+                    public boolean isLoggable(java.util.logging.Level level) {
+                        throw loggingFailure;
+                    }
+                };
+        var dispatcher =
+                new ZLinkServiceCompletionDispatcher(
+                        2, false, (thread, error) -> uncaught.complete(error), throwingLogger);
+        try {
+            dispatcher.executeTask(
+                    () -> {
+                        throw taskFailure;
+                    });
+            assertSame(loggingFailure, uncaught.get(5, TimeUnit.SECONDS));
+        } finally {
+            assertTrue(dispatcher.shutdownAndAwait(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void shutdownDrainsAllAcceptedCompletionsWithoutLoss() throws Exception {
-        var dispatcher = new ZLinkServiceCompletionDispatcher(2, false);
+        int workers = 2;
+        var dispatcher = new ZLinkServiceCompletionDispatcher(workers, false);
         int totalTasks = 64;
         var completed = new AtomicInteger();
         var gate = new CountDownLatch(1);
-        var startedFirst = new CountDownLatch(1);
+        var startedBoth = new CountDownLatch(workers);
 
-        dispatcher.executeTask(
-                () -> {
-                    startedFirst.countDown();
-                    awaitLatch(gate);
-                    completed.incrementAndGet();
-                });
-        assertTrue(startedFirst.await(5, TimeUnit.SECONDS));
-
-        for (int i = 1; i < totalTasks; i++) {
-            if ((i & 1) == 0) {
-                dispatcher.executeTask(completed::incrementAndGet);
-            } else {
-                var item =
-                        new ZLinkServiceCompletionDispatcher.WorkItem() {
-                            @Override
-                            void dispatch() {
-                                completed.incrementAndGet();
-                            }
-                        };
-                dispatcher.register(item);
-                dispatcher.post(item);
-            }
-        }
-
-        // Release the gate from another thread shortly after shutdown starts so queued items drain.
-        var releaser =
-                new Thread(
+        try {
+            for (int i = 0; i < workers; i++) {
+                dispatcher.executeTask(
                         () -> {
-                            try {
-                                Thread.sleep(50);
-                            } catch (InterruptedException ignored) {
-                                Thread.currentThread().interrupt();
-                            }
-                            gate.countDown();
+                            startedBoth.countDown();
+                            awaitLatch(gate);
+                            completed.incrementAndGet();
                         });
-        releaser.start();
+            }
+            assertTrue(startedBoth.await(5, TimeUnit.SECONDS));
 
-        assertTrue(dispatcher.shutdownAndAwait(5, TimeUnit.SECONDS));
-        releaser.join(5_000);
-        assertEquals(totalTasks, completed.get());
+            for (int i = workers; i < totalTasks; i++) {
+                if ((i & 1) == 0) {
+                    dispatcher.executeTask(completed::incrementAndGet);
+                } else {
+                    var item =
+                            new ZLinkServiceCompletionDispatcher.WorkItem() {
+                                @Override
+                                void dispatch() {
+                                    completed.incrementAndGet();
+                                }
+                            };
+                    dispatcher.register(item);
+                    dispatcher.post(item);
+                }
+            }
+
+            dispatcher.initiateShutdown();
+            assertTrue(dispatcher.isShutdown());
+            assertEquals(0, completed.get());
+
+            gate.countDown();
+            assertTrue(dispatcher.shutdownAndAwait(5, TimeUnit.SECONDS));
+            assertEquals(totalTasks, completed.get());
+        } finally {
+            gate.countDown();
+        }
     }
 
     private static void awaitLatch(CountDownLatch latch) {
