@@ -71,6 +71,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -891,6 +892,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private static ZLinkFrameworkException ownerStopped() {
         return new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Owner admission is closed");
+    }
+
+    private static ZLinkFrameworkException runtimeClosed() {
+        return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is closed.");
     }
 
     /** Failure raised when the owner lease that created an object ended before registration. */
@@ -3175,11 +3181,26 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             completion.completeExceptionally(new OwnerLeaseDeadlineExceeded());
             return completion;
         }
-        ScheduledFuture<?> timeout =
-                heartbeatExecutor.schedule(
-                        () -> completion.completeExceptionally(new OwnerLeaseDeadlineExceeded()),
-                        remainingNanos,
-                        TimeUnit.NANOSECONDS);
+        if (closed.get()) {
+            completion.completeExceptionally(runtimeClosed());
+            return completion;
+        }
+        ScheduledFuture<?> timeout;
+        try {
+            timeout =
+                    heartbeatExecutor.schedule(
+                            () ->
+                                    completion.completeExceptionally(
+                                            new OwnerLeaseDeadlineExceeded()),
+                            remainingNanos,
+                            TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException rejected) {
+            if (!closed.get() && !heartbeatExecutor.isShutdown()) {
+                throw rejected;
+            }
+            completion.completeExceptionally(runtimeClosed());
+            return completion;
+        }
         completion.whenComplete((result, failure) -> timeout.cancel(false));
         return completion;
     }
