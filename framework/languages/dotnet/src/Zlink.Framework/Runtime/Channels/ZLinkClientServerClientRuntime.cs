@@ -2075,7 +2075,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
                 if (shouldUnregister)
                 {
-                    registration.Unregister();
+                    if (registration.Unregister())
+                        _runtime.OnCancelRegistrationUnregisteredForTest?.Invoke();
                     return;
                 }
             }
@@ -2484,7 +2485,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     registration = _cancelRegistration;
                     _cancelRegistration = default;
                 }
-                registration.Unregister();
+                if (registration.Unregister())
+                    _runtime.OnCancelRegistrationUnregisteredForTest?.Invoke();
             }
             _runtime.UnregisterActiveBackpressuredRequest(
                 this,
@@ -2529,6 +2531,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     internal int ActiveDeadlineCount => _requestDeadlines.PendingCount;
 
     internal Action? BeforeCancelRegistrationStoreForTest { get; set; }
+
+    internal Action? OnCancelRegistrationUnregisteredForTest { get; set; }
 
     internal ValueTask CloseStateLaneForTestAsync() => _lane.DisposeAsync();
 

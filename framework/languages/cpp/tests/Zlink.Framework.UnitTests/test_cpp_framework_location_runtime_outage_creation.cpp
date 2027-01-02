@@ -730,6 +730,8 @@ TEST_F (LocalPlacementOwner, LocationSectionSeven)
     EXPECT_EQ (0, gate->instances.load ());
     EXPECT_FALSE (read (key));
     EXPECT_EQ (0, store->terminals.load ());
+    EXPECT_TRUE (rt::stateful::stateful_object_runtime_test_access_t::wait_until_object_removed (
+      native->objects (), rt::stateful::object_kind_t::user_spot, created_room, wait_budget));
     EXPECT_FALSE (
       native->objects ().find (rt::stateful::object_kind_t::user_spot, created_room, std::nullopt));
 }
